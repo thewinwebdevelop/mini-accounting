@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ต้นทุนสินค้าฝากขาย · Sweet House</title>
+  <link rel="stylesheet" href="/shopee-workflow.css">
+  <link rel="stylesheet" href="/mobile-menu.css">
+  <style>
+    [hidden] { display: none !important; }
+    .cost-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px; align-items: end; }
+    .cost-input { min-width: 8rem; }
+    .cost-toolbar { justify-content: space-between; }
+    .cost-toolbar input { max-width: 360px; }
+    .cost-status { position: sticky; top: 70px; z-index: 2; }
+    .number { text-align: right; }
+    @media (max-width: 900px) {
+      .number { text-align: left; }
+      td[data-label]::before { content: attr(data-label); color: var(--muted); font-size: 12px; }
+    }
+  </style>
+  <script src="/shopee-header.browser.js" defer></script>
+  <script src="/consignment-costs.browser.js" defer></script>
+</head>
+<body>
+  <shopee-header page-title="ต้นทุนสินค้าฝากขาย"></shopee-header>
+  <main class="page">
+    <p class="status-box cost-status" id="costStatus" role="status"></p>
+
+    <section class="section" aria-labelledby="reportHeading">
+      <div class="section-header"><h2 class="section-title" id="reportHeading">ต้นทุนในรายงานยอดขาย Shopee</h2></div>
+      <div class="section-body">
+        <form id="openReportForm" class="cost-fields">
+          <div class="field"><label for="reportLink">ลิงก์รายงาน Shopee</label><input id="reportLink" type="url" required placeholder="https://docs.google.com/spreadsheets/d/…"></div>
+          <div class="actions"><button class="button secondary" type="submit">เปิดรายงาน</button></div>
+        </form>
+        <div id="reportControls" hidden>
+          <div class="actions">
+            <a class="button secondary" id="viewReport" target="_blank" rel="noopener noreferrer">เปิด Google Sheet</a>
+            <button class="button secondary" id="syncReport" type="button">ดึงต้นทุนเข้ารายงาน</button>
+            <button class="button secondary" id="closeReport" type="button" hidden>ปิดรายงาน</button>
+          </div>
+          <p id="reportSummary" class="muted"></p>
+          <form id="missingForm" hidden>
+            <div class="table-wrap">
+              <table aria-label="รายการที่ยังขาดต้นทุน">
+                <thead><tr><th>ชื่อสินค้า</th><th>ตัวเลือก SKU</th><th>ชื่อตัวเลือก</th><th>ต้นทุนต่อหน่วย (บาท)</th></tr></thead>
+                <tbody id="missingRows"></tbody>
+              </table>
+            </div>
+            <div class="actions"><button class="button primary" type="submit">บันทึกและอัปเดต Google Sheet</button></div>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="editCostHeading">
+      <div class="section-header"><h2 class="section-title" id="editCostHeading">เพิ่มหรือแก้ไขต้นทุน</h2></div>
+      <form id="editCostForm" class="section-body">
+        <div class="cost-fields">
+          <div class="field"><label for="productName">ชื่อสินค้า</label><input name="productName" id="productName" maxlength="400" required></div>
+          <div class="field"><label for="sku">ตัวเลือก SKU</label><input name="sku" id="sku" maxlength="400"></div>
+          <div class="field"><label for="optionName">ชื่อตัวเลือก</label><input name="optionName" id="optionName" maxlength="400"></div>
+          <div class="field"><label for="unitCost">ต้นทุนต่อหน่วย (บาท)</label><input class="cost-input" type="number" name="unitCost" id="unitCost" min="0" step="0.01" max="9999999.99" required></div>
+          <input type="hidden" name="parentSku">
+        </div>
+        <div class="actions">
+          <button class="button primary" type="submit">บันทึกต้นทุน</button>
+          <button class="button secondary" id="cancelEdit" type="button" hidden>ยกเลิกแก้ไข</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="section" aria-labelledby="importHeading">
+      <div class="section-header"><h2 class="section-title" id="importHeading">นำเข้าจาก Google Sheet</h2></div>
+      <div class="section-body">
+        <form id="importForm" class="cost-fields">
+          <div class="field"><label for="importUrl">ลิงก์ Google Sheet สำหรับนำเข้า</label><input type="url" name="url" id="importUrl" required></div>
+          <div class="field"><label for="importTab">ชื่อแท็บต้นทุน</label><input name="tab" id="importTab" placeholder="เว้นว่างเพื่อใช้แท็บแรก"></div>
+          <div class="actions"><button class="button secondary" type="submit">ตรวจรายการนำเข้า</button></div>
+        </form>
+        <div id="importPreview" hidden>
+          <p id="importSummary"></p>
+          <div class="table-wrap">
+            <table aria-label="รายการนำเข้า">
+              <thead><tr><th>ชื่อสินค้า</th><th>ตัวเลือก SKU</th><th>ชื่อตัวเลือก</th><th class="number">ต้นทุน (บาท)</th></tr></thead>
+              <tbody id="previewRows"></tbody>
+            </table>
+          </div>
+          <button class="button primary" id="commitImport" type="button">บันทึกรายการนำเข้า</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="catalogHeading">
+      <div class="section-header"><h2 class="section-title" id="catalogHeading">รายการต้นทุน</h2></div>
+      <div class="section-body">
+        <div class="actions cost-toolbar"><input id="catalogSearch" type="search" aria-label="ค้นหารายการต้นทุน" placeholder="ค้นหาชื่อสินค้า SKU หรือตัวเลือก"><span id="catalogCount" class="muted"></span></div>
+        <div class="table-wrap">
+          <table aria-label="รายการต้นทุน">
+            <thead><tr><th>ชื่อสินค้า</th><th>ตัวเลือก SKU</th><th>ชื่อตัวเลือก</th><th class="number">ต้นทุน (บาท)</th><th>แก้ไข</th></tr></thead>
+            <tbody id="costRows"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

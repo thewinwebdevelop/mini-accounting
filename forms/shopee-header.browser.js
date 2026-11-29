@@ -28,6 +28,7 @@
                 <a class="menu-item" href="/shopee-mapping">Manual SKU</a>
                 <a class="menu-item" href="/shopee-shipment">นัดรับ / ใบปะหน้า</a>
                 <a class="menu-item" href="/shopee-custom-label">Custom Label จาก PDF</a>
+                <a class="menu-item" href="/consignment-costs">ต้นทุนสินค้าฝากขาย</a>
               </div>
               <div class="menu-group">
                 <div class="menu-group-title">ระบบอื่น</div>
