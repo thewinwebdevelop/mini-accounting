@@ -177,6 +177,7 @@
           banner.hidden = true;
         } catch { /* Native mapping may require manual amount review; retain the banner. */ }
       }
+      return nextPrefill;
     }
 
     applyButton?.addEventListener("click", () => {

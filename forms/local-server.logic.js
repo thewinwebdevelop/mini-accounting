@@ -21,6 +21,7 @@ const {
   formatSubstituteReceiptMarkdown,
   normalizeSubstituteReceiptStatus,
   validateSubstituteReceipt,
+  validateSubstituteReceiptPeriod,
 } = require("./substitute-receipt.logic.js");
 const {
   LIGHTWEIGHT_DOCUMENT_KINDS,
@@ -1651,8 +1652,10 @@ async function saveSubstituteReceiptDraft({ rootDir, payload, uploads = [], vend
     }) : null;
     if (requestedNo && !existing) throw createStateError("DOCUMENT_NOT_FOUND", "ไม่พบเอกสาร", 404);
     if (existing && existing.status !== "draft") throw createStateError("DOCUMENT_NOT_DRAFT", "เอกสารนี้ไม่อยู่ในสถานะแบบร่าง");
-    const allocation = existing ? { receiptNo: requestedNo, sequence: requestedNo.split("-").at(-1) } : await allocateSubstituteReceiptNumber(rootDir, payload.accountingMonth, numberAllocator, payload.idempotencyKey || payload.clientRequestId || "");
     const existingPayload = existing?.payload || {};
+    const periodError = validateSubstituteReceiptPeriod({ ...existingPayload, ...payload });
+    if (periodError) throw new Error(periodError);
+    const allocation = existing ? { receiptNo: requestedNo, sequence: requestedNo.split("-").at(-1) } : await allocateSubstituteReceiptNumber(rootDir, payload.accountingMonth, numberAllocator, payload.idempotencyKey || payload.clientRequestId || "");
     const authoritativeRelation = existing ? { transactionNo: existingPayload.transactionNo || "", workflowTemplateId: existingPayload.workflowTemplateId || "", workflowStepId: existingPayload.workflowStepId || "" } : relation;
     const base = existing ? { ...existingPayload, ...payload, ...authoritativeRelation, receiptNo: allocation.receiptNo, folderPath: existing.folderPath } : { ...payload, ...relation, receiptNo: allocation.receiptNo, folderPath: "", createdAt: undefined, rawFiles: [] };
     if (existing && !Object.prototype.hasOwnProperty.call(payload, "receiptType")) base.receiptType = existingPayload.receiptType;
@@ -5068,11 +5071,11 @@ async function getWorkflowTransactionPrefill({ rootDir, transactionNo, documentK
 
   const childDocuments = await findWorkflowChildDocuments(rootDir, transactionNo);
   const siblingDocuments = childDocuments.filter((doc) => doc.workflowStepId !== stepId);
-  const { context, sources } = buildWorkflowPrefillContext(siblingDocuments, step.documentKind);
+  const { context, sources, receiptDate } = buildWorkflowPrefillContext(siblingDocuments, step.documentKind);
   const availableGroups = (RECEIVABLE_PREFILL_GROUPS[step.documentKind] || [])
     .filter((group) => Object.prototype.hasOwnProperty.call(sources, group));
 
-  return { context, sources, availableGroups };
+  return { context, sources, availableGroups, ...(receiptDate ? { receiptDate } : {}) };
 }
 
 async function getWorkflowTransactionFile({ rootDir, transactionNo, section, fileName }) {

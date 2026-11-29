@@ -195,6 +195,25 @@ function evidenceFileCount(evidenceFiles = {}) {
   return Object.values(evidenceFiles).reduce((total, files) => total + (Array.isArray(files) ? files.length : 0), 0);
 }
 
+function isCertificationDate(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+function validateSubstituteReceiptPeriod(data = {}) {
+  const receiptDate = cleanText(data.receiptDate);
+  const startOverride = cleanText(data.certificationStartDate);
+  const endOverride = cleanText(data.certificationEndDate);
+  if (!startOverride && !endOverride) return "";
+  const start = startOverride || receiptDate;
+  const end = endOverride || receiptDate;
+  if ((start && !isCertificationDate(start)) || (end && !isCertificationDate(end))) {
+    return "ระบุวันที่ช่วงรับรองให้ถูกต้อง";
+  }
+  return start && end && end < start ? "วันที่สิ้นสุดช่วงรับรองต้องไม่ก่อนวันที่เริ่มต้น" : "";
+}
+
 function validateSubstituteReceipt(data = {}) {
   const errors = [];
   const receiptType = cleanText(data.receiptType) || "stock_purchase";
@@ -203,6 +222,8 @@ function validateSubstituteReceipt(data = {}) {
 
   if (!cleanText(data.accountingMonth)) errors.push("ระบุเดือนบัญชี");
   if (!cleanText(data.receiptDate)) errors.push("ระบุวันที่เอกสาร");
+  const periodError = validateSubstituteReceiptPeriod(data);
+  if (periodError) errors.push(periodError);
   if (!cleanText(data.payeeName)) errors.push("ระบุผู้ขาย/ผู้รับเงิน");
   if (!cleanText(data.businessPurpose)) errors.push("ระบุวัตถุประสงค์ทางธุรกิจ");
   if (evidenceFileCount(evidenceFiles) === 0) {
@@ -271,6 +292,8 @@ function buildSubstituteReceiptPayload(data = {}) {
     status: cleanText(data.status) || "draft",
     accountingMonth: cleanText(data.accountingMonth),
     receiptDate: cleanText(data.receiptDate),
+    certificationStartDate: cleanText(data.certificationStartDate),
+    certificationEndDate: cleanText(data.certificationEndDate),
     payeeName: cleanText(data.payeeName),
     payeeTaxId: cleanText(data.payeeTaxId),
     requesterName: cleanText(data.requesterName || data.preparedBy),
@@ -320,6 +343,7 @@ function formatSubstituteReceiptMarkdown(payload = {}) {
 เลขประจำตัวผู้เสียภาษี: ${company.taxId || ""}
 สำนักงานใหญ่/สาขา: ${company.branch || ""}
 วันที่เอกสาร: ${payload.receiptDate || ""}
+ช่วงวันที่รับรอง: ${payload.certificationStartDate || payload.receiptDate || ""} ถึง ${payload.certificationEndDate || payload.receiptDate || ""}
 ประเภทเอกสาร: ${payload.receiptTypeLabel || ""}
 ผู้ขาย/ผู้รับเงิน: ${payload.payeeName || ""}
 ผู้เบิกจ่าย/ผู้รับรอง: ${payload.requesterName || ""}
@@ -359,6 +383,7 @@ const SubstituteReceiptLogic = {
   formatSubstituteReceiptMarkdown,
   normalizeSubstituteReceiptStatus,
   validateSubstituteReceipt,
+  validateSubstituteReceiptPeriod,
 };
 
 if (typeof module !== "undefined" && module.exports) {

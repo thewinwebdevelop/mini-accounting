@@ -14,6 +14,8 @@ for (const receiptType of ["general_expense", "stock_purchase"]) {
       await expect(option).toContainText(seededStockSkus[0].sku);
     }
     await receipt.fill({ receiptType, title: `E2E ${receiptType}`, vendor: "Fixture Supplies", quantity: "2", unitCost: "150" });
+    await expect(authenticatedPage.locator("#certificationStartDate")).toHaveValue("2026-10-09");
+    await expect(authenticatedPage.locator("#certificationEndDate")).toHaveValue("2026-10-09");
     if (receiptType === "stock_purchase") expect(await receipt.selectedStockSkuId()).not.toBe("");
     await receipt.addEvidence("paymentSlip", "receipt-evidence.pdf", "%PDF-1.4 substitute evidence");
     await receipt.saveDraft();
@@ -37,6 +39,8 @@ for (const receiptType of ["general_expense", "stock_purchase"]) {
     await expect(authenticatedPage.locator('[name="receiptTitle"]')).toHaveValue(`E2E ${receiptType}`);
     await expect(authenticatedPage.locator('[name="payeeName"]')).toHaveValue("Fixture Supplies");
     await expect(authenticatedPage.locator('[name="accountingMonth"]')).toHaveValue("2026-10");
+    await expect(authenticatedPage.locator("#certificationStartDate")).toHaveValue("2026-10-09");
+    await expect(authenticatedPage.locator("#certificationEndDate")).toHaveValue("2026-10-09");
     await expect(authenticatedPage.locator('#stockLineItems .stock-line [name="description"]').first()).toHaveValue(savedLine.description);
     await authenticatedPage.unroute(receiptApiPath);
     const submitted = await receipt.submit();

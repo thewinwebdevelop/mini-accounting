@@ -185,12 +185,14 @@ def build_substitute_receipt_story(payload):
         declarant += f" ตำแหน่ง {prepared_role}"
     declarant += " ขอรับรองว่า"
 
+    certification_start = thai_date(payload.get("certificationStartDate") or payload.get("receiptDate"))
+    certification_end = thai_date(payload.get("certificationEndDate") or payload.get("receiptDate"))
     story.extend([
         Spacer(1, 6),
         paragraph(
             f"{declarant} รายจ่ายข้างต้นนี้ไม่อาจเรียกเก็บใบเสร็จรับเงินจากผู้รับได้ "
             f"และข้าพเจ้าได้จ่ายไปในงานของทาง {company['name']} โดยแท้ "
-            f"ตั้งแต่วันที่ {thai_date(payload.get('receiptDate'))} ถึงวันที่ {thai_date(payload.get('receiptDate'))} "
+            f"ตั้งแต่วันที่ {certification_start} ถึงวันที่ {certification_end} "
             "ทั้งนี้ ได้แนบหลักฐานการชำระเงิน/การสั่งซื้อประกอบไว้ในชุดเอกสารนี้แล้ว",
             "DocSmall",
         ),

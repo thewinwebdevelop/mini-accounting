@@ -55,6 +55,8 @@ class SubstituteReceiptPdfTests(unittest.TestCase):
             "documentKind": "substitute_receipt",
             "receiptNo": "SR-2026-09-0008",
             "receiptDate": "2026-09-04",
+            "certificationStartDate": "2026-09-02",
+            "certificationEndDate": "2026-09-03",
             "receiptType": "general_expense",
             "payeeName": "ร้านตัวอย่าง",
             "paymentNote": "จ่ายเงินสด 500 บาท\nโอนเงิน 2,000 บาท",
@@ -73,6 +75,7 @@ class SubstituteReceiptPdfTests(unittest.TestCase):
                 rendered = "\n".join(page.extract_text() or "" for page in pdf.pages)
         self.assertIn("จ่ายเงินสด 500 บาท", rendered)
         self.assertIn("โอนเงิน 2,000 บาท", rendered)
+        self.assertRegex(rendered, r"2 กันยายน 2569\s*ถึงวันที่\s*3 กันยายน 2569")
 
     def test_pdf_renders_legacy_additional_note_once_as_the_single_note(self):
         payload = {
@@ -97,6 +100,7 @@ class SubstituteReceiptPdfTests(unittest.TestCase):
         self.assertIn("หมายเหตุเพิ่มเติม", rendered)
         self.assertIn("จ่ายเงินสด 500 บาท และโอนเงิน 2,000 บาท", rendered)
         self.assertNotIn("หมายเหตุ: -", rendered)
+        self.assertRegex(rendered, r"4 กันยายน 2569\s*ถึงวันที่\s*4 กันยายน 2569")
 
     def test_pdf_omits_vendor_address_and_payment_reference(self):
         payload = {

@@ -34,6 +34,11 @@ window.addEventListener("DOMContentLoaded", async () => {
   const queryDraftId = new URLSearchParams(location.search).get("draftId");
   const queryReceiptNo = new URLSearchParams(location.search).get("receiptNo");
   const form = document.querySelector("#substituteReceiptForm");
+  const receiptDateField = form.elements.receiptDate;
+  const certificationDateFields = [form.elements.certificationStartDate, form.elements.certificationEndDate];
+  const certificationDateOverrides = new Set();
+  let receiptDateEdited = false;
+  let inheritedReceiptDate = "";
   const companyPositionLoader = window.SweetHouseCompanyPositions;
   const statusBox = document.querySelector("#substituteReceiptStatus");
   const reloadSavedReceiptButton = document.querySelector("#reloadSavedReceipt");
@@ -502,7 +507,10 @@ window.addEventListener("DOMContentLoaded", async () => {
       draftId: state.draftId,
       receiptNo: state.receiptNo,
       accountingMonth: form.elements.accountingMonth.value,
-      receiptDate: form.elements.receiptDate.value,
+      receiptDate: receiptDateField.value,
+      ...Object.fromEntries(certificationDateFields.map((field) => [
+        field.name, certificationDateOverrides.has(field) ? field.value : "",
+      ])),
       receiptTitle: form.elements.receiptTitle.value,
       receiptType: form.elements.receiptType.value,
       requesterName: form.elements.requesterName.value,
@@ -653,9 +661,29 @@ window.addEventListener("DOMContentLoaded", async () => {
     if (receiptTypeWorkflowNote) receiptTypeWorkflowNote.hidden = false;
   }
 
+  function updateCertificationDateDefaults() {
+    for (const field of certificationDateFields) {
+      if (!certificationDateOverrides.has(field)) field.value = receiptDateField.value;
+    }
+  }
+
+  function applyInheritedReceiptDate(prefill) {
+    inheritedReceiptDate = prefill?.receiptDate || "";
+    if (!inheritedReceiptDate || receiptDateEdited || state.receiptNo || state.mutationInFlight) return;
+    receiptDateField.value = inheritedReceiptDate;
+    updateCertificationDateDefaults();
+  }
+
   function fillForm(payload = {}) {
     form.elements.accountingMonth.value = payload.accountingMonth || currentMonthValue();
-    form.elements.receiptDate.value = payload.receiptDate || todayInputValue();
+    receiptDateField.value = payload.receiptDate || inheritedReceiptDate || todayInputValue();
+    receiptDateEdited = false;
+    certificationDateOverrides.clear();
+    for (const field of certificationDateFields) {
+      field.value = payload[field.name] || "";
+      if (field.value) certificationDateOverrides.add(field);
+    }
+    updateCertificationDateDefaults();
     form.elements.receiptType.disabled = false;
     form.elements.receiptType.value = payload.receiptType || "stock_purchase";
     // Overrides the value/disabled state above when this page was opened
@@ -876,6 +904,8 @@ window.addEventListener("DOMContentLoaded", async () => {
       documentNo: state.receiptNo || "ฉบับใหม่",
       fields: [
         { label: "วันที่เอกสาร", value: payload.receiptDate },
+        { label: "วันที่เริ่มต้นช่วงรับรอง", value: payload.certificationStartDate || payload.receiptDate },
+        { label: "วันที่สิ้นสุดช่วงรับรอง", value: payload.certificationEndDate || payload.receiptDate },
         { label: "ผู้เบิกจ่าย/ผู้รับรอง", value: payload.requesterName },
         { label: "ตำแหน่ง", value: payload.requesterRole },
         { label: "ผู้ขาย/ผู้รับเงิน", value: payload.payeeName },
@@ -976,6 +1006,17 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
   });
   form.elements.accountingMonth.addEventListener("change", () => refreshNextReceipt().catch((error) => setStatus(error.message, "error")));
+  receiptDateField.addEventListener("input", () => {
+    receiptDateEdited = true;
+    updateCertificationDateDefaults();
+  });
+  for (const field of certificationDateFields) {
+    field.addEventListener("input", () => {
+      if (field.value) certificationDateOverrides.add(field);
+      else certificationDateOverrides.delete(field);
+    });
+    field.addEventListener("blur", updateCertificationDateDefaults);
+  }
   form.elements.receiptType.addEventListener("change", () => {
     applyReceiptTypeState();
     updatePreview();
@@ -1024,7 +1065,7 @@ window.addEventListener("DOMContentLoaded", async () => {
           // document: an existing draft/receipt already has its own real
           // data, so offering to overwrite it with an earlier document's data
           // would be wrong.
-          workflowPrefillBanner.load();
+          applyInheritedReceiptDate(await workflowPrefillBanner.load());
         }
       }
       updatePreview();

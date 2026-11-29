@@ -2578,7 +2578,8 @@ async function handleWorkflowTransactionPrefill(transactionNo, url, response, re
         result.autoApplyConfirmed = true;
         result.invoiceEvidenceCount=batch.evidenceIds.length;
         const invoice=batch.confirmedContext.invoice;
-        result.invoiceDefaults={accountingMonth:invoice.accountingMonth,expenseDate:invoice.expenseDate,receiptDate:invoice.expenseDate,documentDate:invoice.expenseDate,paymentChannel:invoice.paymentChannel,paymentReference:invoice.paymentReference};
+        result.invoiceDefaults={accountingMonth:invoice.accountingMonth,expenseDate:invoice.expenseDate,documentDate:invoice.expenseDate,paymentChannel:invoice.paymentChannel,paymentReference:invoice.paymentReference};
+        if (documentKind === "substitute_receipt" && !result.receiptDate) result.receiptDate = invoice.expenseDate;
         for (const group of ["payee", "purpose", "lines", "parties"]) {
           const baseline = batch.confirmedContext[group];
           const current = result.context[group];

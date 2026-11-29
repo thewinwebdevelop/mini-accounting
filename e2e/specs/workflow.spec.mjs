@@ -2,9 +2,92 @@ import { expect } from "@playwright/test";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "../fixtures/playwright.fixture.mjs";
+import { SubstituteReceiptPage } from "../pages/substitute-receipt.page.mjs";
 import { WorkflowTemplatePage, WorkflowTransactionsPage, WorkflowTransactionPage } from "../pages/workflow.page.mjs";
 
 test.describe("workflow local journeys", () => {
+  test("inherits and saves the substitute receipt certification period", async ({ ownerPage: page }) => {
+    const templates = new WorkflowTemplatePage(page);
+    await templates.open();
+    const template = await templates.editSteps([
+      { documentKind: "purchase_order" },
+      { documentKind: "substitute_receipt", receiptType: "general_expense" },
+    ]);
+    await templates.save();
+    const list = new WorkflowTransactionsPage(page);
+    await list.open();
+    const { transactionNo } = await list.createTransaction({ template, month: "2026-10", title: "Certification period workflow" });
+    const transaction = new WorkflowTransactionPage(page, transactionNo);
+    await transaction.startCurrentStep();
+    await transaction.completeCurrentChild({ title: "Source purchase order" });
+    await transaction.returnToTransaction();
+    await transaction.refresh();
+    await transaction.startCurrentStep();
+    await expect(page.locator("#receiptDate")).toHaveValue("2026-10-09");
+    const start = page.getByLabel("วันที่เริ่มต้นช่วงรับรอง");
+    const end = page.getByLabel("วันที่สิ้นสุดช่วงรับรอง");
+    await expect(start).toHaveValue("2026-10-09");
+    await expect(end).toHaveValue("2026-10-09");
+
+    const receipt = new SubstituteReceiptPage(page);
+    await receipt.fill({ receiptType: "general_expense", title: "Period receipt", vendor: "Fixture Supplies", quantity: "2", unitCost: "150" });
+    await start.fill("2026-10-05");
+    await page.locator("#receiptDate").fill("2026-10-12");
+    await expect(start).toHaveValue("2026-10-05");
+    await expect(end).toHaveValue("2026-10-12");
+    await end.fill("2026-10-04");
+    const invalid = page.waitForResponse((response) => response.url().endsWith("/api/substitute-receipt-drafts") && response.request().method() === "POST");
+    await page.locator("#saveDraft").click();
+    expect((await invalid).status()).toBe(400);
+    await expect(page.locator("#substituteReceiptStatus")).toContainText("วันที่สิ้นสุดช่วงรับรองต้องไม่ก่อนวันที่เริ่มต้น");
+
+    await end.fill("2026-10-10");
+    await receipt.addEvidence("paymentSlip", "period-evidence.txt", "Fixture payment evidence");
+    const saved = await receipt.saveDraft();
+    expect(saved.payload).toMatchObject({
+      receiptNo: receipt.receiptNo, transactionNo, status: "draft",
+      receiptDate: "2026-10-12", certificationStartDate: "2026-10-05", certificationEndDate: "2026-10-10",
+    });
+    await transaction.returnToTransaction();
+    await transaction.refresh();
+    await transaction.startCurrentStep();
+    await expect(page).toHaveURL(new RegExp(`/substitute-receipt\\?.*receiptNo=${receipt.receiptNo}`));
+    const savedUrl = page.url();
+    expect(new URL(savedUrl).searchParams.get("transactionNo")).toBe(transactionNo);
+    const apiPath = `**/api/substitute-receipts/${receipt.receiptNo}`;
+    async function expectSavedForm() {
+      await expect(page.locator("#receiptNoPreview")).toHaveText(receipt.receiptNo);
+      await expect(page.locator("#receiptStatus")).toHaveText("แบบร่าง");
+      await expect(start).toHaveValue("2026-10-05");
+      await expect(end).toHaveValue("2026-10-10");
+      await expect(page.locator("#receiptDate")).toHaveValue("2026-10-12");
+      await expect(page.locator("#payeeName")).toHaveValue("Fixture Supplies");
+      await expect(page.locator('#stockLineItems [name="description"]').first()).toHaveValue("Fixture receipt line");
+      const evidenceLink = page.locator('[data-existing-evidence-for="paymentSlip"] a');
+      await expect(evidenceLink).toHaveAttribute("href", `/api/substitute-receipts/${receipt.receiptNo}/files/raw/B1_payment-slip_001.txt`);
+    }
+    await expectSavedForm();
+    await page.route(apiPath, (route) => route.fulfill({ json: { ...saved.payload, documentNo: receipt.receiptNo, rawFiles: saved.rawFiles } }));
+    await page.reload();
+    await expectSavedForm();
+    await page.unroute(apiPath);
+    await end.fill("2026-10-11");
+    const edited = await receipt.saveDraft();
+    expect(edited.payload).toMatchObject({
+      receiptNo: saved.payload.receiptNo, certificationStartDate: "2026-10-05", certificationEndDate: "2026-10-11",
+    });
+    await page.reload();
+    await expect(end).toHaveValue("2026-10-11");
+    await page.locator("#submitForApproval").click();
+    await expect(page.locator("#workflowReviewDialog")).toContainText("2026-10-05");
+    await expect(page.locator("#workflowReviewDialog")).toContainText("2026-10-11");
+    await page.locator("#workflowReviewConfirm").click();
+    await expect(page.locator("#substituteReceiptStatus")).toContainText("ส่งตรวจอนุมัติ");
+    expect((await receipt.detail()).payload).toMatchObject({
+      status: "pending_approval", certificationStartDate: "2026-10-05", certificationEndDate: "2026-10-11",
+    });
+  });
+
   test("filters transaction status and opens with in-progress selected", async ({ authenticatedPage: page }) => {
     await page.route("**/api/workflow-transactions", async (route) => {
       await route.fulfill({ json: { transactions: [

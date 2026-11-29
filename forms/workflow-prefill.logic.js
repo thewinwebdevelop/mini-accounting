@@ -437,6 +437,7 @@ function buildWorkflowPrefillContext(childDocuments = [], targetDocumentKind, op
 
   const context = { payee: {}, purpose: {}, lines: [], parties: {} };
   const sources = {};
+  let receiptDate = "";
 
   const completedInOrder = childDocuments
     .map((doc, index) => ({ doc, index, normalized: normalizeDocumentWorkflowStatus(doc) }))
@@ -451,6 +452,9 @@ function buildWorkflowPrefillContext(childDocuments = [], targetDocumentKind, op
   for (const { doc, normalized } of completedInOrder) {
     const adapter = WORKFLOW_CONTEXT_ADAPTERS[doc.documentKind];
     if (!adapter) continue;
+    if (targetDocumentKind === "substitute_receipt" && !receiptDate) {
+      receiptDate = cleanText(doc.documentDate || doc.expenseDate || doc.receiptDate);
+    }
     const partial = adapter.toWorkflowContext(doc);
     for (const group of ["payee", "purpose", "parties"]) {
       if (!sources[group] && isGroupNonEmpty(partial[group])) {
@@ -464,7 +468,7 @@ function buildWorkflowPrefillContext(childDocuments = [], targetDocumentKind, op
     }
   }
 
-  return { context, sources };
+  return { context, sources, ...(receiptDate ? { receiptDate } : {}) };
 }
 
 // Filters the requested groups down to the ones the target kind can actually

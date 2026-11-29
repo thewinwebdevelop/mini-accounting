@@ -630,6 +630,15 @@
               </select>
               <span class="field-badge" id="receiptTypeWorkflowNote" hidden>Workflow นี้กำหนดประเภทของเอกสารนี้ไว้แล้ว ไม่สามารถเปลี่ยนได้</span>
             </div>
+            <div class="field span-6">
+              <label for="certificationStartDate">วันที่เริ่มต้นช่วงรับรอง</label>
+              <input id="certificationStartDate" name="certificationStartDate" type="date" aria-describedby="certificationPeriodHint">
+            </div>
+            <div class="field span-6">
+              <label for="certificationEndDate">วันที่สิ้นสุดช่วงรับรอง</label>
+              <input id="certificationEndDate" name="certificationEndDate" type="date" aria-describedby="certificationPeriodHint">
+              <span class="hint" id="certificationPeriodHint">ใช้วันที่เอกสารเป็นค่าเริ่มต้นสำหรับช่วงวันที่ในข้อความรับรองบน PDF</span>
+            </div>
             <div class="field span-12">
               <label for="receiptTitle">ชื่อรายการ</label>
               <input id="receiptTitle" name="receiptTitle" placeholder="เช่น ซื้อสต๊อกเสื้อผ้า Lot กันยายน">
