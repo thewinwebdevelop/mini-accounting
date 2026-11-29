@@ -244,6 +244,8 @@ const {
 } = require("./forms/cloud-run.logic.js");
 const { createDocumentFileSynchronizer } = require("./forms/supabase-document-files.logic.js");
 const { mapCloudVendors } = require("./forms/cloud-vendor-read.logic.js");
+const { createConsignmentCostRepository } = require("./forms/consignment-costs.repository.js");
+const { createConsignmentCostsService } = require("./forms/consignment-costs.logic.js");
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const appDir = __dirname;
@@ -251,6 +253,13 @@ const runtimeEnv = buildCloudRuntimeEnv(process.env);
 assertCloudRuntimeConfig(runtimeEnv);
 const cloudRun = isCloudRunEnvironment(runtimeEnv);
 const rootDir = resolveRuntimeRoot({ env: runtimeEnv, appDir });
+const consignmentCosts = createConsignmentCostsService({
+  rootDir,
+  repository: createConsignmentCostRepository({
+    rootDir,
+    client: cloudRun ? createSupabaseAdminClient({ url: runtimeEnv.SUPABASE_URL, serviceRoleKey: runtimeEnv.SUPABASE_SERVICE_ROLE_KEY }) : undefined,
+  }),
+});
 const formsDir = path.join(appDir, "forms");
 const port = Number(runtimeEnv.PORT || 8787);
 // Security: bind loopback-only by default. There is no authentication
@@ -682,7 +691,7 @@ function readRequestSession(request) {
 function requireAuthenticatedRequest(request, response, url) {
   const isProtectedApiPath = url.pathname.startsWith("/api/") || url.pathname.startsWith("/workflow-documents/");
   const authEnforced = sessionAuthMode;
-  const isProtectedPagePath = authEnforced && ["/user-profile", "/user-profile/"].includes(url.pathname);
+  const isProtectedPagePath = authEnforced && ["/user-profile", "/user-profile/", "/consignment-costs", "/consignment-costs/"].includes(url.pathname);
   if (!authEnforced || (!isProtectedApiPath && !isProtectedPagePath) || isPublicApiPath(url.pathname)) return true;
   const isUnsafeMethod = !["GET", "HEAD", "OPTIONS"].includes(request.method);
   const isProduction = String(process.env.NODE_ENV || "").toLowerCase() === "production";
@@ -1072,6 +1081,8 @@ function safeStaticPath(urlPath) {
     "/inventory-settings/": "/inventory-settings.html",
     "/sale-skus": "/sale-skus.html",
     "/sale-skus/": "/sale-skus.html",
+    "/consignment-costs": "/consignment-costs.html",
+    "/consignment-costs/": "/consignment-costs.html",
     "/platform-orders": "/platform-orders.html",
     "/platform-orders/": "/platform-orders.html",
     "/shopee": "/shopee-connection.html",
@@ -4244,6 +4255,38 @@ async function handleSubstituteReceiptVendorUpdate(vendorId, request, response) 
   }
 }
 
+async function handleConsignmentCostRequest(request, response, url) {
+  try {
+    if (sessionAuthMode) assertPermission(request.auth, ACTIONS.ACCOUNTING_SYNC);
+    const { pathname } = url;
+    const method = request.method;
+    const report = pathname.match(/^\/api\/consignment-costs\/reports\/([\w-]+)(?:\/(sync|fill|close))?$/);
+    let result;
+    if (pathname === "/api/consignment-costs" && method === "GET") {
+      result = { items: await consignmentCosts.list() };
+    } else if (pathname === "/api/consignment-costs" && method === "POST") {
+      result = { items: await consignmentCosts.save((await readJsonBody(request)).items) };
+    } else if (pathname === "/api/consignment-costs/import-preview" && method === "POST") {
+      result = await consignmentCosts.preview(await readJsonBody(request));
+    } else if (report && !report[2] && method === "GET") {
+      result = await consignmentCosts.report(report[1]);
+    } else if (report && report[2] && method === "POST") {
+      const [id, action] = report.slice(1);
+      result = action === "fill"
+        ? await consignmentCosts.fill(id, (await readJsonBody(request)).items)
+        : await consignmentCosts[action](id);
+    } else {
+      sendJson(response, 404, { error: "ไม่พบรายการที่ร้องขอ" });
+      return;
+    }
+    sendJson(response, 200, result);
+  } catch (error) {
+    const status = error.statusCode || (error instanceof SyntaxError ? 400 : 500);
+    if (status === 500) console.error("Consignment costs request failed", error.code || error.name);
+    sendJson(response, status, { error: error.statusCode ? error.message : status === 400 ? "ข้อมูลที่ส่งมาไม่ถูกต้อง" : "ดำเนินการต้นทุนสินค้าไม่สำเร็จ กรุณาลองอีกครั้ง" });
+  }
+}
+
 async function handleInventoryPurchaseIn(request, response) {
   try {
     const payload = await readJsonBody(request);
@@ -4412,6 +4455,11 @@ const server = createServer(async (request, response) => {
   }
 
   if (!requireAuthenticatedRequest(request, response, url)) return;
+
+  if (url.pathname === "/api/consignment-costs" || url.pathname.startsWith("/api/consignment-costs/")) {
+    await handleConsignmentCostRequest(request, response, url);
+    return;
+  }
 
   if (request.method === "POST" && url.pathname === "/api/webhooks/line") {
     await handleLineWebhook(request, response);

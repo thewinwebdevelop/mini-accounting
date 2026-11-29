@@ -35,7 +35,7 @@ function matchEndpoint(provider, method, pathname, search) {
       if (queryRule !== "migration-conflict") {
         const keys = [...new URLSearchParams(search).keys()];
         const allowed = queryRule === "drive" ? ["fields", "pageSize", "q"] : queryRule === "drive-create" ? ["fields"] : ["upload", "upload-init"].includes(queryRule) ? ["fields", "uploadType"] : queryRule === "sheets" ? ["fields"] : queryRule === "sheets-values" ? ["valueInputOption", "insertDataOption"] : ["source_key", "document_source_key", "limit", "owner_user_id", "status", "document_kind", "accounting_month", "order", "or", "select", "user_id", "id", "setting_key"];
-        if (keys.some(key => !allowed.includes(key))) continue;
+        if (keys.some(key => !allowed.includes(key) && !(queryRule === "sheets-values" && key === "valueRenderOption"))) continue;
       }
     }
     return { queryRule };

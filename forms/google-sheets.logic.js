@@ -182,10 +182,19 @@ async function ensureMonthlySheet({ accessToken, fetchImpl, spreadsheetId, sheet
   });
 }
 
-async function getValues({ accessToken, fetchImpl, spreadsheetId, range }) {
+async function getValues({ accessToken, fetchImpl, spreadsheetId, range, valueRenderOption }) {
   const url = new URL(`${googleSheetsBaseUrl()}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`);
+  if (valueRenderOption) url.searchParams.set("valueRenderOption", valueRenderOption);
   const data = await sheetsFetchJson({ accessToken, fetchImpl, url: url.toString() });
   return data.values || [];
+}
+
+async function listSheets({ accessToken, fetchImpl, spreadsheetId }) {
+  const data = await sheetsFetchJson({
+    accessToken, fetchImpl,
+    url: `${googleSheetsBaseUrl()}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}?fields=sheets.properties`,
+  });
+  return (data.sheets || []).map(sheet => sheet.properties).filter(Boolean);
 }
 
 function normalizeSourceKeys(sourceKeys) {
@@ -267,9 +276,9 @@ async function findMonthlyExpenseSourceKeyConflicts({
   return { conflicts, checkedLocations };
 }
 
-async function updateValues({ accessToken, fetchImpl, spreadsheetId, range, values }) {
+async function updateValues({ accessToken, fetchImpl, spreadsheetId, range, values, valueInputOption = "USER_ENTERED" }) {
   const url = new URL(`${googleSheetsBaseUrl()}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`);
-  url.searchParams.set("valueInputOption", "USER_ENTERED");
+  url.searchParams.set("valueInputOption", valueInputOption);
   return sheetsFetchJson({
     accessToken,
     fetchImpl,
@@ -687,6 +696,9 @@ async function deleteMonthlyExpenseRowsBySourceKey({
 }
 
 module.exports = {
+  getValues,
+  listSheets,
+  updateValues,
   buildExpenseRow,
   expenseHeaders,
   findMonthlyExpenseSourceKeyConflicts,
