@@ -2,7 +2,7 @@ const { createHash, randomUUID } = require("node:crypto");
 const { mkdir, readFile, writeFile } = require("node:fs/promises");
 const path = require("node:path");
 const { createSupabaseAdminClient, supabaseRequest } = require("./supabase.logic.js");
-const { createSupabaseStorageClient, downloadStorageObject, uploadStorageObject, deleteStorageObject } = require("./supabase-storage.logic.js");
+const { createSupabaseStorageClient, downloadStorageObject, storageObjectPath, uploadStorageObject, deleteStorageObject } = require("./supabase-storage.logic.js");
 
 function intakeError(code, message) {
   return Object.assign(new Error(message), { code });
@@ -154,7 +154,7 @@ function createSupabaseLineIntakeStore({
     if (existing) return { created: false, item: cloudItemFromRow(existing) };
     const id = randomUUID();
     const sha256 = createHash("sha256").update(buffer).digest("hex");
-    const objectPath = `line-intakes/${id}/${sha256}-${safeFileName(originalName)}`;
+    const objectPath = storageObjectPath(`line-intakes/${id}/${sha256}-${safeFileName(originalName)}`);
     await uploadObject(storageClient, { objectPath, body: buffer, contentType });
     const timestamp = now();
     let response;

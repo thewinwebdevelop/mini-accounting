@@ -334,7 +334,7 @@ function createLineWorkflowController(o) {
           eventId: `assistant:${b.id}:${i}`,
           messageId: `assistant:${b.id}:${i}`,
           lineUserId: b.lineUserId,
-          mediaKind: f.contentType === 'application/pdf' ? 'file' : 'image',
+          mediaKind: f.contentType === 'application/pdf' ? 'pdf' : 'image',
           originalName: f.name,
           contentType: f.contentType,
           bytes: f.bytes

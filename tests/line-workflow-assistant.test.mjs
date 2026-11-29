@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createLineWorkflowController } from '../forms/line-workflow-controller.logic.js';
@@ -19,14 +19,13 @@ function fixture(t) {
     name: "Existing",
     documentSteps: []
   }];
+  const intakeStore = createLocalLineIntakeStore({ rootDir });
   const c = createLineWorkflowController({
     rootDir,
     env: {
       LINE_WORKFLOW_ENABLED: '1'
     },
-    intakeStore: createLocalLineIntakeStore({
-      rootDir
-    }),
+    intakeStore,
     templates: async () => catalog,
     scan: async () => {
       scans++;
@@ -42,6 +41,7 @@ function fixture(t) {
   });
   return {
     c,
+    intakeStore,
     catalog,
     scans: () => scans
   };
@@ -201,4 +201,14 @@ test('assistant import rejects a combined upload that is too large for the JSON 
     body: input,
     actor
   }), /รวมไม่เกิน 20 MiB/);
+});
+
+test('assistant PDF import persists evidence with the Supabase-supported media kind', async t => {
+  const { c, intakeStore } = fixture(t);
+  const input = body();
+  input.files = [{ name: 'invoice.pdf', dataBase64: readFileSync(new URL('../output/pdf/document-examples-2026-09-23/generated/99_workflow_packet.pdf', import.meta.url)).toString('base64') }];
+  const result = await c.importAssistant({ body: input, actor });
+  assert.equal(result.batch.state, 'needs_review');
+  assert.equal((await intakeStore.get(result.files[0].id)).mediaKind, 'pdf');
+  assert.equal((await c.importAssistant({ body: input, actor })).batch.id, result.batch.id);
 });

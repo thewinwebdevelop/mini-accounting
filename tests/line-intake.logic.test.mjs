@@ -147,3 +147,27 @@ test('cloud intake transition refuses to overwrite a concurrent cancellation', a
   await assert.rejects(() => store.transition('intake-1', 'confirmed', { lineUserId: 'user-1' }), error => error.code === 'LINE_INTAKE_CONFLICT' && error.statusCode === 409);
   assert.match(patchedRoute, /status=eq.needs_confirmation/);
 });
+
+test("cloud intake uploads Thai filenames under ASCII keys and keeps the readable name", async () => {
+  const name = "เอกสาร.pdf";
+  const bytes = Buffer.from("%PDF-test");
+  let uploaded;
+  const store = createSupabaseLineIntakeStore({
+    client: {}, storageClient: {},
+    uploadObject: async (_client, input) => {
+      assert.match(input.objectPath, /^line-intakes\/[a-f0-9-]{36}\/[a-zA-Z0-9._-]+$/);
+      uploaded = input;
+    },
+    request: async (_client, _route, options = {}) => options.method === "POST" ? [options.body] : [],
+    downloadObject: async (_client, key) => {
+      assert.equal(key, uploaded.objectPath);
+      return uploaded.body;
+    },
+  });
+  const { item } = await store.create({
+    eventId: "thai-pdf-event", messageId: "thai-pdf-message", lineUserId: "test-user",
+    mediaKind: "pdf", originalName: name, contentType: "application/pdf", bytes,
+  });
+  assert.equal(item.objectPath, uploaded.objectPath);
+  assert.deepEqual(await store.readOriginal(item), { bytes, contentType: "application/pdf", fileName: name });
+});

@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { createTestSession, sessionCookie } from '../fixtures/auth.fixture.mjs';
 import { test, expect } from '../fixtures/playwright.fixture.mjs';
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAIAAAADnC86AAAATElEQVR4nO3NsQHAMAzDMIf//+yu0QPMUOEBnN2dF3iyTmMRZnZrrMGrUmMNXpUaa/Cq1FiDV6XGGrwqNdbgVamxBq9KjTV41fw8/gCD6wNNCJl4CAAAAABJRU5ErkJggg==', 'base64');
@@ -144,4 +146,28 @@ test('assistant invoice invalid upload stays on import form and can be corrected
   }).click();
   await expect(page.getByRole('status')).toContainText('รองรับไฟล์');
   await expect(page).toHaveURL(/assistant-invoice-import/);
+});
+
+test('assistant invoice PDF keeps original evidence and review after reload', async ({ ownerPage: page, localApp: app }) => {
+  const pdf = await readFile('output/pdf/document-examples-2026-09-23/generated/99_workflow_packet.pdf');
+  await page.goto('/assistant-invoice-import');
+  await page.getByLabel('Workflow').selectOption({ index: 1 });
+  await page.getByLabel('ข้อมูลที่ผู้ช่วยอ่าน (JSON)').setInputFiles({ name: 'extraction.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(extraction)) });
+  await page.getByLabel('ไฟล์ต้นฉบับและหลักฐาน').setInputFiles({ name: 'เอกสาร.pdf', mimeType: 'application/pdf', buffer: pdf });
+  await page.getByRole('button', { name: 'นำเข้าเพื่อตรวจสอบ' }).click();
+  await expect(page).toHaveURL(/line-workflow-review\?batchId=/);
+  const id = new URL(page.url()).searchParams.get('batchId');
+  await page.reload();
+  await expect(page.locator('[name=vendorName]')).toHaveValue('Assistant Vendor');
+  await expect(page.locator('[name=documentNo]')).toHaveValue('COW-101');
+  const review = await page.request.get(`/api/line-workflow-batches/${id}`).then(r => r.json());
+  expect(review.batch.state).toBe('needs_review');
+  expect(review.batch.transactionNo).toBeUndefined();
+  expect(review.files).toHaveLength(1);
+  expect(review.files[0].name).toBe('เอกสาร.pdf');
+  const original = await page.request.get(review.files[0].url);
+  expect(original.headers()['content-type']).toBe('application/pdf');
+  expect(await original.body()).toEqual(pdf);
+  const saved = JSON.parse(await readFile(join(app.rootDir, 'data/line-intakes/index.json'), 'utf8'));
+  expect(saved.find(item => item.id === review.files[0].id).mediaKind).toBe('pdf');
 });
