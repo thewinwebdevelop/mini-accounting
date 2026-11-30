@@ -28,11 +28,14 @@ const {
   WORKFLOW_DOCUMENT_PREFIXES,
   WORKFLOW_DOCUMENT_PDF_VERSION,
   WORKFLOW_DOCUMENT_STATUS_LABELS,
+  STOCK_COST_EVIDENCE,
   buildWorkflowDocumentRawFileName,
   formatWorkflowDocumentMarkdown,
   sanitizeEvidenceKey,
+  validateStockCostCompletion,
 } = require("./workflow-document.logic.js");
 const { assertDocumentTransition } = require("./document-lifecycle.logic.js");
+const { canonicalHash } = require("./data-backend.logic.js");
 const {
   DOCUMENT_TYPE_DEFINITIONS,
   buildWorkflowTransactionPayload,
@@ -2938,6 +2941,10 @@ function normalizeWorkflowCompanySettings(company = {}) {
   };
 }
 
+function stockCostCompanyIsLocked(payload) {
+  return payload?.stockCostSettlement === true && ["approved", "completed"].includes(payload.status);
+}
+
 // Older lightweight documents were generated before company settings became
 // server-owned, so their stored payload/PDF can still contain the fallback tax
 // ID text. Refresh the artifact lazily when its PDF is opened; this also makes
@@ -2947,6 +2954,7 @@ async function refreshWorkflowDocumentCompanySettings({ rootDir, documentKind, d
   return withWorkflowDocumentMutation(rootDir, documentKind, documentNo, async () => {
     const record = await getWorkflowDocument(rootDir, documentKind, documentNo);
     if (!record) throw new Error("ไม่พบเอกสาร");
+    if (stockCostCompanyIsLocked(record.payload)) return record;
 
     const company = normalizeWorkflowCompanySettings(typeof companySettingsResolver === "function" ? await companySettingsResolver() : await getCompanySettings(rootDir));
     const currentCompany = normalizeWorkflowCompanySettings(record.payload?.company);
@@ -3192,6 +3200,28 @@ function assertPathWithinDirectory(baseDir, targetPath, message) {
 const WORKFLOW_DOCUMENT_COMPLETED_GUARD_MESSAGE = "ไม่สามารถแก้ไขเอกสารที่เสร็จสิ้นแล้วได้";
 const WORKFLOW_DOCUMENT_STALE_GUARD_MESSAGE = "เอกสารถูกเปลี่ยนสถานะแล้ว กรุณาลองใหม่";
 
+function stockCostVoucherSignatureContext(payload) {
+  return canonicalHash([
+    payload.documentNo, payload.accountingMonth, payload.documentDate, payload.paymentDate,
+    payload.company, payload.title, payload.businessPurpose, payload.requesterName,
+    payload.payeeName, payload.vendorSnapshot?.taxId, payload.vendorSnapshot?.address,
+    payload.lines, payload.totals,
+  ]);
+}
+
+async function assertStockCostEvidenceAvailable(rootDir, payload) {
+  const rawDir = path.join(rootDir, payload.folderPath, "raw");
+  for (const [key, label] of Object.entries(STOCK_COST_EVIDENCE)) {
+    const file = payload.evidenceFiles[key].findLast((entry) => entry.storedName && entry.size > 0);
+    const filePath = assertPathWithinDirectory(rawDir, path.join(rawDir, file.storedName), "ชื่อไฟล์แนบไม่ถูกต้อง");
+    const info = await stat(filePath).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+      return null;
+    });
+    if (!info?.isFile() || info.size !== file.size) throw new Error(`เปิดไฟล์${label}ไม่ได้ กรุณาแนบใหม่`);
+  }
+}
+
 async function saveWorkflowDocumentUnlocked({ rootDir, payload, uploads = [], existingPayload = null, vendorResolver }) {
   if (!LIGHTWEIGHT_DOCUMENT_KINDS.includes(payload.documentKind)) {
     throw new Error(`Invalid workflow document kind: ${payload.documentKind}`);
@@ -3233,6 +3263,13 @@ async function saveWorkflowDocumentUnlocked({ rootDir, payload, uploads = [], ex
   const vendorPayload = await prepareDocumentVendorPayload(rootDir, payload, existingPayload || {}, { vendorResolver });
   const finalPayload = {
     ...vendorPayload,
+    ...(payload.stockCostSettlement ? {
+      vendorSnapshot: {
+        ...vendorPayload.vendorSnapshot,
+        taxId: payload.vendorSnapshot.taxId,
+        address: payload.vendorSnapshot.address,
+      },
+    } : {}),
     evidenceFiles,
     rawFiles: rawFiles.length ? rawFiles : payload.rawFiles ?? [],
   };
@@ -3247,6 +3284,16 @@ async function saveWorkflowDocumentUnlocked({ rootDir, payload, uploads = [], ex
     path.join(rootDir, finalPayload.folderPath || ""),
     "ที่อยู่โฟลเดอร์เอกสารไม่ถูกต้อง",
   );
+
+  if (finalPayload.stockCostSettlement) {
+    const signedUpload = preparedUploads.evidenceFiles.signedVoucher?.some((file) => file.size > 0);
+    const context = stockCostVoucherSignatureContext(finalPayload);
+    if (signedUpload && (existingPayload?.status !== "approved" || !existingPayload.paymentDate
+      || stockCostVoucherSignatureContext(existingPayload) !== context)) {
+      throw new Error("บันทึกใบสำคัญจ่ายที่อนุมัติแล้วพร้อมวันที่โอนก่อนอัปโหลดฉบับลงชื่อ");
+    }
+    finalPayload.stockCostSignedContext = signedUpload ? context : (existingPayload?.stockCostSignedContext || "");
+  }
 
   const rawDir = path.join(absoluteFolderPath, "raw");
   await mkdir(rawDir, { recursive: true });
@@ -3303,6 +3350,9 @@ async function saveWorkflowDocument({ rootDir, payload, uploads = [], vendorReso
     const storedStatus = stored.status || "draft";
     if (storedStatus === "completed") throw new Error(WORKFLOW_DOCUMENT_COMPLETED_GUARD_MESSAGE);
     if ((payload.status || "draft") !== storedStatus) throw new Error(WORKFLOW_DOCUMENT_STALE_GUARD_MESSAGE);
+    if (stored.stockCostSettlement && !payload.stockCostSettlement) {
+      throw new Error("ใบสำคัญจ่ายนี้ใช้การชำระค่าสต๊อกเดิมแล้ว กรุณาเปิดเอกสารใหม่ก่อนบันทึก");
+    }
     // Reload these server-owned fields only after acquiring the queue. In
     // particular, evidenceFiles must come from the preceding queued save so
     // simultaneous uploads allocate distinct suffixes instead of clobbering.
@@ -3311,6 +3361,7 @@ async function saveWorkflowDocument({ rootDir, payload, uploads = [], vendorReso
       documentKind: record.documentKind,
       documentNo: record.documentNo,
       folderPath: record.folderPath,
+      ...(stockCostCompanyIsLocked(stored) ? { company: stored.company } : {}),
       status: storedStatus,
       statusLabel: stored.statusLabel || WORKFLOW_DOCUMENT_STATUS_LABELS[storedStatus],
       statusHistory: stored.statusHistory ?? [],
@@ -3345,6 +3396,16 @@ async function transitionWorkflowDocument({ rootDir, documentKind, documentNo, t
       return workflowDocumentTransitionResult(payload, await listWorkflowDocumentPdfFiles(rootDir, payload.folderPath, payload.documentKind, payload.documentNo));
     }
     assertDocumentTransition(documentKind, sourceStatus, targetStatus);
+    if (targetStatus === "completed") {
+      const errors = validateStockCostCompletion(payload);
+      if (errors.length) throw new Error(errors.join("\n"));
+      if (payload.stockCostSettlement) {
+        if (payload.stockCostSignedContext !== stockCostVoucherSignatureContext(payload)) {
+          throw new Error("ข้อมูลใบสำคัญจ่ายเปลี่ยนหลังแนบหลักฐาน กรุณาแนบใบสำคัญจ่ายฉบับลงชื่อใหม่");
+        }
+        await assertStockCostEvidenceAvailable(rootDir, payload);
+      }
+    }
     const changedAt = now();
     payload.status = targetStatus;
     payload.statusLabel = WORKFLOW_DOCUMENT_STATUS_LABELS[targetStatus];

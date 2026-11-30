@@ -236,6 +236,39 @@ function flattenEvidenceFiles(evidenceFiles = {}) {
   return Object.values(evidenceFiles ?? {}).flat().filter(Boolean);
 }
 
+const STOCK_COST_EVIDENCE = Object.freeze({
+  costSummary: "ใบสรุปค่าสินค้าประจำรอบ",
+  transferSlip: "สลิปโอนเงิน",
+  signedVoucher: "ใบสำคัญจ่ายฉบับลงชื่อ",
+});
+
+function isStockCostSettlement(data) {
+  return data.documentKind === "payment_voucher" && data.stockCostSettlement === true;
+}
+
+function validateStockCostPayee(data) {
+  const payee = buildVendorSnapshot(data);
+  const errors = [];
+  if (!payee.name) errors.push("ระบุชื่อผู้รับเงิน");
+  if (!/^\d{13}$/.test(payee.taxId)) errors.push("ระบุเลขบัตรประชาชนผู้รับเงิน 13 หลัก");
+  if (!payee.address) errors.push("ระบุที่อยู่ผู้รับเงิน");
+  return errors;
+}
+
+function validateStockCostCompletion(data) {
+  if (!isStockCostSettlement(data)) return [];
+  const errors = validateStockCostPayee(data);
+  const date = cleanText(data.paymentDate);
+  const parsedDate = new Date(date);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== date) {
+    errors.push("ระบุวันที่โอนเงินจริง");
+  }
+  for (const [key, label] of Object.entries(STOCK_COST_EVIDENCE)) {
+    if (!data.evidenceFiles?.[key]?.some((file) => file.storedName && file.size > 0)) errors.push(`แนบ${label}`);
+  }
+  return errors;
+}
+
 function validateWorkflowDocumentPayload(data = {}) {
   const errors = [];
 
@@ -250,6 +283,7 @@ function validateWorkflowDocumentPayload(data = {}) {
   const lines = Array.isArray(data.lines) ? data.lines : [];
   if (!lines.length) errors.push("เพิ่มรายการอย่างน้อย 1 รายการ");
   errors.push(...validateWorkflowAmounts(lines));
+  if (isStockCostSettlement(data)) errors.push(...validateStockCostPayee(data));
 
   return [...new Set(errors)];
 }
@@ -300,6 +334,10 @@ function buildWorkflowDocumentPayload(data = {}, options = {}) {
     payeeName: cleanText(data.payeeName),
     vendorId: cleanText(data.vendorId),
     vendorSnapshot: buildVendorSnapshot(data),
+    ...(isStockCostSettlement(data) ? {
+      stockCostSettlement: true,
+      paymentDate: cleanText(data.paymentDate),
+    } : {}),
     businessPurpose: cleanText(data.businessPurpose),
     transactionNo: cleanText(data.transactionNo),
     workflowTemplateId: cleanText(data.workflowTemplateId),
@@ -378,6 +416,7 @@ const WorkflowDocumentLogic = {
   WORKFLOW_DOCUMENT_PREFIXES,
   WORKFLOW_DOCUMENT_STATUS_LABELS,
   WORKFLOW_DOCUMENT_PDF_VERSION,
+  STOCK_COST_EVIDENCE,
   assertWorkflowDocumentCompletable,
   buildWorkflowDocumentPayload,
   buildVendorSnapshot,
@@ -385,6 +424,7 @@ const WorkflowDocumentLogic = {
   formatWorkflowDocumentMarkdown,
   sanitizeEvidenceKey,
   validateWorkflowDocumentPayload,
+  validateStockCostCompletion,
 };
 
 if (typeof module !== "undefined" && module.exports) {

@@ -67,6 +67,20 @@ class WorkflowDocumentPdfTests(unittest.TestCase):
         self.assertNotIn("ยังไม่ระบุ VAT", line_text)
         self.assertIn("ค่าขนส่ง", line_text)
 
+    def test_stock_cost_voucher_includes_payee_acknowledgement(self):
+        extracted = self.pdf_text({
+            "documentKind": "payment_voucher",
+            "stockCostSettlement": True,
+            "payeeName": "ผู้ขายตัวอย่าง",
+            "vendorSnapshot": {"taxId": "1234567890123", "address": "12 ถนนทดสอบ"},
+            "paymentDate": "2026-11-02",
+            "lines": [{"description": "ค่าสต๊อกเดิม", "quantity": 1, "unitCost": "800.00", "lineTotal": "800.00"}],
+            "totals": {"grossAmount": "800.00", "netPayment": "800.00"},
+        })
+        for value in ["1234567890123", "12 ถนนทดสอบ", "2026-11-02", "ลงชื่อผู้รับเงิน", "ลงชื่อผู้อนุมัติ"]:
+            with self.subTest(value=value):
+                self.assertIn(value, extracted)
+
     def test_purchase_order_line_does_not_show_unspecified_vat_label(self):
         extracted = self.pdf_text({
             "documentKind": "purchase_order",
