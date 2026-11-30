@@ -977,3 +977,49 @@ test("writeWorkflowDocumentFiles checks beforeCommit immediately before the json
     await rm(rootDir, { recursive: true, force: true });
   }
 });
+
+test("stock cost voucher preserves approved buyer details and checks that evidence files still exist", async () => {
+  const rootDir = await mkdtemp(join(tmpdir(), "sweet-house-stock-cost-voucher-"));
+  try {
+    const company = { legalName: "หจก. ตัวอย่าง", taxId: "1111111111111", address: "ที่อยู่เดิม" };
+    const documentKind = "payment_voucher";
+    const payload = docLogic.buildWorkflowDocumentPayload({
+      documentKind, sequence: 1, accountingMonth: "2026-10", documentDate: "2026-11-01",
+      title: "ค่าสต๊อกเดิม", businessPurpose: "ค่าสินค้าจาก Shopee",
+      stockCostSettlement: true, payeeName: "ผู้ขาย", payeeTaxId: "1111111111112",
+      payeeAddress: "ที่อยู่ผู้ขาย", company,
+      lines: [{ description: "ค่าสินค้า", quantity: 1, unitCost: "800.00", vatMode: "none" }],
+    });
+    const upload = (evidenceKey) => ({
+      evidenceKey, originalName: `${evidenceKey}.txt`, type: "text/plain", buffer: Buffer.from(evidenceKey),
+    });
+    const draft = await serverLogic.saveWorkflowDocument({ rootDir, payload, uploads: [upload("costSummary")] });
+    const identity = { rootDir, documentKind, documentNo: draft.documentNo };
+    await assert.rejects(serverLogic.saveWorkflowDocument({
+      rootDir, payload: { ...draft.payload, stockCostSettlement: false },
+    }), /กรุณาเปิดเอกสารใหม่/);
+    await serverLogic.submitWorkflowDocument(identity);
+    await serverLogic.approveWorkflowDocument(identity);
+    const approved = await serverLogic.getWorkflowDocument(rootDir, documentKind, draft.documentNo);
+    const paid = await serverLogic.saveWorkflowDocument({
+      rootDir, payload: { ...approved.payload, paymentDate: "2026-11-02", company: { ...company, address: "ที่อยู่ใหม่" } },
+      uploads: [upload("transferSlip")],
+    });
+    assert.equal(paid.payload.company.address, company.address);
+    const signed = await serverLogic.saveWorkflowDocument({
+      rootDir, payload: paid.payload, uploads: [upload("signedVoucher")],
+    });
+    const slip = signed.payload.evidenceFiles.transferSlip[0];
+    await rm(join(rootDir, signed.folderPath, "raw", slip.storedName));
+    await assert.rejects(serverLogic.completeWorkflowDocument(identity), /เปิดไฟล์สลิปโอนเงินไม่ได้/);
+
+    await serverLogic.saveWorkflowDocument({ rootDir, payload: signed.payload, uploads: [upload("transferSlip")] });
+    assert.equal((await serverLogic.completeWorkflowDocument(identity)).status, "completed");
+    const refreshed = await serverLogic.refreshWorkflowDocumentCompanySettings({
+      ...identity, companySettingsResolver: async () => ({ ...company, address: "ที่อยู่ล่าสุด" }),
+    });
+    assert.equal(refreshed.payload.company.address, company.address);
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
+});

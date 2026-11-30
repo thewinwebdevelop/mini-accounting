@@ -35,8 +35,11 @@ def document_title(payload):
     return DOCUMENT_KIND_LABELS.get(document_kind, document_kind or "เอกสาร")
 
 
-def _signature_table():
-    return signature_table([("ผู้จัดทำ", ""), ("ผู้อนุมัติ", "")])
+def _signature_table(payload, stock_cost_settlement):
+    roles = [("ผู้จัดทำ", ""), ("ผู้อนุมัติ", "")]
+    if stock_cost_settlement:
+        roles.append(("ผู้รับเงิน", payload.get("payeeName")))
+    return signature_table(roles)
 
 
 def _line_description(line, document_kind=None):
@@ -107,6 +110,7 @@ def _vendor_tax_id(payload):
 def build_document_story(payload):
     lines = payload.get("lines") or []
     document_kind = payload.get("documentKind")
+    stock_cost_settlement = document_kind == "payment_voucher" and payload.get("stockCostSettlement") is True
     header_payload = payload
     if document_kind in ("payment_voucher", "goods_receipt") and text(payload.get("transactionNo"), ""):
         header_payload = dict(payload)
@@ -117,7 +121,13 @@ def build_document_story(payload):
     ]
     vendor_tax_id = _vendor_tax_id(payload)
     if vendor_tax_id:
-        header_rows.append(("เลขประจำตัวผู้เสียภาษีผู้ขาย", vendor_tax_id))
+        tax_id_label = "เลขบัตรประชาชนผู้รับเงิน" if stock_cost_settlement else "เลขประจำตัวผู้เสียภาษีผู้ขาย"
+        header_rows.append((tax_id_label, vendor_tax_id))
+    if stock_cost_settlement:
+        header_rows.extend([
+            ("ที่อยู่ผู้รับเงิน", (payload.get("vendorSnapshot") or {}).get("address")),
+            ("วันที่โอนเงินจริง", payload.get("paymentDate") or "........../........../.........."),
+        ])
     header_rows.extend([
         ("ผู้ขอ/ผู้จัดทำ", payload.get("requesterName")),
         ("ชื่อเอกสาร", payload.get("title")),
@@ -155,7 +165,9 @@ def build_document_story(payload):
     story.append(Spacer(1, 8))
     story.append(_document_totals(payload))
     story.append(Spacer(1, 14))
-    story.append(_signature_table())
+    if stock_cost_settlement:
+        story.append(paragraph("ข้าพเจ้าได้รับเงินตามยอดจ่ายสุทธิข้างต้นแล้ว"))
+    story.append(_signature_table(payload, stock_cost_settlement))
     return story
 
 

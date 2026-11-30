@@ -137,6 +137,8 @@
       grid-column: 1 / -1;
     }
 
+    #stockCostOption[hidden], #stockCostPayee[hidden] { display: none; }
+
     .stock-sku-field[hidden] {
       display: none !important;
     }
@@ -570,6 +572,25 @@
               <input id="payeeName" name="payeeName">
               <span class="field-badge" data-badge-for="payeeName" hidden></span>
             </div>
+            <div id="stockCostOption" class="field span-12" hidden>
+              <label class="choice"><input type="checkbox" id="stockCostSettlement" name="stockCostSettlement"> ชำระค่าสต๊อกเดิมจากยอดขาย Shopee</label>
+            </div>
+            <div id="stockCostPayee" class="field span-12" hidden>
+              <div class="grid">
+                <div class="field span-6">
+                  <label for="payeeTaxId">เลขบัตรประชาชนผู้รับเงิน</label>
+                  <input id="payeeTaxId" name="payeeTaxId" inputmode="numeric" maxlength="13">
+                </div>
+                <div class="field span-6">
+                  <label for="paymentDate">วันที่โอนเงินจริง</label>
+                  <input id="paymentDate" name="paymentDate" type="date">
+                </div>
+                <div class="field span-12">
+                  <label for="payeeAddress">ที่อยู่ผู้รับเงิน</label>
+                  <textarea id="payeeAddress" name="payeeAddress"></textarea>
+                </div>
+              </div>
+            </div>
             <div class="field span-12">
               <label for="businessPurpose">วัตถุประสงค์ทางธุรกิจ *</label>
               <textarea id="businessPurpose" name="businessPurpose" required></textarea>
@@ -600,6 +621,24 @@
               <strong>หลักฐานประกอบ</strong>
               <input name="evidence_evidence" type="file" multiple>
             </label>
+          </div>
+          <div id="stockCostEvidence" hidden>
+            <div class="file-grid">
+              <label class="file-card">
+                <strong>ใบสรุปค่าสินค้าประจำรอบ</strong>
+                <input name="evidence_costSummary" type="file">
+              </label>
+              <label class="file-card">
+                <strong>สลิปโอนเงิน</strong>
+                <input name="evidence_transferSlip" type="file">
+              </label>
+              <label class="file-card">
+                <strong>ใบสำคัญจ่ายฉบับลงชื่อ</strong>
+                <input name="evidence_signedVoucher" type="file">
+              </label>
+            </div>
+            <p class="hint">แนบรายงาน Shopee ในช่องหลักฐานประกอบ หลังโอนเงินให้บันทึกวันที่โอน แล้วเปิด PDF ให้ผู้รับลงชื่อและแนบฉบับลงชื่อก่อนกดเสร็จสิ้น</p>
+            <a id="stockCostVoucherPdf" target="_blank" rel="noopener" hidden>เปิด PDF ใบสำคัญจ่ายสำหรับลงชื่อ</a>
           </div>
           <div id="existingEvidenceFiles" class="existing-files" hidden aria-live="polite">
             <strong>ไฟล์ที่อัปโหลดไว้แล้ว</strong>

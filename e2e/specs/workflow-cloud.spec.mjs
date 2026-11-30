@@ -2,6 +2,7 @@ import { expect } from "@playwright/test";
 import { test } from "../fixtures/playwright.fixture.mjs";
 import { WorkflowTransactionsPage, WorkflowTransactionPage } from "../pages/workflow.page.mjs";
 import { WorkflowDocumentPage } from "../pages/workflow-document.page.mjs";
+import { checkCompletedStockCostVoucher, checkStockCostPaymentVoucher } from "../pages/stock-cost-payment-voucher.flow.mjs";
 import { createTestSession } from "../fixtures/auth.fixture.mjs";
 import { createRequire } from "node:module";
 
@@ -348,4 +349,31 @@ test.describe("workflow cloud runtime mocked", () => {
     await second.context.close();
     await restarted.stop();
   });
+});
+
+test("stock cost voucher retains signed payment evidence in Supabase", async ({ browser, cloudRuntime }) => {
+  const ownerToken = createTestSession({
+    ...cloudRuntime.users.owner,
+    secret: "e2e-test-session-secret-012345678901234567890123",
+  });
+  const context = await browser.newContext({ baseURL: cloudRuntime.baseUrl });
+  await context.addCookies([{ name: "sweet_house_session", value: ownerToken, url: cloudRuntime.baseUrl }]);
+  let documentNo;
+  try {
+    documentNo = await checkStockCostPaymentVoucher(await context.newPage());
+  } finally {
+    await context.close();
+  }
+
+  const restarted = await cloudRuntime.restartApp();
+  const reopened = await browser.newContext({ baseURL: restarted.baseUrl });
+  try {
+    await reopened.addCookies([{ name: "sweet_house_session", value: ownerToken, url: restarted.baseUrl }]);
+    const page = await reopened.newPage();
+    await new WorkflowDocumentPage(page, "payment_voucher", documentNo).open();
+    await checkCompletedStockCostVoucher(page);
+  } finally {
+    await reopened.close();
+    await restarted.stop();
+  }
 });

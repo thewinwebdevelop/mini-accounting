@@ -10,7 +10,7 @@ const ENDPOINTS = {
     ["GET", "/rest/v1/integration_credentials", "drive-credentials"],
     ["GET", "/rest/v1/app_users", "app-users"], ["POST", "/rest/v1/app_users", "app-users"],
     ["POST", "/rest/v1/rpc/allocate_workflow_transaction_number", "none"], ["POST", "/rest/v1/rpc/allocate_accounting_document_number", "none"], ["POST", "/rest/v1/rpc/compare_and_swap_document", "none"], ["POST", "/rest/v1/rpc/commit_document_file_manifest", "none"], ["POST", "/rest/v1/documents", "on_conflict=source_key"], ["GET", "/rest/v1/documents", "query"],
-    ["POST", "/rest/v1/document_files", "on_conflict=source_key"], ["GET", "/rest/v1/document_files", "query"], ["POST", "/rest/v1/storage_migration_records", "migration-conflict"],
+    ["POST", "/rest/v1/document_files", "on_conflict=source_key"], ["GET", "/rest/v1/document_files", "query"], ["POST", "/rest/v1/storage_migration_records", "migration-conflict"], ["GET", "/rest/v1/storage_migration_records", "query"],
     ["GET", "/rest/v1/app_user_profiles", "query"], ["GET", "/rest/v1/company_positions", "query"],
     ["GET", "/rest/v1/company_settings", "query"], ["GET", "/rest/v1/vendors", "query"], ["GET", "/rest/v1/inventory_products", "query"],
     ["GET", "/rest/v1/inventory_stock_skus", "query"], ["GET", "/rest/v1/inventory_stock_movements", "query"],
@@ -35,6 +35,7 @@ function matchEndpoint(provider, method, pathname, search) {
       if (queryRule !== "migration-conflict") {
         const keys = [...new URLSearchParams(search).keys()];
         const allowed = queryRule === "drive" ? ["fields", "pageSize", "q"] : queryRule === "drive-create" ? ["fields"] : ["upload", "upload-init"].includes(queryRule) ? ["fields", "uploadType"] : queryRule === "sheets" ? ["fields"] : queryRule === "sheets-values" ? ["valueInputOption", "insertDataOption"] : ["source_key", "document_source_key", "limit", "owner_user_id", "status", "document_kind", "accounting_month", "order", "or", "select", "user_id", "id", "setting_key"];
+        if (pathname === "/rest/v1/storage_migration_records" && queryRule === "query") allowed.push("migration_name");
         if (keys.some(key => !allowed.includes(key) && !(queryRule === "sheets-values" && key === "valueRenderOption"))) continue;
       }
     }
@@ -112,6 +113,8 @@ export async function createMockProviders({ profile = "local", runId = "run", st
   if (!state.uploadSessions) state.uploadSessions = new Map();
   if (!state.appUsers) state.appUsers = new Map();
   if (!state.documentFiles) state.documentFiles = new Map();
+  if (!state.storageObjects) state.storageObjects = new Map();
+  if (!state.storageMigrationRecords) state.storageMigrationRecords = new Map();
   if (!state.appUsers.size) {
     const personas = [
       ["employee-a", "employee-a", "Employee A", "active", "employee"],
@@ -227,6 +230,36 @@ export async function createMockProviders({ profile = "local", runId = "run", st
           }
           for (const file of value.p_files) state.documentFiles.set(file.source_key, file);
           return json(response, 200, true);
+        }
+        if (provider === "supabase" && parsed.pathname.startsWith("/storage/v1/object/")) {
+          if (method === "POST") {
+            state.storageObjects.set(parsed.pathname, { body, contentType: request.headers["content-type"] });
+            return json(response, 200, { ok: true });
+          }
+          const object = state.storageObjects.get(parsed.pathname);
+          if (!object) return json(response, 404, { error: "Storage object not found" });
+          response.writeHead(200, { "content-type": object.contentType || "application/octet-stream" });
+          return response.end(object.body);
+        }
+        if (provider === "supabase" && method === "GET" && parsed.pathname === "/rest/v1/document_files") {
+          const sourceKey = parsed.searchParams.get("document_source_key")?.slice(3);
+          return json(response, 200, [...state.documentFiles.values()].filter((row) => row.document_source_key === sourceKey));
+        }
+        if (provider === "supabase" && parsed.pathname === "/rest/v1/storage_migration_records") {
+          if (method === "POST") {
+            const value = parseJson(body);
+            state.storageMigrationRecords.set(`${value.migration_name}:${value.source_key}`, value);
+            return json(response, 201, [value]);
+          }
+          const sourceKey = parsed.searchParams.get("source_key") || "";
+          const migration = parsed.searchParams.get("migration_name")?.slice(3);
+          const rows = [...state.storageMigrationRecords.values()].reverse().filter((row) =>
+            row.migration_name === migration && (
+              sourceKey.startsWith("like.")
+                ? row.source_key.startsWith(sourceKey.slice(5, -1))
+                : row.source_key === sourceKey.slice(3)
+            ));
+          return json(response, 200, rows.slice(0, Number(parsed.searchParams.get("limit") || rows.length)));
         }
         if (provider === "supabase" && parsed.pathname === "/rest/v1/documents") {
           if (method === "POST") { const value = parseJson(body); state.documents.set(value.source_key, value); if (scripted?.type === "drop-after-persist") return response.destroy(); return json(response, 201, [value]); }

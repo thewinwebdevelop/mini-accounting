@@ -22,6 +22,11 @@ window.addEventListener("DOMContentLoaded", () => {
 
   const form = document.querySelector("#workflowDocumentForm");
   const statusBox = document.querySelector("#workflowDocumentStatus");
+  const stockCostOption = document.querySelector("#stockCostOption");
+  const stockCostPayee = document.querySelector("#stockCostPayee");
+  const stockCostEvidence = document.querySelector("#stockCostEvidence");
+  const stockCostVoucherPdf = document.querySelector("#stockCostVoucherPdf");
+  const stockCostSettlement = form.elements.stockCostSettlement;
   const lineItems = document.querySelector("#lineItems");
   const lineTemplate = document.querySelector("#lineTemplate");
   const addLineButton = document.querySelector("#addLine");
@@ -59,6 +64,11 @@ window.addEventListener("DOMContentLoaded", () => {
     checkbox: saveVendorPresetCheckbox,
     mapping: { name: ["payeeName"], taxId: ["payeeTaxId"], address: ["payeeAddress"], bankName: ["paymentBankName", "bankName"], accountNo: ["paymentAccountNo", "accountNo"], defaultBusinessPurpose: ["businessPurpose"] },
     onError: (error) => setStatus(error.message || "โหลดรายชื่อผู้ขายไม่สำเร็จ", "error"),
+    onChange: (vendor) => {
+      if (vendor || !stockCostSettlement) return;
+      form.elements.payeeTaxId.value = "";
+      form.elements.payeeAddress.value = "";
+    },
   });
   let mutationInFlight = false;
   let formDirty = false;
@@ -234,8 +244,7 @@ window.addEventListener("DOMContentLoaded", () => {
       } else {
         row.remove();
       }
-      updateLineSummaries();
-      updatePreview();
+      onFormEdit();
     });
     lineItems.appendChild(fragment);
     updateLineSummary(row);
@@ -263,21 +272,43 @@ window.addEventListener("DOMContentLoaded", () => {
     return [...lineItems.querySelectorAll(".line-item")].map(collectLineRow).filter(hasLineContent);
   }
 
+  function isStockCostSettlement() {
+    return state.documentKind === "payment_voucher" && stockCostSettlement?.checked === true;
+  }
+
+  function evidenceInputs() {
+    const names = ["evidence_evidence"];
+    if (isStockCostSettlement()) names.push("evidence_costSummary", "evidence_transferSlip", "evidence_signedVoucher");
+    return names.map((name) => form.querySelector(`[name="${name}"]`)).filter(Boolean);
+  }
+
   function appendUploads(formData) {
-    const input = form.querySelector('[name="evidence_evidence"]');
-    for (const file of input?.files || []) {
-      formData.append("evidence_evidence", file, file.name);
+    for (const input of evidenceInputs()) {
+      for (const file of input.files || []) formData.append(input.name || input.getAttribute("name"), file, file.name);
     }
   }
 
   function clearSubmittedUploads() {
-    const input = form.querySelector('[name="evidence_evidence"]');
-    if (!input) return;
-    input.value = "";
-    // The browser clears FileList when value is reset. The array branch keeps
-    // the real-HTML VM harness faithful without attempting to assign to a
-    // browser's read-only FileList.
-    if (Array.isArray(input.files)) input.files = [];
+    for (const input of evidenceInputs()) {
+      input.value = "";
+      if (Array.isArray(input.files)) input.files = [];
+    }
+  }
+
+  function updateStockCostFields() {
+    if (!stockCostOption) return;
+    const enabled = isStockCostSettlement();
+    stockCostOption.hidden = state.documentKind !== "payment_voucher";
+    stockCostSettlement.disabled = mutationInFlight || state.stockCostSaved || state.status === "completed";
+    stockCostPayee.hidden = !enabled;
+    stockCostEvidence.hidden = !enabled;
+    for (const name of ["payeeTaxId", "payeeAddress", "paymentDate"]) {
+      form.elements[name].disabled = !enabled || state.status === "completed";
+    }
+    stockCostVoucherPdf.hidden = !enabled || state.status !== "approved" || !state.documentNo || !state.savedPaymentDate || formDirty;
+    if (!stockCostVoucherPdf.hidden) {
+      stockCostVoucherPdf.href = `/workflow-documents/payment_voucher/${encodeURIComponent(state.documentNo)}/pdf/01_payment_voucher.pdf`;
+    }
   }
 
   function renderExistingEvidenceFiles(files = []) {
@@ -319,6 +350,12 @@ window.addEventListener("DOMContentLoaded", () => {
       requesterName: form.elements.requesterName.value,
       payeeName: form.elements.payeeName.value,
       vendorId: form.dataset.vendorId || "",
+      ...(isStockCostSettlement() ? {
+        stockCostSettlement: true,
+        payeeTaxId: form.elements.payeeTaxId.value,
+        payeeAddress: form.elements.payeeAddress.value,
+        paymentDate: form.elements.paymentDate.value,
+      } : {}),
       vendorSnapshot: (() => { try { return JSON.parse(form.dataset.vendorSnapshot || "null") || undefined; } catch { return undefined; } })(),
       businessPurpose: form.elements.businessPurpose.value,
       transactionNo: state.transactionNo,
@@ -345,6 +382,7 @@ window.addEventListener("DOMContentLoaded", () => {
     form.elements.transactionNo.value = state.transactionNo;
     form.elements.workflowTemplateId.value = state.workflowTemplateId;
     form.elements.workflowStepId.value = state.workflowStepId;
+    updateStockCostFields();
   }
 
   function updatePreview() {
@@ -411,6 +449,14 @@ window.addEventListener("DOMContentLoaded", () => {
     form.elements.title.value = payload.title || "";
     form.elements.requesterName.value = payload.requesterName || "";
     form.elements.payeeName.value = payload.payeeName || "";
+    if (stockCostSettlement) {
+      state.stockCostSaved = payload.stockCostSettlement === true;
+      stockCostSettlement.checked = state.stockCostSaved;
+      form.elements.payeeTaxId.value = payload.vendorSnapshot?.taxId || "";
+      form.elements.payeeAddress.value = payload.vendorSnapshot?.address || "";
+      state.savedPaymentDate = payload.paymentDate || "";
+      form.elements.paymentDate.value = state.savedPaymentDate;
+    }
     if (payload.vendorId) form.dataset.vendorId = payload.vendorId;
     if (payload.vendorSnapshot) form.dataset.vendorSnapshot = JSON.stringify(payload.vendorSnapshot);
     form.elements.businessPurpose.value = payload.businessPurpose || "";
@@ -479,6 +525,8 @@ window.addEventListener("DOMContentLoaded", () => {
 
   function setMutationControls(disabled) {
     mutationButtons.forEach((button) => { button.disabled = disabled; });
+    form.inert = disabled && isStockCostSettlement();
+    updateStockCostFields();
   }
 
   async function runMutation(work) {
@@ -501,7 +549,7 @@ window.addEventListener("DOMContentLoaded", () => {
     const errors = logic.validateWorkflowDocumentPayload(payload);
     if (errors.length) throw new Error(errors.join("\n"));
 
-    const hasUpload = !!form.querySelector('[name="evidence_evidence"]')?.files?.length;
+    const hasUpload = evidenceInputs().some((input) => input.files?.length);
     const body = buildMultipartPayload(payload);
     let result;
     try {
@@ -517,13 +565,18 @@ ${retry}
 ${reason}`);
     }
 
-    adoptAuthoritativeResult(result);
+    state.stockCostSaved = payload.stockCostSettlement === true;
+    state.savedPaymentDate = payload.paymentDate || "";
     formDirty = false;
+    adoptAuthoritativeResult(result);
     let vendorPresetError = "";
     try { await vendorPicker?.saveVendorPresetIfRequested(); } catch (error) { vendorPresetError = `บันทึกเอกสารแล้ว แต่บันทึกผู้ขายไม่สำเร็จ: ${error.message}`; }
     if (Array.isArray(result.rawFiles)) {
       const previous = state.existingEvidenceFiles;
-      state.existingEvidenceFiles = result.rawFiles.map(name => previous.find(file => file?.name === name) || name);
+      state.existingEvidenceFiles = result.rawFiles.map(name => previous.find(file => file?.name === name) || (isStockCostSettlement() ? {
+        name,
+        url: `/workflow-documents/${encodeURIComponent(state.documentKind)}/${encodeURIComponent(state.documentNo)}/raw/${encodeURIComponent(name)}`,
+      } : name));
       renderExistingEvidenceFiles(state.existingEvidenceFiles);
     }
     clearSubmittedUploads();
@@ -532,8 +585,7 @@ ${reason}`);
 
   function buildReviewModel(mode) {
     const payload = collectPayload();
-    const input = form.querySelector('[name="evidence_evidence"]');
-    const selectedFiles = [...(input?.files || [])].map((file) => ({ name: file.name }));
+    const selectedFiles = evidenceInputs().flatMap((input) => Array.from(input.files || [])).map((file) => ({ name: file.name }));
     const definition = workflowLogic?.getDocumentTypeDefinition?.(state.documentKind);
     return {
       mode,
@@ -564,7 +616,11 @@ ${reason}`);
   async function transitionWorkflowDocument(action, reason = "") {
     if (!state.documentNo) return;
     clearStatus();
-    if (action === "submit" && (formDirty || form.querySelector('[name="evidence_evidence"]')?.files?.length)) {
+    const hasUpload = evidenceInputs().some((input) => input.files?.length);
+    if (action === "complete" && isStockCostSettlement() && (formDirty || hasUpload)) {
+      throw new Error("บันทึกวันที่โอนและหลักฐานแนบก่อนกดเสร็จสิ้น");
+    }
+    if (action === "submit" && (formDirty || hasUpload)) {
       await saveWorkflowDocumentSubmission({ submitting: true });
     }
     const body = action === "complete"
@@ -587,13 +643,21 @@ ${reason}`);
     setStatus(messages[action], "success");
   }
 
-  addLineButton.addEventListener("click", () => addLine());
+  addLineButton.addEventListener("click", () => {
+    addLine();
+    onFormEdit();
+  });
   saveButton.addEventListener("click", () => runMutation(saveWorkflowDocumentSubmission));
   submitButton.addEventListener("click", () => openReview("submit"));
   approveButton.addEventListener("click", () => openReview("approve"));
   completeButton.addEventListener("click", () => runMutation(() => transitionWorkflowDocument("complete")));
-  form.addEventListener("input", () => { formDirty = true; updatePreview(); });
-  form.addEventListener("change", () => { formDirty = true; updatePreview(); });
+  function onFormEdit() {
+    formDirty = true;
+    updatePreview();
+  }
+
+  form.addEventListener("input", onFormEdit);
+  form.addEventListener("change", onFormEdit);
   form.addEventListener("submit", (event) => event.preventDefault());
 
   window.addEventListener("pageshow", (event) => {
