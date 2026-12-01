@@ -18,6 +18,44 @@ async function openCloudWorkflow(page, transactionNo) {
 }
 
 test.describe("workflow cloud runtime mocked", () => {
+  test("starts a payment workflow from a template saved in Supabase", async ({ browser, cloudRuntime }) => {
+    const ownerToken = createTestSession({
+      ...cloudRuntime.users.owner,
+      secret: "e2e-test-session-secret-012345678901234567890123",
+    });
+    const context = await browser.newContext({ baseURL: cloudRuntime.baseUrl });
+    await context.addCookies([{ name: "sweet_house_session", value: ownerToken, url: cloudRuntime.baseUrl }]);
+    try {
+      const page = await context.newPage();
+      const templateId = "cloud-shopee-cost-template";
+      const name = "ชำระค่าสต๊อกเดิมจากยอดขาย Shopee";
+      const saved = await page.request.post("/api/workflow-templates", {
+        data: { templateId, name, documentSteps: [{ documentKind: "payment_voucher" }] },
+      });
+      expect(saved.ok()).toBeTruthy();
+
+      const list = new WorkflowTransactionsPage(page);
+      await list.open();
+      await expect(page.locator("#startTemplateSelect").getByRole("option", { name, exact: true })).toBeAttached();
+      const title = "ชำระต้นทุนรอบ Shopee";
+      const transaction = await list.createTransaction({ template: templateId, month: "2026-09", title });
+      await openCloudWorkflow(page, transaction.transactionNo);
+      await expect(page.locator("#transactionTemplateName")).toHaveText(name);
+      const detail = await new WorkflowTransactionPage(page, transaction.transactionNo).assertIdentity({
+        transactionNo: transaction.transactionNo, title,
+      });
+      expect(detail.steps.map(step => step.documentKind)).toEqual(["payment_voucher"]);
+
+      const missing = await page.request.post("/api/workflow-transactions", {
+        data: { templateId: "unknown-cloud-template", accountingMonth: "2026-09", title },
+      });
+      expect(missing.status()).toBe(400);
+      expect(await missing.json()).toMatchObject({ error: "ไม่พบ template ที่ระบุ" });
+    } finally {
+      await context.close();
+    }
+  });
+
   test("submitted voucher retains its evidence metadata in Supabase", async ({ browser, cloudRuntime }) => {
     const context = await browser.newContext({ baseURL: cloudRuntime.baseUrl });
     await context.addCookies([{ name: "sweet_house_session", value: cloudRuntime.sessionToken, url: cloudRuntime.baseUrl }]);
@@ -307,7 +345,7 @@ test.describe("workflow cloud runtime mocked", () => {
     const list = new WorkflowTransactionsPage(first.page);
     await list.open();
     const templateId = await list.firstTemplateId();
-    cloudRuntime.mock.scriptResponse({ endpoint: "/rest/v1/documents", type: "drop-after-persist" });
+    cloudRuntime.mock.scriptResponse({ method: "POST", endpoint: "/rest/v1/documents", type: "drop-after-persist" });
     const failed = await list.createTransaction({ template: templateId, month: "2026-10", title: "Cloud durable retry", idempotencyKey: key, expectFailure: true });
     expect(failed.status).toBeGreaterThanOrEqual(400);
     const reservation = cloudRuntime.cloudState.reservations.get(key);

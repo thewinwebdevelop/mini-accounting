@@ -2401,9 +2401,13 @@ async function handleWorkflowTransactionStart(request, response) {
       }
     }
 
+    const templateSnapshot = await getRuntimeWorkflowTemplate(templateId);
+    if (!templateSnapshot) throw new Error("ไม่พบ template ที่ระบุ");
+
     const result = await startWorkflowTransaction({
       rootDir,
       templateId,
+      templateSnapshot,
       accountingMonth,
       title,
       ownerUserId: String(request.auth?.userId || "").trim(),
