@@ -293,3 +293,32 @@ test("transaction scope shows only my transactions and survives reload", async (
   await page.getByLabel("แสดงรายการ").selectOption("all");
   await expect(page.locator("#transactionRows")).toContainText("Other transaction");
 });
+
+test("filters by accounting month alongside workflow status and scope", async ({ authenticatedPage: page }) => {
+  await page.route("**/api/workflow-transactions", route => route.fulfill({ json: { transactions: [
+    { transactionNo: "TXN-2026-09-9001", accountingMonth: "2026-09", title: "September open", ownerUserId: "employee-a", status: "in_progress" },
+    { transactionNo: "TXN-2026-09-9002", accountingMonth: "2026-09", title: "September completed", ownerUserId: "employee-b", status: "completed" },
+    { transactionNo: "TXN-2026-10-9001", title: "October legacy", ownerUserId: "employee-a", status: "in_progress" },
+    { transactionNo: "TXN-2026-11-9001", payload: { accountingMonth: "2026-11" }, title: "November completed", status: "completed" },
+  ] } }));
+  await page.goto("/workflow-transactions");
+
+  const month = page.getByLabel("กรองตามเดือนบัญชี");
+  const status = page.getByLabel("กรองตามสถานะ");
+  const rows = page.locator("#transactionRows");
+  await expect(month.getByRole("option")).toHaveText(["ทุกเดือน", "พฤศจิกายน 2569", "ตุลาคม 2569", "กันยายน 2569"]);
+  await expect(rows).toContainText("October legacy");
+  await month.selectOption("2026-09");
+  await expect(rows).toContainText("September open");
+  await expect(rows).not.toContainText(/October legacy|September completed/);
+  await status.selectOption("completed");
+  await expect(rows).toContainText("September completed");
+  await page.getByLabel("แสดงรายการ").selectOption("mine");
+  await expect(rows).toContainText("ไม่พบธุรกรรมตามตัวกรองที่เลือก");
+  await page.reload();
+  await expect(month).toHaveValue("2026-09");
+  await expect(rows).toContainText("September open");
+  await month.selectOption("");
+  await expect(rows).toContainText("October legacy");
+  await expect(page).not.toHaveURL(/[?&]month=/);
+});

@@ -410,17 +410,42 @@ function currentStepLabelForTransaction(transaction) {
   return documentKindLabelFor(step.documentKind);
 }
 
-function renderTransactionRows(list, transactions, status = "in_progress") {
+function transactionAccountingMonth(transaction) {
+  const month = transaction.accountingMonth || transaction.payload?.accountingMonth;
+  if (/^\d{4}-(?:0[1-9]|1[0-2])$/.test(month || "")) return month;
+  return (transaction.transactionNo || transaction.documentNo || "")
+    .match(/^TXN-(\d{4}-(?:0[1-9]|1[0-2]))-\d+$/)?.[1] || "";
+}
+
+function renderTransactionMonthOptions(select, transactions) {
+  const months = [...new Set(transactions.map(transactionAccountingMonth).filter(Boolean))].sort().reverse();
+  const formatter = new Intl.DateTimeFormat("th-TH", { month: "long", year: "numeric", timeZone: "UTC" });
+  for (const month of months) {
+    const option = document.createElement("option");
+    option.value = month;
+    option.textContent = formatter.format(new Date(`${month}-01T00:00:00Z`));
+    select.appendChild(option);
+  }
+  const selectedMonth = getQueryParam("month");
+  select.value = months.includes(selectedMonth) ? selectedMonth : "";
+}
+
+function renderTransactionRows(list, transactions, status = "in_progress", month = "") {
   list.replaceChildren();
   const matchingTransactions = transactions.map(normalizeTransactionForRendering)
-    .filter((transaction) => status === "all" || transaction.status === status);
+    .filter((transaction) => (status === "all" || transaction.status === status)
+      && (!month || transactionAccountingMonth(transaction) === month));
 
   if (!matchingTransactions.length) {
     const emptyRow = document.createElement("tr");
     const emptyCell = document.createElement("td");
     emptyCell.className = "empty-row";
     emptyCell.colSpan = 6;
-    emptyCell.textContent = transactions.length ? "ไม่พบธุรกรรมในสถานะที่เลือก" : "ยังไม่มีธุรกรรม";
+    if (month) {
+      emptyCell.textContent = "ไม่พบธุรกรรมตามตัวกรองที่เลือก";
+    } else {
+      emptyCell.textContent = transactions.length ? "ไม่พบธุรกรรมในสถานะที่เลือก" : "ยังไม่มีธุรกรรม";
+    }
     emptyRow.appendChild(emptyCell);
     list.appendChild(emptyRow);
     return;
@@ -477,7 +502,8 @@ function renderFilteredTransactions() {
       && (transaction.ownerUserId || transaction.payload?.ownerUserId) === transactionsListState.userId
   ));
   renderTransactionRows(document.querySelector("#transactionRows"), transactions,
-    document.querySelector("#transactionStatusFilter")?.value || "in_progress");
+    document.querySelector("#transactionStatusFilter")?.value || "in_progress",
+    document.querySelector("#transactionMonthFilter")?.value || "");
 }
 
 async function loadTransactionsPageData() {
@@ -496,6 +522,7 @@ async function loadTransactionsPageData() {
   transactionsListState.transactions = transactionsResult.transactions || [];
 
   renderStartTemplateOptions(document.querySelector("#startTemplateSelect"), transactionsListState.templates);
+  renderTransactionMonthOptions(document.querySelector("#transactionMonthFilter"), transactionsListState.transactions);
   renderFilteredTransactions();
 }
 
@@ -525,6 +552,15 @@ function initTransactionsPage() {
   const statusFilter = document.querySelector("#transactionStatusFilter");
   statusFilter.value = "in_progress";
   statusFilter.addEventListener("change", () => {
+    renderFilteredTransactions();
+  });
+
+  const monthFilter = document.querySelector("#transactionMonthFilter");
+  monthFilter.addEventListener("change", () => {
+    const url = new URL(location.href);
+    if (monthFilter.value) url.searchParams.set("month", monthFilter.value);
+    else url.searchParams.delete("month");
+    history.replaceState(null, "", url);
     renderFilteredTransactions();
   });
 

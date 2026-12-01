@@ -130,6 +130,8 @@
 
     .field { display: grid; gap: 5px; }
     .field.grow { flex: 1; min-width: 180px; }
+    .transaction-filters { display: flex; flex-wrap: wrap; gap: 10px; padding: 14px; }
+    .transaction-filters .field { flex: 1 1 180px; max-width: 265px; }
 
     label { color: var(--brand); font-size: 12px; font-weight: 800; }
     input, select {
@@ -309,15 +311,23 @@
         </label>
       </div>
       <div class="section-body" style="padding: 0;">
-        <div class="field" style="padding: 14px; max-width: 280px;">
-          <label for="transactionStatusFilter">กรองตามสถานะ</label>
-          <select id="transactionStatusFilter">
-            <option value="in_progress" selected>กำลังดำเนินการ</option>
-            <option value="completed">เสร็จสมบูรณ์</option>
-            <option value="cancellation_pending">รอดำเนินการยกเลิก</option>
-            <option value="cancelled">ยกเลิกแล้ว</option>
-            <option value="all">ทั้งหมด</option>
-          </select>
+        <div class="transaction-filters">
+          <div class="field">
+            <label for="transactionMonthFilter">กรองตามเดือนบัญชี</label>
+            <select id="transactionMonthFilter">
+              <option value="">ทุกเดือน</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="transactionStatusFilter">กรองตามสถานะ</label>
+            <select id="transactionStatusFilter">
+              <option value="in_progress" selected>กำลังดำเนินการ</option>
+              <option value="completed">เสร็จสมบูรณ์</option>
+              <option value="cancellation_pending">รอดำเนินการยกเลิก</option>
+              <option value="cancelled">ยกเลิกแล้ว</option>
+              <option value="all">ทั้งหมด</option>
+            </select>
+          </div>
         </div>
         <table>
           <thead>
