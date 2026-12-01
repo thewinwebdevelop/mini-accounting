@@ -196,7 +196,7 @@ test("cloud app creates, retries, restarts, and survives a dropped document resp
       assert.equal(retryAfterRestart.status, 200, `${retryText} requests=${JSON.stringify(restarted.mock.requests)}`);
       assert.equal(JSON.parse(retryText).transactionNo, firstBody.transactionNo);
       assert.equal(restarted.mock.requests.filter(request => request.path === "/rest/v1/documents" && request.method === "POST").length, 0);
-      restarted.mock.scriptResponse({ type: "drop-after-persist", endpoint: "/rest/v1/documents" });
+      restarted.mock.scriptResponse({ type: "drop-after-persist", method: "POST", endpoint: "/rest/v1/documents" });
       const dropped = await create(restarted.baseUrl, "cloud-request-2", "Dropped response");
       assert.equal(dropped.status, 400);
       const retryDropped = await fetch(`${restarted.baseUrl}api/workflow-transactions`, { method: "POST", headers, body: JSON.stringify({ templateId: "director_expense_transfer", accountingMonth: "2026-10", title: "Dropped response retry", idempotencyKey: "cloud-request-2" }) });

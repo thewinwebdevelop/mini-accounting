@@ -143,7 +143,11 @@ export async function createMockProviders({ profile = "local", runId = "run", st
         record.verified = true;
         if (!endpoint) return json(response, 404, { error: "unexpected mock endpoint", provider, method, path: parsed.pathname, query: parsed.search });
         if (!validBody(provider, method, parsed.pathname, body, endpoint, request.headers)) return json(response, 400, { error: "unexpected mock request body" });
-        const scriptIndex = state.responseScript.findIndex((candidate) => (!candidate.provider || candidate.provider === provider) && (!candidate.endpoint || parsed.pathname.includes(candidate.endpoint)));
+        const scriptIndex = state.responseScript.findIndex((candidate) => (
+          (!candidate.provider || candidate.provider === provider)
+          && (!candidate.method || candidate.method === method)
+          && (!candidate.endpoint || parsed.pathname.includes(candidate.endpoint))
+        ));
         const scripted = scriptIndex >= 0 ? state.responseScript.splice(scriptIndex, 1)[0] : null;
         if(provider==="supabase" && parsed.pathname==="/rest/v1/line_workflow_state"){state.lineWorkflowState ||= {version:0,data:{}};return json(response,200,[state.lineWorkflowState]);}
         if(provider==="supabase" && parsed.pathname==="/rest/v1/rpc/line_workflow_state_cas"){state.lineWorkflowState ||= {version:0,data:{}};const input=parseJson(body);if(state.lineWorkflowState.version!==input.expected_version)return json(response,200,false);state.lineWorkflowState={version:input.expected_version+1,data:input.next_data};return json(response,200,true);}
