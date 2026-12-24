@@ -794,7 +794,9 @@
   <div class="lifecycle-dialog" id="stockBeforeCompleteDialog" role="dialog" aria-modal="true" aria-labelledby="stockBeforeCompleteDialogTitle" hidden>
     <div class="lifecycle-dialog-card">
       <h2 id="stockBeforeCompleteDialogTitle">รับสินค้าเข้าสต๊อกก่อนเสร็จสิ้นเอกสาร</h2>
-      <p>ยังไม่ได้ทำการ move เข้าสต๊อก ต้องการ move เข้าสต๊อกก่อนหรือไม่</p>
+      <p id="stockBeforeCompleteHelp">ยังไม่ได้ทำการ move เข้าสต๊อก ระบุวันที่รับสินค้าเพื่อบันทึกเข้าคลัง</p>
+      <label for="stockReceivedDate">วันที่รับสินค้า *</label>
+      <input id="stockReceivedDate" name="stockReceivedDate" type="date" required>
       <div class="actions">
         <button type="button" class="button primary" id="confirmReceiveBeforeComplete">รับเข้าสต๊อกก่อน</button>
         <button type="button" class="button secondary" id="declineReceiveBeforeComplete">ยังไม่รับตอนนี้</button>

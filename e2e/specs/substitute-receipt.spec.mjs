@@ -66,6 +66,9 @@ for (const receiptType of ["general_expense", "stock_purchase"]) {
           expect(second).toMatchObject({ receiptNo: draft.receiptNo, status: "received" });
           expect(second.stockMovements?.[0]?.id).toBe(first.stockMovements?.[0]?.id);
           expect(first.receiptNo).toBe(draft.receiptNo);
+          await expect(accounting.locator("#receiptStatus")).toContainText("รับเข้าคลังแล้ว");
+          await review.reload();
+          await expect(accounting.locator("#receiptStatus")).toContainText("รับเข้าคลังแล้ว");
         } finally { await retryAccounting.context().close(); }
       }
       await review.complete();
