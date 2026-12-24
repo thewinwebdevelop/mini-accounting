@@ -47,6 +47,12 @@ Changed the default invoice flow at the user's request: assistant reads attachme
 
 Fresh simulated forward verification passed3/3 cases: no session/catalog still delivers extraction; selected workflow plus copyable JSON request retains selection and describes the actual file/evidence inputs; explicit delegated import remains possible without treating it as execution-mode confirmation. Both skill validators and installed/source comparison passed. Prepared private extraction artifact for the user's bill and ran it through the production normalizer: JSON parsed, representative fields preserved, and unknown VAT/base/WHT plus warnings stayed unmodified. Real bill data remains outside Git. No app code changed and no deployment/E2E rerun was needed.
 
+## Add-product shortcut — 2026-12-25
+
+Added `เพิ่มสินค้า` as a fifth Sweet House menu action and direct trigger. The shortcut creates a parent plus a child Stock SKU per provided color, starts parent numbering at 825 while checking existing SKUs for the next available sequence, applies the supplied cost to each child, attaches the parent image, and verifies saved values in the UI. The existing inventory form has no shop field, so the supplied shop is retained in the parent description; category is selected from an existing clear match or requested when ambiguous.
+
+This changes only chat skill and project routing instructions. Repository browser E2E cannot render the chat choice tool or test this instruction behavior; the application E2E suite is not applicable. `git diff --check` is the applicable repository check. The installed user package directory was absent in this environment, so only the repository source package was updated.
+
 ## Master/profile enrichment — 2026-11-20
 
 User requested lookup-based vendor/preparer autofill. Queried only relevant active vendor identity/default fields and saved active-user profile names/positions via the existing authorized production read path. The current case had one matching active vendor and one saved profile. Produced a private JSON review draft with canonical vendorName/taxId and proposed requesterName/requesterRole, with master/profile provenance and no claim of authenticated identity. Did not change source master/profile records or create financial documents.
