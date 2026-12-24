@@ -45,6 +45,7 @@ test("substitute receipt page provides stock purchase form, evidence uploads, an
   assert.match(html, /id="workflowReviewConfirm"/);
   assert.match(html, /id="workflowReviewReject"/);
   assert.match(html, /id="receiveStock"/);
+  assert.match(html, /id="stockReceivedDate" name="stockReceivedDate" type="date" required/);
   assert.match(html, /id="receiptStatus"/);
   assert.match(html, /src="\.\/searchable-select\.logic\.browser\.js"/);
   assert.match(html, /src="\.\/stock-line\.logic\.js"/);
@@ -193,11 +194,27 @@ test("approved stock completion opens a modal and a decline or Escape makes no m
 
   elements.completeReceipt.dispatch("click");
   assert.equal(elements.stockBeforeCompleteDialog.hidden, false);
-  assert.equal(document.activeElement, elements.confirmReceiveBeforeComplete);
+  assert.equal(document.activeElement, elements.stockReceivedDate);
   elements.stockBeforeCompleteDialog.dispatch("keydown", { key: "Escape", preventDefault() {} });
   assert.equal(elements.stockBeforeCompleteDialog.hidden, true);
   assert.equal(document.activeElement, elements.completeReceipt);
   assert.equal(fetchCalls.filter((call) => call.options.method === "POST").length, 0);
+});
+
+test("direct stock receipt opens a dated in-page dialog instead of a browser prompt", async () => {
+  const { elements, fetchCalls } = await setupSubstituteReceiptSandbox({
+    search: "?receiptNo=RCT-1",
+    receiptResponse: { receiptNo: "RCT-1", status: "approved", payload: { receiptType: "stock_purchase", lines: [] } },
+    mutationResponses: [{ body: { status: "received", stockMovements: [{ id: "move-1" }] } }],
+  });
+  elements.receiveStock.dispatch("click");
+  assert.equal(elements.stockBeforeCompleteDialog.hidden, false);
+  elements.stockReceivedDate.value = "2026-09-13";
+  elements.confirmReceiveBeforeComplete.dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const receive = fetchCalls.find((call) => call.url.endsWith("/receive-stock"));
+  assert.deepEqual(JSON.parse(receive.options.body), { receivedDate: "2026-09-13", receivedBy: "" });
+  assert.equal(elements.receiptStatus.textContent, "รับเข้าคลังแล้ว");
 });
 
 test("canonical lifecycle labels and SR mutation controls cover each receipt type and status", async () => {
@@ -239,6 +256,7 @@ test("confirmed stock receipt stays received until a separate complete click and
   });
 
   elements.completeReceipt.dispatch("click");
+  elements.stockReceivedDate.value = "2026-09-13";
   elements.confirmReceiveBeforeComplete.dispatch("click");
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(elements.receiptStatus.textContent, "รับเข้าคลังแล้ว");
@@ -257,16 +275,17 @@ test("confirmed stock receipt stays received until a separate complete click and
   assert.equal(fetchCalls.filter((call) => call.url.endsWith("/complete")).length, 2);
 });
 
-test("stock modal prompt cancellation and malformed receive status retain approved without completing", async () => {
+test("stock receipt requires a date and malformed receive status retains approved without completing", async () => {
   const cancelled = await setupSubstituteReceiptSandbox({
     search: "?receiptNo=RCT-1",
-    promptResult: "",
     receiptResponse: { receiptNo: "RCT-1", status: "approved", payload: { receiptType: "stock_purchase", lines: [] } },
   });
   cancelled.elements.completeReceipt.dispatch("click");
+  cancelled.elements.stockReceivedDate.value = "";
   cancelled.elements.confirmReceiveBeforeComplete.dispatch("click");
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(cancelled.elements.receiptStatus.textContent, "อนุมัติแล้ว");
+  assert.match(cancelled.elements.substituteReceiptStatus.textContent, /กรุณาระบุวันที่รับสินค้า/);
   assert.equal(cancelled.fetchCalls.filter((call) => call.options.method === "POST").length, 0);
 
   const malformed = await setupSubstituteReceiptSandbox({
@@ -321,10 +340,12 @@ test("stock dialog cycles Tab forward and Shift+Tab backward across both decisio
     receiptResponse: { receiptNo: "RCT-1", status: "approved", payload: { receiptType: "stock_purchase", lines: [] } },
   });
   elements.completeReceipt.dispatch("click");
+  assert.match(elements.stockReceivedDate.value, /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal(document.activeElement, elements.stockReceivedDate);
   elements.stockBeforeCompleteDialog.dispatch("keydown", { key: "Tab", preventDefault() {} });
-  assert.equal(document.activeElement, elements.declineReceiveBeforeComplete);
-  elements.stockBeforeCompleteDialog.dispatch("keydown", { key: "Tab", shiftKey: true, preventDefault() {} });
   assert.equal(document.activeElement, elements.confirmReceiveBeforeComplete);
+  elements.stockBeforeCompleteDialog.dispatch("keydown", { key: "Tab", shiftKey: true, preventDefault() {} });
+  assert.equal(document.activeElement, elements.stockReceivedDate);
 });
 
 test("shared in-flight guard blocks duplicate direct completion and form mutations until the response settles", async () => {
@@ -357,6 +378,7 @@ test("modal guard issues one receive request and blocks duplicate confirmation a
   });
   let resetPrevented = false;
   elements.completeReceipt.dispatch("click");
+  elements.stockReceivedDate.value = "2026-09-13";
   elements.confirmReceiveBeforeComplete.dispatch("click");
   elements.confirmReceiveBeforeComplete.dispatch("click");
   elements.receiveStock.dispatch("click");
@@ -523,7 +545,6 @@ async function setupSubstituteReceiptSandbox({
   receiptResponse = null,
   workflowTransactionResponse = null,
   mutationResponses = [],
-  promptResult = "2026-09-13",
   draftResponse = { receiptNo: "SR-2026-09-0001", status: "draft", evidenceFiles: {}, rawFiles: [], updatedAt: "2026-09-13T00:00:00.000Z" },
   detailFailureCount = 0,
   holdMutations = false,
@@ -595,7 +616,7 @@ async function setupSubstituteReceiptSandbox({
     return { ok: true, json: async () => ({}) };
   };
 
-  const window = { prompt: () => promptResult, document: fakeDocument, fetch: stubFetch };
+  const window = { document: fakeDocument, fetch: stubFetch };
   window.addEventListener = (type, handler) => {
     (window._handlers ??= {})[type] = handler;
   };

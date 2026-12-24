@@ -52,6 +52,9 @@ window.addEventListener("DOMContentLoaded", async () => {
   const receiveStockButton = document.querySelector("#receiveStock");
   const completeReceiptButton = document.querySelector("#completeReceipt");
   const stockBeforeCompleteDialog = document.querySelector("#stockBeforeCompleteDialog");
+  const stockBeforeCompleteDialogTitle = document.querySelector("#stockBeforeCompleteDialogTitle");
+  const stockBeforeCompleteHelp = document.querySelector("#stockBeforeCompleteHelp");
+  const stockReceivedDateInput = document.querySelector("#stockReceivedDate");
   const confirmReceiveBeforeCompleteButton = document.querySelector("#confirmReceiveBeforeComplete");
   const declineReceiveBeforeCompleteButton = document.querySelector("#declineReceiveBeforeComplete");
   const reviewModal = window.WorkflowReviewModal?.create({
@@ -309,11 +312,18 @@ window.addEventListener("DOMContentLoaded", async () => {
     completeReceiptButton.focus();
   }
 
-  function openStockBeforeCompleteDialog() {
+  function openStockBeforeCompleteDialog({ beforeComplete = true } = {}) {
     if (state.mutationInFlight || state.modalOpen) return;
     state.modalOpen = true;
+    stockBeforeCompleteDialogTitle.textContent = beforeComplete ? "รับสินค้าเข้าสต๊อกก่อนเสร็จสิ้นเอกสาร" : "รับสินค้าเข้าสต๊อก";
+    stockBeforeCompleteHelp.textContent = beforeComplete
+      ? "ยังไม่ได้ทำการ move เข้าสต๊อก ระบุวันที่รับสินค้าเพื่อบันทึกเข้าคลัง"
+      : "ระบุวันที่รับสินค้าเพื่อบันทึกเข้าคลัง";
+    confirmReceiveBeforeCompleteButton.textContent = beforeComplete ? "รับเข้าสต๊อกก่อน" : "ยืนยันรับสินค้า";
+    declineReceiveBeforeCompleteButton.textContent = beforeComplete ? "ยังไม่รับตอนนี้" : "ยกเลิก";
+    stockReceivedDateInput.value = todayInputValue();
     stockBeforeCompleteDialog.hidden = false;
-    confirmReceiveBeforeCompleteButton.focus();
+    stockReceivedDateInput.focus();
   }
 
   function skuLabel(sku) {
@@ -932,8 +942,12 @@ window.addEventListener("DOMContentLoaded", async () => {
 
   async function receiveStock({ closeDialogAfterSuccess = false } = {}) {
     if (!state.receiptNo) return;
-    const receivedDate = window.prompt("วันที่รับสินค้า", todayInputValue());
-    if (!receivedDate) return;
+    const receivedDate = stockReceivedDateInput.value;
+    if (!receivedDate) {
+      setStatus("กรุณาระบุวันที่รับสินค้า", "error");
+      stockReceivedDateInput.focus();
+      return;
+    }
     clearStatus();
     const result = await api(`/api/substitute-receipts/${encodeURIComponent(state.receiptNo)}/receive-stock`, {
       method: "POST",
@@ -974,7 +988,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   saveDraftButton.addEventListener("click", () => runMutation(saveDraft).catch((error) => setStatus(error.message, "error")));
   reloadSavedReceiptButton?.addEventListener("click", reloadSavedReceipt);
   approveReceiptButton.addEventListener("click", () => openReview("approve"));
-  receiveStockButton.addEventListener("click", () => runMutation(receiveStock).catch((error) => setStatus(error.message, "error")));
+  receiveStockButton.addEventListener("click", () => openStockBeforeCompleteDialog({ beforeComplete: false }));
   completeReceiptButton.addEventListener("click", () => {
     if (state.status === "approved" && form.elements.receiptType.value === "stock_purchase") {
       openStockBeforeCompleteDialog();
@@ -996,13 +1010,17 @@ window.addEventListener("DOMContentLoaded", async () => {
     if (event.key !== "Tab") return;
     event.preventDefault();
     if (event.shiftKey) {
-      (document.activeElement === confirmReceiveBeforeCompleteButton
+      (document.activeElement === stockReceivedDateInput
         ? declineReceiveBeforeCompleteButton
-        : confirmReceiveBeforeCompleteButton).focus();
+        : document.activeElement === declineReceiveBeforeCompleteButton
+          ? confirmReceiveBeforeCompleteButton
+          : stockReceivedDateInput).focus();
     } else {
-      (document.activeElement === declineReceiveBeforeCompleteButton
+      (document.activeElement === stockReceivedDateInput
         ? confirmReceiveBeforeCompleteButton
-        : declineReceiveBeforeCompleteButton).focus();
+        : document.activeElement === confirmReceiveBeforeCompleteButton
+          ? declineReceiveBeforeCompleteButton
+          : stockReceivedDateInput).focus();
     }
   });
   form.elements.accountingMonth.addEventListener("change", () => refreshNextReceipt().catch((error) => setStatus(error.message, "error")));

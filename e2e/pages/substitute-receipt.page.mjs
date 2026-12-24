@@ -94,8 +94,10 @@ export class SubstituteReceiptPage {
   }
   async receiveStock() {
     const responsePromise = this.page.waitForResponse((response) => response.url().endsWith(`/api/substitute-receipts/${encodeURIComponent(this.receiptNo)}/receive-stock`) && response.request().method() === "POST");
-    this.page.once("dialog", async (dialog) => { expect(dialog.type()).toBe("prompt"); await dialog.accept("2026-10-09"); });
     await this.page.locator("#receiveStock").click();
+    await expect(this.page.locator("#stockBeforeCompleteDialog")).toBeVisible();
+    await this.page.locator("#stockReceivedDate").fill("2026-10-09");
+    await this.page.locator("#confirmReceiveBeforeComplete").click();
     return json(await responsePromise);
   }
   async assertMobileActions() { await expect(this.page.locator("#saveDraft, #submitForApproval").first()).toBeVisible(); await expect(this.page.locator('input[type=file]').first()).toBeVisible(); }
