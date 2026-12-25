@@ -679,10 +679,13 @@ function imageExtension(file = {}) {
     "image/jpeg": ".jpg",
     "image/webp": ".webp",
     "image/gif": ".gif",
+    "image/heic": ".heic",
+    "image/heif": ".heif",
+    "image/avif": ".avif",
   }[cleanText(file.type).toLowerCase()];
   const extension = originalExtension || typeExtension;
-  if (![".png", ".jpg", ".jpeg", ".webp", ".gif"].includes(extension)) {
-    throw new Error("รองรับเฉพาะรูปภาพ png, jpg, webp หรือ gif");
+  if (![".png", ".jpg", ".jpeg", ".webp", ".gif", ".heic", ".heif", ".avif"].includes(extension)) {
+    throw new Error("รองรับเฉพาะรูปภาพ png, jpg, webp, gif, heic, heif หรือ avif");
   }
   return extension === ".jpeg" ? ".jpg" : extension;
 }
@@ -690,8 +693,8 @@ function imageExtension(file = {}) {
 function assertImageFile(file = {}) {
   if (!file.buffer?.length) throw new Error("เลือกรูปภาพก่อนอัปโหลด");
   const contentType = cleanText(file.type).toLowerCase();
-  if (contentType && !["image/png", "image/jpeg", "image/webp", "image/gif"].includes(contentType)) {
-    throw new Error("รองรับเฉพาะรูปภาพ png, jpg, webp หรือ gif");
+  if (contentType && !["image/png", "image/jpeg", "image/webp", "image/gif", "image/heic", "image/heif", "image/avif"].includes(contentType)) {
+    throw new Error("รองรับเฉพาะรูปภาพ png, jpg, webp, gif, heic, heif หรือ avif");
   }
 }
 
