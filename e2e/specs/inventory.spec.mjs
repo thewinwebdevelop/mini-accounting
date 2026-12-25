@@ -17,6 +17,8 @@ test.describe("inventory journeys", () => {
     await inventory.uploadImages(master.product.id, master.children[0].id);
 
     const detail = await inventory.reloadDetail(master.product.id);
+    await expect(authenticatedPage.locator("#productImagePreview")).toHaveAttribute("src", /\.heic$/);
+    await expect(authenticatedPage.locator(`#skuDetailRows [data-sku-form="${master.children[0].id}"] .sku-image-preview`)).toHaveAttribute("src", /\.jpg$/);
     expect(detail.product).toMatchObject({ productCode: master.product.productCode, category: master.category.name });
     expect(detail.children.find((sku) => sku.id === master.children[0].id)).toMatchObject({
       sku: master.children[0].sku,
