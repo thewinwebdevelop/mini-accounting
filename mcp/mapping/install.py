@@ -23,7 +23,7 @@ for folder in (runtime, data, agent/'scripts'):
     folder.mkdir(exist_ok=True, parents=True)
 if not (data/'catalog.json').exists():
     subprocess.run([sys.executable,src/'catalog.py',agent,data],check=True)
-for f in ['aliases.mjs','aliases.html','index.html','store.mjs','web.mjs','client.mjs','mcp.mjs']:
+for f in ['audit.html','aliases.mjs','aliases.html','index.html','store.mjs','web.mjs','client.mjs','mcp.mjs']:
     shutil.copyfile(src/f,runtime/f)
 for f in ['package.json','package-lock.json']:
     shutil.copyfile(src.parent/f,runtime/f)

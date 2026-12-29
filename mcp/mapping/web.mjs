@@ -1,6 +1,8 @@
 import http from "node:http";
 import { readFileSync } from "node:fs";
 import { openStore } from "./store.mjs";
+import { join } from "node:path";
+const auditPage = readFileSync(new URL("./audit.html", import.meta.url));
 const store = openStore(process.argv[2]);
 const port = Number(process.argv[3] ?? 8796);
 const html = readFileSync(new URL("./index.html", import.meta.url));
@@ -21,6 +23,18 @@ const server = http.createServer(async (req, res) => {
   if (req.headers.host !== host) return reply(403, {});
   if (req.method === "GET" && ["/", "/sku-mapping"].includes(req.url))
     return reply(200, html);
+  if (req.method === "GET" && req.url === "/sku-audit")
+    return reply(200, auditPage);
+  if (req.method === "GET" && req.url === "/audit") {
+    try {
+      return reply(
+        200,
+        JSON.parse(readFileSync(join(process.argv[2], "audit.json"), "utf8")),
+      );
+    } catch {
+      return reply(503, {});
+    }
+  }
   if (req.method === "GET" && req.url === "/sku-alias")
     return reply(200, aliasPage);
   if (req.method === "GET" && req.url === "/aliases")
