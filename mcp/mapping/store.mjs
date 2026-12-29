@@ -1,3 +1,4 @@
+import { aliases } from "./aliases.mjs";
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -127,5 +128,11 @@ export function openStore(dir) {
       throw e;
     }
   }
-  return { state, save, catalog, close: () => db.close() };
+  return {
+    alias: aliases(db, state),
+    state,
+    save,
+    catalog,
+    close: () => db.close(),
+  };
 }

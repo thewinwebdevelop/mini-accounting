@@ -51,4 +51,35 @@ server.registerTool(
     return result({ revision, draftsSaved: input.items.length });
   },
 );
+server.registerTool(
+  "mapping_alias",
+  {
+    description:
+      "Search historical and current Shopee SKU links. Only confirmed links were reviewed. Never use suggestions to post transactions.",
+    inputSchema: {
+      query: z.string().default(""),
+      offset: z.number().int().nonnegative().default(0),
+    },
+    annotations: { readOnlyHint: true },
+  },
+  ({ query, offset }) => {
+    const { rows, source } = store.alias.snapshot();
+    const found = rows
+      .filter(({ candidates, ref, ...r }) =>
+        JSON.stringify(r).toUpperCase().includes(query.toUpperCase()),
+      )
+      .map(({ ref, candidates, history, ...r }) => ({
+        ...r,
+        previous: history
+          .slice(0, -1)
+          .map((h) => h.target?.sku)
+          .filter(Boolean),
+      }));
+    return result({
+      source,
+      total: found.length,
+      rows: found.slice(offset, offset + 40),
+    });
+  },
+);
 await server.connect(new StdioServerTransport());

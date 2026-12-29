@@ -18,3 +18,13 @@ AGENT="$HOME/OpenBot/Agents/agent-6ce40dcc-9c10-4a5c-859e-18932986fa03"
 ```sh
 node --test mcp/mapping/e2e.test.mjs
 ```
+
+## SKU Alias
+อ่านไฟล์ sales_info ที่ดาวน์โหลดจาก Seller Centre ร้านไทย 6817250 โดยตรง จากรากโครงการให้ระบุไฟล์จริงในตัวแปร EXPORT และใช้ Node 24
+```sh
+umask 077
+mkdir -p tmp
+python3 mcp/mapping/shopee-export.py "$EXPORT" tmp/variants.json
+node mcp/mapping/import-alias.mjs "$AGENT/.mini-accounting" tmp/variants.json
+```
+เปิด http://127.0.0.1:8796/sku-alias เพื่อยืนยันหรือเลิกเชื่อมรหัส การนำเข้าแต่ละครั้งเก็บประวัติและสร้างข้อเสนอใหม่ ตรวจ ID ที่ยืนยันแล้วก่อนอ้างรหัสเดิม รุ่นและตัวเลือก ชื่ออย่างเดียวไม่ยืนยันคู่ ข้อมูล SKU เดิมว่างจะคงว่าง Parent ของร่างเก่าบางรายการเป็นเลขกลางที่ตั้งเมื่อทำรายงาน ไม่มีการเขียนกลับ Shopee หรือปรับสต็อก เครื่องมือ MCP mapping_alias เป็นแบบอ่านอย่างเดียว

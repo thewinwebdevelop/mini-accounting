@@ -6,6 +6,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 
 os.umask(0o077)
 src = Path(__file__).resolve().parent
@@ -22,7 +23,7 @@ for folder in (runtime, data, agent/'scripts'):
     folder.mkdir(exist_ok=True, parents=True)
 if not (data/'catalog.json').exists():
     subprocess.run([sys.executable,src/'catalog.py',agent,data],check=True)
-for f in ['index.html','store.mjs','web.mjs','client.mjs','mcp.mjs']:
+for f in ['aliases.mjs','aliases.html','index.html','store.mjs','web.mjs','client.mjs','mcp.mjs']:
     shutil.copyfile(src/f,runtime/f)
 for f in ['package.json','package-lock.json']:
     shutil.copyfile(src.parent/f,runtime/f)
@@ -33,7 +34,14 @@ plist = home / ('Library/LaunchAgents/'+label+'.plist')
 if plist.exists():
     subprocess.run(['launchctl','bootout',domain+'/'+label],check=False)
 plist.write_bytes(plistlib.dumps(dict(Label=label,ProgramArguments=[str(node),str(runtime/'web.mjs'),str(data)],RunAtLoad=True,KeepAlive=True)))
-subprocess.run(['launchctl','bootstrap',domain,plist],check=True)
+# bootout can return before launchd finishes releasing the old label.
+for attempt in range(8):
+    result = subprocess.run(['launchctl','bootstrap',domain,plist], capture_output=True)
+    if result.returncode == 0:
+        break
+    if result.returncode != 5 or attempt == 7:
+        raise SystemExit(result.stderr.decode())
+    time.sleep(0.5)
 cmd=agent/'scripts/sku-mapping'
 cmd.write_text('#!/bin/sh\nexec '+shlex.join([str(node),str(runtime/'client.mjs'),str(data)])+' "$@"\n')
 cmd.chmod(0o700)
