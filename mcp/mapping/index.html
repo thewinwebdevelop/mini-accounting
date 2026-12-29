@@ -1,0 +1,720 @@
+<!doctype html>
+<html lang="th">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width, initial-scale=1"
+  />
+  <title>SKU Mapping · Sweet House</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #f5f6f2;
+      color: #183c39;
+      font:
+        15px/1.55 system-ui,
+        sans-serif;
+    }
+    header {
+      background: #103f3d;
+      color: white;
+      padding: 18px 5%;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 14px;
+    }
+    header b {
+      font: 24px Georgia;
+    }
+    header span {
+      color: #b9e1d4;
+    }
+    main {
+      max-width: 1440px;
+      margin: auto;
+      padding: 24px 4%;
+    }
+    h1,
+    h2,
+    p {
+      margin: 0 0 10px;
+    }
+    h1 {
+      font-size: 30px;
+    }
+    h2 {
+      font-size: 19px;
+    }
+    .bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      justify-content: space-between;
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: minmax(290px, 2fr) minmax(510px, 3fr);
+      gap: 20px;
+      align-items: start;
+      margin-top: 16px;
+    }
+    section {
+      background: white;
+      border: 1px solid #dae4de;
+      border-radius: 18px;
+      padding: 22px;
+      min-width: 0;
+    }
+    button,
+    input,
+    select,
+    textarea {
+      font: inherit;
+      color: inherit;
+      border: 1px solid #cbd9d3;
+      background: white;
+      padding: 9px 12px;
+      border-radius: 9px;
+      min-width: 0;
+      max-width: 100%;
+    }
+    input,
+    select,
+    textarea {
+      display: block;
+      width: 100%;
+      margin: 4px 0;
+    }
+    button {
+      cursor: pointer;
+      font-weight: 600;
+    }
+    button:hover,
+    .active {
+      background: #ebf7f2;
+      border-color: #178271;
+    }
+    .primary {
+      background: #116c5b;
+      color: white;
+      border: 0;
+    }
+    .primary:hover {
+      background: #0c5347;
+    }
+    small,
+    label,
+    summary {
+      font-size: 13px;
+      color: #536e68;
+    }
+    summary {
+      cursor: pointer;
+    }
+    label {
+      display: block;
+    }
+    label input,
+    label textarea,
+    label select {
+      font-size: 15px;
+      color: #173d38;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin: 10px 0;
+    }
+    #parts article {
+      background: #f3f7f5;
+      border-radius: 12px;
+      margin: 10px 0;
+      padding: 12px;
+    }
+    .piece {
+      display: grid;
+      grid-template-columns: 1fr 80px 38px;
+      gap: 8px;
+      align-items: center;
+    }
+    #list {
+      max-height: 58vh;
+      overflow: auto;
+    }
+    .card {
+      width: 100%;
+      text-align: left;
+      margin: 5px 0;
+      overflow-wrap: anywhere;
+    }
+    .card small {
+      display: block;
+      font-weight: 400;
+    }
+    .pill {
+      color: #9a5610;
+      background: #fff1d9;
+      padding: 3px 8px;
+      border-radius: 8px;
+      font-size: 12px;
+    }
+    .done {
+      color: #116c5b;
+      background: #ddf5ec;
+    }
+    .note {
+      background: #fff6e3;
+      color: #77511a;
+      padding: 10px 14px;
+      border-radius: 10px;
+      margin: 10px 0;
+    }
+    #message {
+      position: sticky;
+      top: 5px;
+      z-index: 2;
+      background: #164d46;
+      color: white;
+      border-radius: 12px;
+      padding: 10px 16px;
+      white-space: pre-wrap;
+    }
+    #message:empty {
+      display: none;
+    }
+    #message.error {
+      background: #942e32;
+    }
+    #summary {
+      margin: 14px 0;
+      font-weight: 600;
+    }
+    #empty {
+      padding: 25px 4px;
+      color: #57726b;
+    }
+    details {
+      margin: 12px 0;
+    }
+    footer {
+      margin-top: 20px;
+    }
+    #prior {
+      overflow-wrap: anywhere;
+    }
+    button:disabled {
+      opacity: 0.5;
+    }
+    hr {
+      border: 0;
+      border-top: 1px solid #e1e9e5;
+      margin: 20px 0;
+    }
+    @media (max-width: 930px) {
+      .layout {
+        grid-template-columns: 1fr;
+      }
+      #list {
+        max-height: 260px;
+      }
+      section {
+        padding: 16px;
+      }
+      main {
+        padding: 15px 3%;
+      }
+      .grid {
+        grid-template-columns: 1fr;
+      }
+      header {
+        font-size: 12px;
+      }
+      .piece {
+        grid-template-columns: 1fr 62px 40px;
+      }
+      h1 {
+        font-size: 25px;
+      }
+    }
+  </style>
+  <header><b>Sweet House</b><span>mini-accounting　 /　 จัดชุดสินค้า</span></header>
+  <main>
+    <div class="bar">
+      <h1>SKU Mapping</h1>
+      <span class="pill">บนเครื่องนี้ · ไม่ตัดสต็อก</span>
+    </div>
+    <p>จับคู่ตัวเลือกที่ลูกค้าซื้อกับสินค้าที่ต้องหยิบแพ็กต่อ 1 ชุด</p>
+    <div id="message" role="status"></div>
+    <div class="layout">
+      <section>
+        <div class="bar">
+          <h2>ตัวเลือกสินค้า</h2>
+          <button id="reload">โหลดใหม่</button
+          ><button id="add" class="primary">＋ สร้างใหม่</button>
+        </div>
+        <p id="counts"></p>
+        <input
+          id="search"
+          placeholder="ค้นหารุ่น สี หรือ SKU ชิ้นส่วน เช่น 577"
+          aria-label="ค้นหา"
+        />
+        <div class="grid">
+          <select id="filter" aria-label="สถานะ">
+            <option value="">ทุกสถานะ</option>
+            <option value="draft">รอตรวจ</option>
+            <option value="review">ตรวจแล้ว</option></select
+          ><button id="where">ใช้ #577 ที่ไหนบ้าง</button>
+        </div>
+        <div id="list"></div>
+        <details>
+          <summary>สร้างร่างหลายตัวเลือกในรุ่นเดียว</summary>
+          <p>
+            ใช้ร้านและ Parent SKU จากฟอร์ม กรอกหนึ่งบรรทัดต่อหนึ่งตัวเลือก แยกชื่อกับ SKU
+            สินค้าหลักด้วย |
+          </p>
+          <textarea
+            id="bulk"
+            rows="5"
+            placeholder="ฟ้า, เสื้อ+กางเกง | SH-755-ฟ้า&#10;ชมพู, เสื้อ+กางเกง | SH-755-ชมพู"
+          ></textarea>
+          <select id="extra" aria-label="จับชุดกับ">
+            <option value="">ชิ้นเดียว</option>
+            <option>SH-577-ขาว</option>
+            <option>SH-577-ดำ</option>
+          </select>
+          <button id="propose">ตรวจและสร้างร่าง</button>
+        </details>
+        <hr />
+        <small id="source"></small>
+      </section>
+      <section id="editor">
+        <div class="bar">
+          <h2 id="heading">สร้างตัวเลือก</h2>
+          <button id="copy" hidden>คัดลอกเป็นตัวเลือกใหม่</button>
+        </div>
+        <div id="prior"></div>
+        <div class="grid">
+          <label>ร้าน Shopee<input id="shop" value="sweethouse.cute" /></label
+          ><label
+            >Parent SKU<input id="parent" placeholder="เช่น SH-755"
+          /></label>
+          <label
+            >ชื่อตัวเลือก<input
+              id="option"
+              placeholder="สีและประเภทชุดตามหน้าร้าน" /></label
+          ><label>Sale SKU (ถ้ามี)<input id="saleSku" /></label>
+        </div>
+        <details id="more">
+          <summary>รหัส Shopee และหมายเหตุ</summary>
+          <div class="grid">
+            <label>Product ID<input id="productId" /></label
+            ><label>Variation ID<input id="variationId" /></label>
+          </div>
+          <label>หมายเหตุ<input id="note" /></label>
+        </details>
+        <hr />
+        <div class="bar">
+          <h2>ชิ้นส่วนต่อชุด</h2>
+          <button id="plus">＋ เพิ่มชิ้นส่วน</button>
+        </div>
+        <small
+          >เลือกจากทะเบียนหรือพิมพ์ SKU เอง ·
+          เจ้าของและราคาที่กรอกใช้สำหรับประมาณการเท่านั้น</small
+        >
+        <div id="parts"></div>
+        <datalist id="codes"></datalist>
+        <div class="bar">
+          <button id="white">＋ #577 ขาว</button
+          ><button id="black">＋ #577 ดำ</button>
+        </div>
+        <div id="summary"></div>
+        <div class="bar">
+          <button id="discard" hidden>ทิ้งร่าง</button
+          ><button id="save">บันทึกร่าง</button
+          ><button id="review" class="primary">บันทึกว่าตรวจแล้ว</button>
+        </div>
+      </section>
+    </div>
+    <footer>
+      <small
+        >รายการที่ตรวจแล้วจะยังไม่ถูกนำไปลงบัญชี ตัดสินค้า หรือปรับยอดขายบนแพลตฟอร์ม</small
+      >
+    </footer>
+    <template id="component"
+      ><article>
+        <div class="piece">
+          <label
+            >SKU สินค้าจริง<input
+              class="sku"
+              list="codes"
+              placeholder="ค้นหาด้วยรหัสสินค้า" /></label
+          ><label
+            >จำนวน<input class="qty" type="number" min="1" value="1" /></label
+          ><button class="remove" aria-label="ลบชิ้นส่วน">×</button>
+        </div>
+        <div class="grid">
+          <label
+            >แหล่งสินค้า<select class="owner">
+              <option value="unknown">รอตรวจสอบ</option>
+              <option value="consignment">ฝากขาย</option>
+              <option value="company">หจก.</option>
+              <option value="mixed">ทั้งสอง · ฝากขายก่อน</option>
+            </select></label
+          ><label
+            >บาทต่อชิ้น<input
+              class="cost"
+              type="number"
+              step=".01"
+              min="0"
+              placeholder="ยังไม่ทราบ"
+          /></label>
+        </div>
+        <small class="hint"></small></article
+    ></template>
+  </main>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let state,
+      selected,
+      dirty = false;
+    const fields = [
+      "shop",
+      "parent",
+      "option",
+      "saleSku",
+      "productId",
+      "variationId",
+      "note",
+    ];
+    const identity = fields.slice(0, 3);
+    const same = (a, b) =>
+      identity.every((k) => a[k].toUpperCase() === b[k].toUpperCase());
+    const description = (r) =>
+      r.components.map((c) => c.sku + " × " + c.quantity).join(" + ");
+    function message(s = "", bad = false) {
+      $("message").textContent = s;
+      $("message").className = bad ? "error" : "";
+    }
+    function part(c = {}) {
+      const a = $("component").content.firstElementChild.cloneNode(true);
+      const el = (k) => a.querySelector("." + k);
+      el("sku").value = c.sku || "";
+      el("qty").value = c.quantity ?? 1;
+      el("owner").value = c.owner || "unknown";
+      el("cost").value = c.cost ?? "";
+      el("remove").onclick = () => {
+        a.remove();
+        dirty = true;
+        total();
+      };
+      el("sku").oninput = () => {
+        el("cost").value = "";
+        el("owner").value = "unknown";
+      };
+      $("parts").append(a);
+      total();
+    }
+    function pieces() {
+      return [...$("parts").children].map((a) => {
+        const get = (k) => a.querySelector("." + k).value.trim();
+        return {
+          sku: get("sku"),
+          quantity: Number(get("qty")),
+          owner: get("owner"),
+          cost: get("cost") === "" ? null : Number(get("cost")),
+        };
+      });
+    }
+    function total() {
+      let sum = 0,
+        count = 0,
+        missing = false;
+      pieces().forEach((c, i) => {
+        const choices = state.catalog.items.filter(
+          (x) => x.sku.toUpperCase() === c.sku.toUpperCase(),
+        );
+        $("parts").children[i].querySelector(".hint").textContent =
+          choices
+            .map((x) => x.source + " · " + (x.cost ?? "—") + " บาท")
+            .join(" / ") || (c.sku ? "ยังไม่พบในทะเบียนอ้างอิง" : "");
+        count += c.quantity;
+        if (c.cost === null) missing = true;
+        else sum += Math.round(c.cost * 100) * c.quantity;
+      });
+      $("summary").textContent =
+        count +
+        " ชิ้น / ชุด　" +
+        (missing || !count
+          ? "ยังระบุต้นทุนไม่ครบ"
+          : "ประมาณ " + (sum / 100).toFixed(2) + " บาท");
+    }
+    function list() {
+      const all = [
+        ...state.drafts.map((r) => ({ ...r, type: "draft" })),
+        ...state.approved.map((r) => ({ ...r, type: "review" })),
+      ];
+      $("counts").textContent =
+        state.drafts.length +
+        " รอตรวจ　·　" +
+        state.approved.length +
+        " ตรวจแล้ว";
+      $("list").replaceChildren();
+      for (const r of all) {
+        if ($("filter").value && $("filter").value !== r.type) continue;
+        if (
+          $("search").value === "577-" &&
+          !r.components.some((c) => /(^|-)577-/i.test(c.sku))
+        )
+          continue;
+        if (
+          ![...fields.map((k) => r[k]), description(r)]
+            .join(" ")
+            .toLowerCase()
+            .includes($("search").value.trim().toLowerCase())
+        )
+          continue;
+        const btn = document.createElement("button");
+        btn.className =
+          "card" +
+          (selected && same(selected, r) && selected.type === r.type
+            ? " active"
+            : "");
+        const label = document.createElement("span");
+        label.className = "pill" + (r.type === "review" ? " done" : "");
+        label.textContent = r.type === "review" ? "ตรวจแล้ว" : "รอตรวจ";
+        const line = document.createElement("small");
+        line.textContent = description(r);
+        const meta = document.createElement("small");
+        meta.textContent =
+          r.shop +
+          " · " +
+          r.actor +
+          " · " +
+          new Date(r.stamp).toLocaleString("th-TH");
+        btn.append(label, " " + r.parent + " · " + r.option, line, meta);
+        btn.onclick = () => {
+          if (leave()) {
+            edit(r);
+            $("editor").scrollIntoView({ block: "nearest" });
+          }
+        };
+        $("list").append(btn);
+      }
+      if (!$("list").children.length)
+        $("list").textContent = all.length
+          ? "ไม่พบรายการที่ตรงกัน"
+          : "ยังไม่มีคู่สินค้า เริ่มสร้างเองหรือให้ Agent บัญชีส่งร่างได้เลย";
+    }
+    function leave() {
+      return !dirty || confirm("ละทิ้งข้อมูลที่ยังไม่ได้บันทึก?");
+    }
+    function edit(r = null, copy = false) {
+      selected = copy ? null : r;
+      message();
+      $("heading").textContent = selected
+        ? r.type === "draft"
+          ? "ตรวจร่าง"
+          : "แก้ไขรายการที่ตรวจแล้ว"
+        : "สร้างตัวเลือก";
+      for (const f of fields) {
+        $(f).value = r?.[f] ?? (f === "shop" ? "sweethouse.cute" : "");
+        $(f).readOnly = !!selected && identity.includes(f);
+      }
+      if (copy)
+        for (const k of ["option", "variationId", "saleSku"]) $(k).value = "";
+      $("more").open = !!(r?.note || r?.productId);
+      $("copy").hidden = !selected;
+      $("discard").hidden = selected?.type !== "draft";
+      const prior =
+        selected?.type === "draft" && state.approved.find((x) => same(x, r));
+      $("prior").textContent = prior
+        ? "ชุดที่ตรวจไว้เดิม · " + description(prior)
+        : "";
+      $("prior").className = prior ? "note" : "";
+      $("parts").replaceChildren();
+      (r?.components || [{}]).forEach(part);
+      dirty = copy;
+      list();
+    }
+    function form() {
+      return {
+        ...Object.fromEntries(
+          fields.map((k) => [k, $(k).value.trim().replace(/\s+/g, " ")]),
+        ),
+        components: pieces(),
+      };
+    }
+    $("propose").onclick = async () => {
+      try {
+        const { shop, parent } = form(),
+          extra = $("extra").value;
+        const items = $("bulk")
+          .value.trim()
+          .split(/\n/)
+          .map((line) => {
+            const fields = line
+              .split("|")
+              .map((x) => x.trim().replace(/\s+/g, " "));
+            if (
+              fields.length !== 2 ||
+              fields.some((v) => !v) ||
+              !shop ||
+              !parent
+            )
+              throw Error("ระบุร้าน รุ่น และกรอกชื่อ | SKU ให้ครบ");
+            const [option, sku] = fields;
+            const components = [{ sku, quantity: 1 }];
+            if (extra) components.push({ sku: extra, quantity: 1, cost: 75 });
+            return { shop, parent, option, components };
+          });
+        if (
+          items.some((item) =>
+            [...state.drafts, ...state.approved].some((r) => same(r, item)),
+          )
+        )
+          throw Error("มีตัวเลือกที่บันทึกไว้แล้ว กรุณาแก้จากรายการเดิม");
+        if (
+          !confirm(
+            shop +
+              " · " +
+              parent +
+              "\n" +
+              items.map((i) => i.option + " → " + description(i)).join("\n") +
+              "\nสร้างร่าง " +
+              items.length +
+              " รายการ?",
+          )
+        )
+          return;
+        const res = await fetch("/draft", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ revision: state.revision, items }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw Error(data.error);
+        Object.assign(state, data);
+        $("bulk").value = "";
+        $("search").value = parent;
+        $("filter").value = "draft";
+        list();
+        message("สร้างร่างแล้ว " + items.length + " รายการ");
+      } catch (e) {
+        message(e.message, true);
+      }
+    };
+    async function load() {
+      const res = await fetch("/state");
+      state = await res.json();
+      $("codes").replaceChildren(
+        ...state.catalog.items.map(
+          (x) => new Option(x.source + " · " + (x.cost ?? "—") + " บาท", x.sku),
+        ),
+      );
+      $("source").textContent = state.catalog.asOf
+        ? "ทะเบียนอ้างอิง ณ " +
+          new Date(state.catalog.asOf).toLocaleString("th-TH") +
+          " · ไม่ใช่จำนวนพร้อมส่ง"
+        : "ยังไม่มีทะเบียนอ้างอิง";
+      edit();
+    }
+    async function save(action) {
+      try {
+        const item = form();
+        if (action === "discard") {
+          if (!confirm("ทิ้งร่างนี้? รายการที่ตรวจแล้วจะยังคงอยู่")) return;
+          Object.assign(
+            item,
+            Object.fromEntries(
+              [...fields, "components"].map((k) => [k, selected[k]]),
+            ),
+          );
+        } else {
+          if (
+            !selected &&
+            [...state.drafts, ...state.approved].some((r) => same(r, item))
+          )
+            throw Error("มีตัวเลือกนี้แล้ว เลือกจากรายการด้านซ้ายเพื่อแก้ไข");
+          if (
+            selected?.type === "review" &&
+            state.drafts.some((r) => same(r, item))
+          )
+            throw Error("มีร่างที่รอตรวจ กรุณาแก้จากร่างนั้น");
+          if (
+            action === "review" &&
+            !confirm(
+              "บันทึกผลตรวจ " +
+                item.parent +
+                " " +
+                item.option +
+                "\n" +
+                description(item) +
+                "\nไม่มีการตัดสต็อก",
+            )
+          )
+            return;
+        }
+        const res = await fetch("/" + action, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ revision: state.revision, items: [item] }),
+        });
+        const s = await res.json();
+        if (!res.ok) throw Error(s.error);
+        Object.assign(state, s);
+        $("search").value = "";
+        $("filter").value = "";
+        if (action === "discard") edit();
+        else
+          edit({
+            ...s[action === "draft" ? "drafts" : "approved"].find((r) =>
+              same(r, item),
+            ),
+            type: action,
+          });
+        message(action === "discard" ? "ทิ้งร่างแล้ว" : "บันทึกแล้ว · ไม่มีการตัดสต็อก");
+      } catch (e) {
+        message(e.message, true);
+      }
+    }
+    $("editor").oninput = () => {
+      dirty = true;
+      total();
+    };
+    $("plus").onclick = () => {
+      part();
+      dirty = true;
+    };
+    for (const [id, color] of [
+      ["white", "ขาว"],
+      ["black", "ดำ"],
+    ])
+      $(id).onclick = () => {
+        part({ sku: "SH-577-" + color, cost: 75 });
+        dirty = true;
+      };
+    $("search").oninput = list;
+    $("filter").onchange = list;
+    $("where").onclick = () => {
+      $("search").value = "577-";
+      $("filter").value = "";
+      list();
+    };
+    $("save").onclick = () => save("draft");
+    $("review").onclick = () => save("review");
+    $("discard").onclick = () => save("discard");
+    $("reload").onclick = () => {
+      if (leave()) load().catch((e) => message(e.message, true));
+    };
+    $("copy").onclick = () => edit(form(), true);
+    $("add").onclick = () => {
+      if (leave()) edit();
+    };
+    load().catch((e) => message(e.message, true));
+  </script>
+</html>
