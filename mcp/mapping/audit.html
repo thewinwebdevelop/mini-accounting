@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="th">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  /><title>SKU Audit · Sweet House</title>
+  <style>
+    body {
+      font: 15px/1.55 system-ui;
+      color: #193839;
+      margin: 0;
+      background: #f3f7f6;
+    }
+    header {
+      background: #123e40;
+      color: white;
+      padding: 16px 4%;
+    }
+    a {
+      color: inherit;
+      margin-left: 24px;
+    }
+    main {
+      margin: 24px 4%;
+    }
+    h1 {
+      margin: 0;
+    }
+    p {
+      color: #496267;
+    }
+    input,
+    select {
+      padding: 10px;
+      border: 1px solid #b2ceca;
+      border-radius: 8px;
+      font: inherit;
+      margin: 4px;
+    }
+    section {
+      overflow: auto;
+      max-height: 64vh;
+      border-radius: 10px;
+      background: white;
+    }
+    table {
+      border-collapse: collapse;
+      width: 100%;
+      min-width: 980px;
+    }
+    th,
+    td {
+      text-align: left;
+      padding: 12px;
+      border-bottom: 1px solid #deeae7;
+      max-width: 290px;
+      overflow-wrap: anywhere;
+    }
+    th {
+      position: sticky;
+      top: 0;
+      background: #dcece8;
+    }
+    small {
+      display: block;
+      color: #557374;
+    }
+    summary {
+      cursor: pointer;
+      color: #994317;
+    }
+    strong {
+      color: #994317;
+    }
+    tr:hover {
+      background: #f6faf9;
+    }
+  </style>
+  <header>
+    Sweet House <a href="/sku-mapping">SKU Mapping</a
+    ><a href="/sku-alias">SKU Alias</a>
+  </header>
+  <main>
+    <h1>ตรวจ SKU · LnwStore × Shopee ไทย</h1>
+    <p id="info">กำลังอ่านรายงาน</p>
+    <input
+      id="q"
+      placeholder="ค้นหา SKU, ID, ข้อผิดพลาด"
+      aria-label="ค้นหา"
+    /><select id="result" aria-label="ผลเทียบ">
+      <option value="">ทุกผลเทียบ</option></select
+    ><select id="status" aria-label="สถานะ">
+      <option value="">ทุกสถานะ LnwStore</option></select
+    ><label><input type="checkbox" id="sept" />เฉพาะกันยายน</label>
+    <p id="total"></p>
+    <section>
+      <table>
+        <thead>
+          <tr>
+            <th>ผลเทียบ</th>
+            <th>ตัวเลือก / ID สินค้า · ตัวเลือก</th>
+            <th>LnwStore / รหัสหลัก</th>
+            <th>Shopee / รหัสหลัก</th>
+            <th>สถานะ / ส่งล่าสุด</th>
+            <th>กันยายน / Alias</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </section>
+    <p>
+      อ่านอย่างเดียว • เทียบ ID สินค้าและชื่อตัวเลือกที่ไม่ซ้ำโดยตัดช่องว่าง
+      ผลรหัสตรงไม่ได้ยืนยันว่าเป็นรหัสมาตรฐาน ส่วนแถวที่ยังจับคู่ไม่ได้แสดงแยกตามแหล่งข้อมูล
+      กดข้อความสีส้มในช่องสถานะเพื่อดูรายละเอียด
+    </p>
+  </main>
+  <script>
+    const el = (id) => document.getElementById(id);
+    function add(parent, tag, text) {
+      const node = document.createElement(tag);
+      node.textContent = text;
+      parent.append(node);
+      return node;
+    }
+    fetch("/audit")
+      .then((r) => r.json())
+      .then(({ report, source, date }) => {
+        for (const k of ["result", "status"])
+          for (const v of new Set(report.map((x) => x[k]).filter(Boolean)))
+            el(k).add(new Option(v, v));
+        el("info").textContent =
+          date + " · " + source + " · ข้อมูล ณ วันตรวจ ไม่อัปเดตอัตโนมัติ";
+        report.sort(
+          (a, b) =>
+            Number(b.result === "รหัสต่าง") - Number(a.result === "รหัสต่าง"),
+        );
+        function render() {
+          const list = report.filter(
+            (x) =>
+              (!el("sept").checked || x.history) &&
+              ["result", "status"].every(
+                (k) => !el(k).value || x[k] === el(k).value,
+              ) &&
+              Object.values(x)
+                .join(" ")
+                .toLowerCase()
+                .includes(el("q").value.trim().toLowerCase()),
+          );
+          el("total").textContent =
+            list.length +
+            " แถว · รหัสต่าง " +
+            list.filter((x) => x.result === "รหัสต่าง").length +
+            " · มีข้อผิดพลาด " +
+            list.filter((x) => x.status === "มีข้อผิดพลาด").length;
+          const body = document.querySelector("tbody");
+          body.replaceChildren();
+          for (const x of list) {
+            const tr = add(body, "tr", ""),
+              cell = (v) => add(tr, "td", v ?? "—");
+            add(cell(""), x.result === "รหัสต่าง" ? "strong" : "span", x.result);
+            add(
+              cell(x.option),
+              "small",
+              [x.id, x.variation].filter(Boolean).join(" · "),
+            );
+            add(cell(x.lnw ?? "—"), "small", x.parent || "");
+            add(
+              cell(x.shopee === "" ? "ว่าง" : x.shopee),
+              "small",
+              x.shopParent || "",
+            );
+            const s = cell(x.err ? "" : x.status);
+            if (x.err) {
+              const d = add(s, "details", "");
+              add(d, "summary", x.status);
+              add(d, "small", x.err);
+            }
+            add(s, "small", x.date || "");
+            cell(x.history);
+          }
+        }
+        document.querySelector("main").oninput = render;
+        render();
+      })
+      .catch(() => (el("info").textContent = "ยังไม่มีรายงานที่อ่านได้"));
+  </script>
+</html>

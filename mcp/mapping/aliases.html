@@ -1,0 +1,386 @@
+<!doctype html>
+<html lang="th">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  /><title>SKU Alias · Sweet House</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      font: 15px/1.55 system-ui;
+      margin: 0;
+      color: #183c39;
+      background: #f5f6f2;
+    }
+    header {
+      background: #103f3d;
+      color: white;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 18px 4%;
+    }
+    b {
+      font: 24px Georgia;
+    }
+    a {
+      color: inherit;
+    }
+    main {
+      margin: 20px auto;
+      padding: 0 4%;
+      max-width: 1500px;
+    }
+    h1,
+    h2,
+    p {
+      margin: 0 0 10px;
+    }
+    small {
+      display: block;
+      color: #58746e;
+    }
+    section,
+    dialog {
+      background: white;
+      padding: 18px;
+      border: 1px solid #d4dfdb;
+      border-radius: 16px;
+    }
+    nav {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin: 14px 0;
+    }
+    button,
+    select,
+    input {
+      font: inherit;
+      color: inherit;
+      padding: 8px 12px;
+      border: 1px solid #bfd3cf;
+      border-radius: 9px;
+      background: white;
+      max-width: 100%;
+    }
+    button {
+      cursor: pointer;
+    }
+    button:hover,
+    .primary {
+      color: white;
+      background: #126c5c;
+    }
+    #search {
+      flex: 1;
+      min-width: 210px;
+    }
+    .wrap {
+      max-height: 62vh;
+      overflow: auto;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      text-align: left;
+    }
+    td,
+    th {
+      padding: 12px;
+      border-bottom: 1px solid #e0e8e5;
+      min-width: 145px;
+    }
+    th {
+      position: sticky;
+      top: 0;
+      background: #e7f1ef;
+    }
+    td:first-child,
+    th:first-child {
+      min-width: 95px;
+    }
+    .check,
+    .unlinked,
+    #error {
+      color: #a04c11;
+    }
+    .confirmed {
+      color: #097153;
+    }
+    dialog {
+      width: min(650px, 95vw);
+      color: inherit;
+    }
+    dialog::backdrop {
+      background: #07373666;
+    }
+    dialog select,
+    dialog input {
+      width: 100%;
+      margin-bottom: 8px;
+    }
+    #history {
+      max-height: 160px;
+      overflow: auto;
+    }
+    #preview {
+      padding: 12px;
+      background: #edf5f3;
+      margin: 8px 0;
+      overflow-wrap: anywhere;
+    }
+    #count {
+      padding: 10px;
+      background: #fff5dd;
+      border-radius: 10px;
+    }
+    #source {
+      overflow-wrap: anywhere;
+    }
+    button:disabled {
+      opacity: 0.45;
+    }
+  </style>
+  <header>
+    <b>Sweet House</b><a href="/sku-audit" style="color:inherit">SKU Audit ↗</a><a href="/sku-mapping">กลับไป SKU Mapping</a>
+  </header>
+  <main>
+    <h1>SKU Alias</h1>
+    <p>
+      ตรวจรหัสย้อนหลังกับตัวเลือกปัจจุบัน · บันทึกเฉพาะบนเครื่องนี้ ไม่มีการแก้สินค้าใน Shopee
+      หรือตัดสต็อก
+    </p>
+    <section>
+      <small id="source"></small>
+      <nav>
+        <input id="search" placeholder="ค้นหาด้วยรุ่น รหัสเก่า รหัสใหม่ หรือชื่อ" /><select
+          id="filter"
+        >
+          <option value="">ทุกสถานะ</option>
+          <option value="check">ต้องตรวจสอบ</option>
+          <option value="suggested">เสนอคู่</option>
+          <option value="confirmed">ยืนยันแล้ว</option>
+          <option value="unlinked">ยกเลิกแล้ว</option>
+          <option value="blank">ไม่มี SKU ตัวเลือกเดิม</option></select
+        ><button id="reload">โหลดใหม่</button>
+      </nav>
+      <p id="count"></p>
+      <div class="wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>รุ่นกลาง</th>
+              <th>Parent เดิม / ตัวเลือก</th>
+              <th>SKU เดิม</th>
+              <th>Parent ปัจจุบัน / ตัวเลือก</th>
+              <th>SKU ปัจจุบัน</th>
+              <th>สถานะ</th>
+              <th>จัดการ</th>
+            </tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+  <dialog id="dlg">
+    <h2 id="title"></h2>
+    <p id="old"></p>
+    <p id="parts"></p>
+    <label
+      >ค้นหาจากไฟล์ Shopee ทั้งร้าน<input
+        id="find"
+        placeholder="ชื่อสินค้า / รหัส / Product ID" /></label
+    ><select id="choices" aria-label="เลือกตัวเลือกปัจจุบัน"></select>
+    <div id="preview"></div>
+    <p id="error"></p>
+    <nav>
+      <button id="confirmLink" class="primary">ยืนยันการเชื่อม</button
+      ><button id="unlink">ยกเลิกการเชื่อม</button><button id="close">ปิด</button>
+    </nav>
+    <strong>ประวัติรหัส</strong>
+    <div id="history"></div>
+  </dialog>
+  <script>
+    const $ = (id) => document.getElementById(id),
+      labels = {
+        suggested: "เสนอคู่",
+        confirmed: "ยืนยันแล้ว",
+        check: "ต้องตรวจสอบ",
+        unlinked: "ยกเลิกแล้ว",
+      };
+    let data, current, variants;
+    const id = (v) => JSON.stringify([v.shop, v.productId, v.variationId]);
+    const match = (a, s) =>
+      JSON.stringify(a).toLowerCase().includes(s.trim().toLowerCase());
+    const description = (v) =>
+      v
+        ? [
+            v.parent || "ไม่มี Parent",
+            v.option || "ไม่ระบุ",
+            v.sku || "ไม่มี SKU",
+          ].join(" · ")
+        : "ยังไม่เชื่อม";
+    async function load() {
+      data = await (await fetch("/aliases")).json();
+      variants = new Map(data.variants.map((v) => [id(v), v]));
+      $("source").textContent =
+        (data.source || "รอไฟล์จาก Shopee") +
+        " · " +
+        data.variants.length +
+        " ตัวเลือก";
+      draw();
+    }
+    function draw() {
+      const f = $("filter").value;
+      const rows = data.rows.filter(
+        (r) =>
+          (f === "blank" ? !r.saleSku : !f || r.status === f) &&
+          match(
+            [
+              r.master,
+              r.parent,
+              r.option,
+              r.saleSku,
+              r.target,
+              r.components,
+              r.history.map((h) => h.target),
+            ],
+            $("search").value,
+          ),
+      );
+      $("count").textContent =
+        "แสดง " +
+        rows.length +
+        " / " +
+        data.rows.length +
+        "　" +
+        Object.keys(labels)
+          .map(
+            (k) =>
+              labels[k] + " " + data.rows.filter((r) => r.status === k).length,
+          )
+          .join("　");
+      $("rows").replaceChildren();
+      for (const r of rows) {
+        const tr = $("rows").insertRow();
+        for (const [a, b] of [
+          [r.master, r.shop],
+          [r.parent, r.option],
+          [r.saleSku],
+          [r.target?.parent, r.target?.option],
+          [r.target?.sku, r.target?.productId],
+          [labels[r.status], r.reason],
+        ]) {
+          const c = tr.insertCell();
+          c.textContent = a || "—";
+          if (b) {
+            const t = document.createElement("small");
+            t.textContent = b;
+            c.append(t);
+          }
+        }
+        tr.lastChild.className = r.status;
+        const button = document.createElement("button");
+        button.textContent = "ตรวจคู่";
+        button.onclick = () => openRow(r);
+        tr.insertCell().append(button);
+      }
+    }
+    function options() {
+      const q = $("find").value.trim(),
+        choices = $("choices");
+      const list = q
+        ? data.variants
+            .filter((v) => v.shop === current.shop && match(v, q))
+            .slice(0, 150)
+        : (current.candidates || [])
+            .map((k) => variants.get(k))
+            .filter(Boolean);
+      if (
+        current.target &&
+        !q &&
+        !list.some((v) => id(v) === id(current.target))
+      )
+        list.unshift(current.target);
+      choices.replaceChildren(
+        new Option("เลือกตัวเลือกจาก Shopee", ""),
+        ...list.map(
+          (v) =>
+            new Option(
+              description(v) + " · " + v.productId + " / " + v.variationId,
+              id(v),
+            ),
+        ),
+      );
+      if (!q && current.target) choices.value = id(current.target);
+      preview();
+    }
+    function preview() {
+      const v = variants.get($("choices").value);
+      $("preview").textContent = v
+        ? v.title +
+          " · " +
+          description(v) +
+          " · Product ID " +
+          v.productId +
+          " · Variation ID " +
+          (v.variationId || "—")
+        : "กรุณาเลือกหรือค้นหาด้วยรหัส";
+      $("confirmLink").disabled = !v;
+    }
+    function openRow(r) {
+      current = r;
+      $("error").textContent = "";
+      $("title").textContent = r.master + " · " + r.option;
+      $("old").textContent =
+        "เดิม " + r.parent + " / " + (r.saleSku || "ไม่มี SKU ตัวเลือก");
+      $("parts").textContent = r.components
+        .map((c) => c.sku + " × " + c.quantity)
+        .join(" + ");
+      $("find").value = "";
+      options();
+      $("history").replaceChildren(
+        ...r.history
+          .slice()
+          .reverse()
+          .map((h) => {
+            const p = document.createElement("p");
+            p.textContent =
+              new Date(h.stamp).toLocaleString("th-TH") +
+              " · " +
+              labels[h.status] +
+              " · " +
+              description(h.target);
+            return p;
+          }),
+      );
+      $("dlg").showModal();
+    }
+    async function save(selected) {
+      const res = await fetch("/alias", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ref: current.ref, seq: current.seq, selected }),
+      });
+      if (!res.ok) {
+        $("error").textContent = (await res.json()).error;
+        return;
+      }
+      $("dlg").close();
+      await load();
+    }
+    $("confirmLink").onclick = () => save($("choices").value);
+    $("unlink").onclick = () => save(null);
+    $("close").onclick = () => $("dlg").close();
+    $("find").oninput = options;
+    $("choices").onchange = preview;
+    $("search").oninput = draw;
+    $("filter").onchange = draw;
+    $("reload").onclick = load;
+    load();
+  </script>
+</html>
