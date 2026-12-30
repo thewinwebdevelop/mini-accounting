@@ -253,6 +253,8 @@ const runtimeEnv = buildCloudRuntimeEnv(process.env);
 assertCloudRuntimeConfig(runtimeEnv);
 const cloudRun = isCloudRunEnvironment(runtimeEnv);
 const rootDir = resolveRuntimeRoot({ env: runtimeEnv, appDir });
+const { ledger, loanCsv } = require("./forms/partner-loans.logic.js");
+const loanClient = cloudRun ? createSupabaseAdminClient({ url: runtimeEnv.SUPABASE_URL, serviceRoleKey: runtimeEnv.SUPABASE_SERVICE_ROLE_KEY }) : null;
 const consignmentCosts = createConsignmentCostsService({
   rootDir,
   repository: createConsignmentCostRepository({
@@ -691,7 +693,7 @@ function readRequestSession(request) {
 function requireAuthenticatedRequest(request, response, url) {
   const isProtectedApiPath = url.pathname.startsWith("/api/") || url.pathname.startsWith("/workflow-documents/");
   const authEnforced = sessionAuthMode;
-  const isProtectedPagePath = authEnforced && ["/user-profile", "/user-profile/", "/consignment-costs", "/consignment-costs/"].includes(url.pathname);
+  const isProtectedPagePath = authEnforced && ["/partner-loans", "/user-profile", "/user-profile/", "/consignment-costs", "/consignment-costs/"].includes(url.pathname);
   if (!authEnforced || (!isProtectedApiPath && !isProtectedPagePath) || isPublicApiPath(url.pathname)) return true;
   const isUnsafeMethod = !["GET", "HEAD", "OPTIONS"].includes(request.method);
   const isProduction = String(process.env.NODE_ENV || "").toLowerCase() === "production";
@@ -1081,6 +1083,7 @@ function safeStaticPath(urlPath) {
     "/inventory-settings/": "/inventory-settings.html",
     "/sale-skus": "/sale-skus.html",
     "/sale-skus/": "/sale-skus.html",
+    "/partner-loans": "/partner-loans.html",
     "/consignment-costs": "/consignment-costs.html",
     "/consignment-costs/": "/consignment-costs.html",
     "/platform-orders": "/platform-orders.html",
@@ -4459,6 +4462,27 @@ const server = createServer(async (request, response) => {
   }
 
   if (!requireAuthenticatedRequest(request, response, url)) return;
+
+  if (url.pathname === "/api/partner-loans") {
+    try {
+      if (sessionAuthMode) assertPermission(request.auth, ACTIONS.ACCOUNTING_SYNC);
+      if (!["GET", "POST"].includes(request.method)) return sendJson(response, 405, {});
+      const input = request.method === "POST" ? await readJsonBody(request) : undefined;
+      const state = await ledger(rootDir, loanClient, input);
+      response.setHeader("Cache-Control", "no-store");
+      if (request.method === "GET" && url.searchParams.get("format") === "csv") {
+        response.writeHead(200, {
+          "Content-Type": "text/csv; charset=utf-8",
+          "Content-Disposition": 'attachment; filename="partner-loans.csv"',
+        });
+        return response.end(loanCsv(state));
+      }
+      sendJson(response, 200, state);
+    } catch (error) {
+      sendJson(response, error.statusCode || 500, { error: error.statusCode ? error.message : "โหลดหรือบันทึกเงินกู้ไม่สำเร็จ" });
+    }
+    return;
+  }
 
   if (url.pathname === "/api/consignment-costs" || url.pathname.startsWith("/api/consignment-costs/")) {
     await handleConsignmentCostRequest(request, response, url);
