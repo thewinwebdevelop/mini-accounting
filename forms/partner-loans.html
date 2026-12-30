@@ -1,0 +1,29 @@
+<!doctype html><html lang="th"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>เงินกู้ยืมจากหุ้นส่วน</title>
+<style>
+body{font:16px/1.6 system-ui;background:#f6f5f2;color:#203a38;margin:4vw auto;padding:0 16px;max-width:940px}
+section,form{background:white;padding:18px;border-radius:16px;margin:14px 0;overflow:auto}
+form{display:flex;align-items:end;flex-wrap:wrap;gap:12px}
+input,button,select{font:inherit;padding:8px;border:1px solid #acbdb8;border-radius:8px;display:block;max-width:100%;box-sizing:border-box}
+button{background:#186054;color:white;cursor:pointer}button:disabled{opacity:.5}
+a{color:#186054}strong{font-size:1.6rem}table{width:100%;white-space:nowrap}
+td,th{text-align:right;padding:7px;border-bottom:1px solid #eee}td:first-child,th:first-child{text-align:left}
+#message{color:#962f20;position:sticky;top:0;background:#fff4df}h1{font-size:1.5rem}
+</style>
+<a href="/">← หน้าหลัก</a><h1>เงินกู้ยืมจากหุ้นส่วน</h1>
+<div id="message" role="status"></div>
+<section>เงินต้นคงเหลือ (บาท) · ดอกเบี้ย 0%<br><strong id="balance">—</strong>
+<p>คืนสิ้นเดือน 30% ของกำไรก่อนภาษี เริ่ม 31 ม.ค. 2570 หากขาดทุนหรือเท่าทุน งดคืน หากปิดบัญชีไม่ทัน ให้คืนภายในวันที่ 10 ของเดือนถัดไป</p>
+<table><thead><tr><th>สิ้นงวด</th><th>กรณีปิดบัญชีไม่ทัน</th><th>กำไรก่อนภาษี</th><th>คืนแล้ว</th><th>ยังต้องคืน</th></tr></thead><tbody id="schedule"></tbody></table></section>
+<form id="profit"><label>เดือนบัญชี<input type="month" name="date" min="2027-01" required></label>
+<label>กำไรก่อนภาษี (ขาดทุนใส่ลบ)<input type="number" step=".01" name="amount" required></label><button>บันทึกและคำนวณ</button></form>
+กรอกซ้ำเพื่อแก้กำไรได้ก่อนชำระงวดนั้น • บันทึกเงินเข้าและออกตามหลักฐานจริงเท่านั้น รายการเงินสดแก้ไขจากหน้านี้ไม่ได้
+<form id="borrow"><label>วันที่รับเงินกู้<input type="date" name="date" required></label>
+<label>เงินกู้เพิ่ม (บาท)<input type="number" min=".01" step=".01" name="amount" required></label><button>บันทึกรับเงินกู้</button></form>
+<form id="pay"><label>งวดที่คืน<select name="month" required></select></label>
+<label>วันที่คืนเงินจริง<input type="date" name="date" required></label>
+<label>ยอดคืนจริง (บาท)<input type="number" min=".01" step=".01" name="amount" required></label><button>บันทึกคืนเงิน</button></form>
+<section><a href="/api/partner-loans?format=csv" download>ดาวน์โหลดทะเบียนเงินกู้ CSV</a> · เฉพาะเงินรับและคืนจริงตามลำดับบันทึก</section>
+<section><b>ประวัติการบันทึก</b><table><thead><tr><th>วันที่ / เดือน</th><th>รายการ</th><th>บาท</th></tr></thead><tbody id="history"></tbody></table></section>
+<script src="/partner-loans.browser.js"></script></html>
