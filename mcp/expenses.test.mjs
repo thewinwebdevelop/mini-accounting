@@ -1,13 +1,13 @@
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
-import {chmod,mkdtemp,readFile,readdir,rm,stat,writeFile,mkdir} from "node:fs/promises";
+import {chmod,lstat,mkdtemp,readFile,readdir,rm,stat,symlink,utimes,writeFile,mkdir} from "node:fs/promises";
 import {tmpdir} from "node:os";
-import {join} from "node:path";
+import {basename,join} from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {execFileSync,spawn} from "node:child_process";
 import {createInterface} from "node:readline";
-import {randomBytes,createHash} from "node:crypto";
+import {randomBytes,randomUUID,createHash} from "node:crypto";
 import {createRequire} from "node:module";
 import {DatabaseSync} from "node:sqlite";
 import {createMockProviders} from "../e2e/fixtures/mock-providers.mjs";
@@ -542,4 +542,72 @@ test("a cut-off loop resumes from stored state and asks when a receipt cannot be
   for (const name of ["expense_sync_sheet","expense_sync_drive"]) assert.equal((await later(name,{batchId:d.batchId,confirmSync:true})).bad,true);
   const end=await later("expense_status",{batchId:d.batchId});
   assert.deepEqual([end.workflowStatus,end.googleSheet,end.googleDrive],["completed","sync_failed","sync_failed"]);
+});
+
+test("downloaded review PDFs are deleted after a day and can be downloaded again",{timeout:120000},async t=>{
+  const f=await approvalFixture(t,{role:"owner"});
+  const d=await f.draft("OLD-1");
+  const dir=join(f.root,"mcp-pdf");
+  const day=86400e3;
+  const age=(path,ms)=>utimes(path,new Date(Date.now()-ms),new Date(Date.now()-ms));
+  const gone=async path=>{for(let i=0;i<100;i++){try{await lstat(path)}catch{return true}await new Promise(r=>setTimeout(r,50))}return false};
+  const call=await f.client();
+  // Nothing was downloaded yet, so starting creates nothing.
+  await assert.rejects(lstat(dir));
+  const doc=(await call("expense_prepare_step",{batchId:d.batchId})).document;
+  const saved=doc.pdfFiles[0].path;
+  const bytes=await readFile(saved);
+  const base=saved.slice(0,-".pdf".length);
+  const named=(prefix,body)=>join(dir,prefix+"_x_"+createHash("sha256").update(body).digest("hex").slice(0,12)+".pdf");
+
+  const partial=base+".pdf."+randomUUID();
+  const recent=named("RECENT","recent"),outside=join(f.root,"bill.pdf"),link=named("LINK","bill");
+  const kept=[join(dir,"bill.pdf"),join(dir,"note.txt"),named("OTHER","other").replace(/[a-f0-9]{12}(?=\.pdf$)/,"0123456789ab"),join(dir,"sub",basename(saved))];
+  await mkdir(join(dir,"sub"));
+  for(const path of [...kept,partial,outside]){await writeFile(path,path===outside?"bill":bytes);await age(path,3*day)}
+  await writeFile(recent,"recent");await age(recent,day-3600e3);
+  await symlink(outside,link);
+  const folderLike=named("DIR","dir");await mkdir(folderLike);await age(folderLike,3*day);
+  await age(saved,day+60e3);
+  const pdfs=async()=>(await readdir(join(f.root),{recursive:true})).filter(n=>n.endsWith(".pdf")&&!n.startsWith("mcp-pdf")).sort();
+  const system=await pdfs();
+  assert.ok(system.length>1);
+
+  // A read-only connection cleans up at start.
+  await f.connect({});
+  assert.deepEqual([await gone(saved),await gone(partial)],[true,true]);
+  for(const path of [...kept,recent,outside,link,folderLike]) await lstat(path);
+  assert.equal(await readFile(outside,"utf8"),"bill");
+  assert.deepEqual(await pdfs(),system);
+
+  // The pending step is unchanged and the same file comes back with a new 24 hours.
+  const again=(await call("expense_review_document",{batchId:d.batchId})).document;
+  assert.deepEqual([again.reviewToken,again.pdfFiles[0].path,again.pdfError],[doc.reviewToken,saved,undefined]);
+  assert.deepEqual(await readFile(saved),bytes);
+  assert.ok(Date.now()-(await lstat(saved)).mtimeMs<60e3);
+
+  // While running: the same timer, 3000 times faster.
+  await f.connect({NODE_OPTIONS:"--import=data:text/javascript,"+encodeURIComponent("const s=setInterval;globalThis.setInterval=(f,ms)=>s(f,ms/3000)")});
+  await new Promise(r=>setTimeout(r,500));
+  await lstat(saved);
+  await age(saved,day+60e3);
+  assert.equal(await gone(saved),true);
+  const approved=await call("expense_approve_step",approveArgs(d.batchId,doc));
+  assert.equal(approved.approved?.documentNo,doc.documentNo,JSON.stringify(approved));
+
+  // A folder that cannot be cleaned does not affect the commands.
+  const locked=join(f.root,"locked");await mkdir(locked);
+  const stuck=join(locked,basename(saved));await writeFile(stuck,bytes);await age(stuck,3*day);await chmod(locked,0o500);
+  t.after(()=>chmod(locked,0o700).catch(()=>{}));
+  const away=join(f.root,"away");await mkdir(away);
+  const linked=join(away,basename(saved));await writeFile(linked,bytes);await age(linked,3*day);
+  await symlink(away,join(f.root,"linked"));
+  for(const SWEET_HOUSE_EXPENSE_PDF_DIR of [locked,join(f.root,"linked"),"relative/pdf"]){
+    const other=await f.client({SWEET_HOUSE_EXPENSE_PDF_DIR,SWEET_HOUSE_MCP_WRITE:"1",SWEET_HOUSE_MCP_APPROVE:"1"});
+    const status=await other("expense_status",{batchId:d.batchId});
+    assert.deepEqual([status.bad,status.nextAction],[false,"ask_owner_approval"]);
+    await new Promise(r=>setTimeout(r,300));
+  }
+  await lstat(stuck);await lstat(linked);
+  await chmod(locked,0o700);
 });

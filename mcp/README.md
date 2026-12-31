@@ -71,7 +71,7 @@ The backend cannot prove that a person confirmed, so keep expense_approve_step a
 
 The MCP never draws a PDF. It downloads the files the web page opens, rendered by scripts/generate_*.py when the step is submitted. Approving renders them again with the same pages. For correct Thai marks the backend's Python needs uharfbuzz, as in the Dockerfile. Set SWEET_HOUSE_PYTHON to such an environment when running the backend locally.
 
-PDFs are saved to `~/.sweet-house-expenses/pdf` (folder 700, files 600), or to the absolute path in `SWEET_HOUSE_EXPENSE_PDF_DIR`. They contain accounting data and are not deleted automatically.
+PDFs are saved to `~/.sweet-house-expenses/pdf` (folder 700, files 600), or to the absolute path in `SWEET_HOUSE_EXPENSE_PDF_DIR`. They contain accounting data and are deleted by the MCP once they are more than 24 hours old: at start and every 15 minutes while it runs. If the MCP is not running, they are deleted the next time it starts. Only files in this folder whose name and content match what the MCP saved are removed; other files, subfolders and symlinks are left alone. The folder itself must not be a symlink. Deleting a copy does not affect the document or its pending approval: review it again to download a new copy. Copies made elsewhere, such as chat attachments, are not covered.
 
 ### OpenBot (stdio)
 
