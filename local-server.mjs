@@ -696,7 +696,7 @@ function readRequestSession(request) {
 function requireAuthenticatedRequest(request, response, url) {
   const isProtectedApiPath = url.pathname.startsWith("/api/") || url.pathname.startsWith("/workflow-documents/");
   const authEnforced = sessionAuthMode;
-  const isProtectedPagePath = authEnforced && ["/partner-loans", "/user-profile", "/user-profile/", "/consignment-costs", "/consignment-costs/"].includes(url.pathname);
+  const isProtectedPagePath = authEnforced && ["/consignment-periods", "/partner-loans", "/user-profile", "/user-profile/", "/consignment-costs", "/consignment-costs/"].includes(url.pathname);
   if (!authEnforced || (!isProtectedApiPath && !isProtectedPagePath) || isPublicApiPath(url.pathname)) return true;
   const isUnsafeMethod = !["GET", "HEAD", "OPTIONS"].includes(request.method);
   const isProduction = String(process.env.NODE_ENV || "").toLowerCase() === "production";
@@ -707,6 +707,16 @@ function requireAuthenticatedRequest(request, response, url) {
   if (!originIsAllowed(request)) {
     sendAuthError(response, 403, "ORIGIN_FORBIDDEN", "คำขอมาจากแหล่งที่ไม่อนุญาต");
     return false;
+  }
+  if (url.pathname === "/api/consignment-periods" && ["GET","POST"].includes(request.method)) {
+    const key = runtimeEnv.CONSIGNMENT_MCP_KEY;
+    const supplied = request.headers["x-consignment-key"];
+    if (key && key.length >= 32 && typeof supplied === "string" &&
+        Buffer.byteLength(supplied) === Buffer.byteLength(key) &&
+        require("node:crypto").timingSafeEqual(Buffer.from(supplied), Buffer.from(key))) {
+      request.consignmentAgent = true;
+      return true;
+    }
   }
   const fileAccess = readFileAccessToken(request, url);
   if (fileAccess) {
@@ -1086,6 +1096,7 @@ function safeStaticPath(urlPath) {
     "/inventory-settings/": "/inventory-settings.html",
     "/sale-skus": "/sale-skus.html",
     "/sale-skus/": "/sale-skus.html",
+    "/consignment-periods": "/consignment-periods.html",
     "/partner-loans": "/partner-loans.html",
     "/consignment-costs": "/consignment-costs.html",
     "/consignment-costs/": "/consignment-costs.html",
@@ -4465,6 +4476,19 @@ const server = createServer(async (request, response) => {
   }
 
   if (!requireAuthenticatedRequest(request, response, url)) return;
+
+  if (url.pathname === "/api/consignment-periods") {
+    try {
+      response.setHeader("Cache-Control", "no-store");
+      if (sessionAuthMode && !request.consignmentAgent) assertPermission(request.auth, ACTIONS.ACCOUNTING_SYNC);
+      if (!["GET", "POST"].includes(request.method)) return sendJson(response, 405, {});
+      const input = request.method === "POST" ? await readJsonBody(request) : undefined;
+      sendJson(response, 200, await require("./forms/consignment-periods.logic.js").ledger(rootDir, loanClient, input));
+    } catch (error) {
+      sendJson(response, error.statusCode || 500, { error: error.statusCode ? error.message : "โหลดหรือบันทึกทะเบียนฝากขายไม่สำเร็จ" });
+    }
+    return;
+  }
 
   if (url.pathname === "/api/partner-loans") {
     try {
