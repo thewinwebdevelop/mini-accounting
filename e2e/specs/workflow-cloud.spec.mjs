@@ -494,6 +494,16 @@ test("expense MCP runs the whole loop, approves only the reviewed version and su
     expect(doc.pdfFiles.filter(f=>f.sendToOwner)).toHaveLength(1);
   };
   try {
+    // The list follows the templates saved in the cloud, as the web does.
+    const templates=async()=>(await ok(await page.request.get("/api/workflow-templates"))).templates;
+    const closing=(await templates()).find(x=>x.templateId==="outsource_expense_cash");
+    await ok(await page.request.post("/api/workflow-templates",{headers:{origin:new URL(cloudRuntime.baseUrl).origin},data:{...closing,name:"เงินสด (แก้ชื่อ)"}}));
+    expect((await call({action:"catalog"})).templates.find(x=>x.templateId===closing.templateId).name).toBe("เงินสด (แก้ชื่อ)");
+    // The web has no switch for this, so the stored record is closed directly.
+    cloudState.documents.get(stableSourceKey("document",`workflow_template:${closing.templateId}`)).payload.active=false;
+    const catalog=await call({action:"catalog"});
+    expect([...catalog.templates,...catalog.webOnlyTemplates].map(x=>x.name).sort()).toEqual((await templates()).filter(x=>x.active!==false).map(x=>x.name).sort());
+    expect(catalog.templates.map(x=>x.templateId).sort()).toEqual(["director_expense_cash","director_expense_transfer","outsource_expense_transfer"]);
     const imported=await call({action:"import",templateId:"director_expense_transfer",extraction:{fields:{accountingMonth:"2026-12",expenseDate:"2026-12-01",
       documentNo:"CLOUD-LOOP-1",vendorName:"Shop",description:"Office paper",requesterName:"Owner",businessPurpose:"Office"},
       lines:[{description:"Paper",quantity:"1",unitCost:"100",amountBeforeVat:"100",vatAmount:"7"}]},

@@ -265,6 +265,68 @@ test("approval binds to the reviewed version, runs once and records MCP audit",{
 
 const approveArgs=(batchId,doc)=>({batchId,documentNo:doc.documentNo,reviewToken:doc.reviewToken,netPayment:doc.netPayment,confirmApproval:true});
 
+test("the template list lets the owner choose: complete, active only, read-only and no default",{timeout:60000},async t=>{
+  const f=await approvalFixture(t,{role:"owner",approve:""});
+  const login=await fetch(f.base+"/api/auth/mock-session",{method:"POST",headers:{origin:f.base}});
+  const cookie=login.headers.get("set-cookie").split(";")[0];
+  const web=async path=>(await fetch(f.base+path,{headers:{cookie}})).json();
+  const call=await f.client({});
+  const list=async()=>{const r=await call("expense_templates",{});assert.equal(r.bad,false,JSON.stringify(r));return r};
+  const labels=Object.fromEntries((await web("/api/workflow-document-types")).documentTypes.map(d=>[d.documentKind,d.label]));
+  const covers=async()=>{
+    const shown=await list();
+    const onWeb=(await web("/api/workflow-templates")).templates.filter(x=>x.active!==false);
+    assert.deepEqual([...shown.templates,...shown.webOnlyTemplates].map(x=>x.name).sort(),onWeb.map(x=>x.name).sort());
+    for (const x of shown.templates) {
+      const w=onWeb.find(y=>y.templateId===x.templateId);
+      assert.deepEqual([x.name,x.description,x.stepCount],[w.name,w.description,w.documentSteps.length]);
+      assert.deepEqual(x.documentSteps.map(s=>[s.step,s.documentKind,s.documentName]),w.documentSteps.map((s,i)=>[i+1,s.documentKind,labels[s.documentKind]]));
+    }
+    return shown;
+  };
+  const first=await covers();
+  assert.equal(first.templates.length,4);
+  assert.equal(first.webOnlyTemplates.length,2);
+  assert.ok(first.webOnlyTemplates.every(x=>/สต็อก/.test(x.reason) && !x.templateId));
+
+  // Every listed input is really needed, and the listed ones are enough.
+  const full={accountingMonth:"2026-11",expenseDate:"2026-11-01",vendorName:"Shop",requesterName:"Owner",businessPurpose:"Office"};
+  const lines=[{description:"Paper",quantity:"1",unitCost:"100",amountBeforeVat:"100",vatAmount:"0"}];
+  const files=[{name:"invoice.png",dataBase64:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}];
+  const start=(templateId,documentNo,change=x=>x)=>f.post(change({action:"import",templateId,files,extraction:{fields:{...full,documentNo},lines}}));
+  const ready=r=>r.status===200 && !r.body.errors.length;
+  for (const x of first.templates) {
+    const ok=await start(x.templateId,`OK-${x.templateId}`);
+    assert.ok(ready(ok),JSON.stringify(ok));
+    assert.deepEqual([ok.body.templateId,ok.body.templateName],[x.templateId,x.name]);
+    for (const {field} of x.requiredInputs) {
+      const missing=await start(x.templateId,`NO-${field}-${x.templateId}`,b=>{
+        if (field==="paths") b.files=[];
+        else if (field==="lines") b.extraction.lines=[];
+        else b.extraction.fields[field]="";
+        return b;
+      });
+      assert.ok(!ready(missing),`${x.templateId} ${field}`);
+    }
+  }
+
+  // Nothing is chosen for the owner, and an imported invoice keeps its template.
+  for (const id of [undefined,"","unknown","stock_no_tax_invoice_company_bank"]) assert.equal((await start(id,"NONE")).status,400);
+  assert.equal((await start("director_expense_cash","OK-director_expense_transfer")).status,409);
+  const writer=await f.client({SWEET_HOUSE_MCP_WRITE:"1"});
+  assert.equal((await writer("expense_import",{paths:["/x.pdf"],extraction:{fields:{...full,documentNo:"NONE",description:""},lines}})).bad,true);
+
+  // The list is read fresh every time: a closed template disappears and cannot start.
+  const save=async template=>logic.saveWorkflowTemplate({rootDir:f.root,template});
+  const cash=(await logic.listWorkflowTemplates(f.root)).find(x=>x.templateId==="director_expense_cash");
+  await save({...cash,active:false});
+  await save({templateId:"custom_flow",name:"แบบที่ตั้งเอง",active:true,documentSteps:[{documentKind:"payment_voucher"}]});
+  const later=await covers();
+  assert.ok(!later.templates.some(x=>x.templateId===cash.templateId));
+  assert.match(later.webOnlyTemplates.find(x=>x.name==="แบบที่ตั้งเอง").reason,/ยังไม่รองรับ/);
+  assert.equal((await start(cash.templateId,"CLOSED")).status,400);
+});
+
 test("every expense template runs step by step to completion without touching Google",{timeout:240000,concurrency:4},async t=>{
   const kinds={
     director_expense_transfer:["expense_request","substitute_receipt","payment_voucher"],

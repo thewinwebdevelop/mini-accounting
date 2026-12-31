@@ -99,7 +99,7 @@ function register(name,action,description,inputSchema,readOnlyHint,destructiveHi
 }
 const batchId=z.string().uuid();
 const money=z.string().regex(/^\d+(\.\d{1,2})?$/);
-register("expense_templates","catalog","List active expense workflows and the configured requester.",{},true);
+register("expense_templates","catalog","List the active workflow templates: id, name, when to use, document steps in order and the inputs to collect, plus the configured requester. Call before starting a workflow, show every entry in templates as a numbered list to the owner and wait for their choice. webOnlyTemplates can only be started on the web. Read-only.",{},true);
 register("expense_status","status","Read an owned invoice review, its workflow steps, current step and nextAction. Call this first to resume after an interrupted chat.",{batchId},true);
 const lineChange=z.object({description:z.string().min(1),quantity:z.string().regex(/^[1-9]\d*$/),unitCost:money,
   vatAmount:money.optional(),withholdingTax:money.optional()});
@@ -113,8 +113,8 @@ if (process.env.SWEET_HOUSE_MCP_WRITE === "1") {
     paymentChannel:z.string().optional(),paymentReference:z.string().optional()});
   const line=z.object({description:z.string().min(1),quantity:z.string().min(1),unitCost:z.string(),
     amountBeforeVat:money.or(z.literal("")),vatAmount:money.or(z.literal("")),withholdingTax:money.or(z.literal("")).optional()});
-  register("expense_import","import","Prepare one invoice for review. Use absolute .codex-attachments paths for user-provided originals, invoice first. THB as decimal strings. No approval. Repeat unchanged for recovery.",{
-    templateId:z.string(),paths:z.array(z.string()).min(1).max(20),
+  register("expense_import","import","Prepare one invoice for review. templateId must be the template the owner chose for this invoice from expense_templates; there is no default, so ask if they have not chosen. Use absolute .codex-attachments paths for user-provided originals, invoice first. THB as decimal strings. No approval. Repeat unchanged for recovery.",{
+    templateId:z.string().min(1),paths:z.array(z.string()).min(1).max(20),
     extraction:z.object({fields,lines:z.array(line).min(1),warnings:z.array(z.string()).optional()})
   },false);
   register("expense_create_draft","draft","Only after explicit manual mode confirmation. Creates transaction and first expense draft, locks manual mode. For automatic mode leave review open. Cannot approve or pay. Continue with expense_prepare_step.",{

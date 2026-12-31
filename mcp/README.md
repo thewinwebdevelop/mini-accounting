@@ -43,6 +43,7 @@ The Thai guide for the accounting team is in docs/invoice-cowork.md, section "à¸
 
 | Tool | Switch | What it does |
 | --- | --- | --- |
+| expense_templates | none | Active templates with description, ordered document names and the inputs to collect. Show them to the owner, who chooses. Active templates this MCP cannot run (stock, unsupported) are named in `webOnlyTemplates` |
 | expense_status | none | Steps, current step and `nextAction`. Use it to resume after an interrupted chat |
 | expense_prepare_step | WRITE | Fills the current step, submits it for approval and saves its PDF locally |
 | expense_review_document | APPROVE | Reads the current version again and saves its PDF |
@@ -58,6 +59,7 @@ WRITE is `SWEET_HOUSE_MCP_WRITE=1` on the client. APPROVE needs both switches:
 
 Rules the backend enforces:
 
+- expense_import needs the `templateId` of an active expense template. There is no default. The system has no permission per template; any active account that may create documents sees the same list.
 - The current role of the EXPENSE_MCP_OWNER account must allow the action on the web (owner, admin or accounting).
 - `reviewToken` covers the stored document and the exact bytes of its PDFs. Any change returns 409 and stores nothing. A document without a rendered form PDF cannot be approved.
 - Repeating a successful call changes nothing. If the approval was stored but the next step failed, the response has `approved` and `continueError`.

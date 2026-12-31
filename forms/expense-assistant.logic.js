@@ -1,12 +1,40 @@
 "use strict";
 const {createHash,timingSafeEqual} = require("node:crypto");
 const {buildReviewedWorkflowContext,validateReviewedWorkflowContext} = require("./line-workflow-review.logic.js");
+const {getDocumentTypeDefinition} = require("./workflow.logic.js");
+const {paysRequester} = require("./expense-step.logic.js");
 
 const allowed = t => /^(director|outsource)_expense_(cash|transfer)$/.test(t?.templateId) &&
   t.documentSteps?.[0]?.documentKind === "expense_request" &&
   t.documentSteps.every(s => s.receiptType !== "stock_purchase" &&
     ["expense_request","payment_voucher","substitute_receipt","cash_spend_declaration","payee_acknowledgement"].includes(s.documentKind));
 function reject(statusCode,message) { throw Object.assign(new Error(message),{statusCode}); }
+
+// What the owner sees before choosing a workflow. The inputs are the ones import
+// and the first draft refuse to go without; later steps reuse them.
+function describeTemplate({templateId,name,description,documentSteps}) {
+  const repaysRequester = documentSteps.some(s=>paysRequester(s.documentKind,templateId));
+  return {templateId,name,description:description || "",stepCount:documentSteps.length,
+    documentSteps:documentSteps.map((s,i)=>({...s,step:i+1,documentName:getDocumentTypeDefinition(s.documentKind)?.label || s.documentKind})),
+    requiredInputs:[
+      {field:"paths",label:"ไฟล์บิลต้นฉบับ (PDF/JPG/PNG)"},
+      {field:"documentNo",label:"เลขที่บิล"},
+      {field:"vendorName",label:"ชื่อผู้ขาย/ผู้รับเงิน"},
+      {field:"expenseDate",label:"วันที่บิล"},
+      {field:"accountingMonth",label:"เดือนบัญชี"},
+      {field:"requesterName",label:repaysRequester ? "ชื่อผู้เบิก (ผู้รับเงินคืนในใบสำคัญจ่าย)" : "ชื่อผู้เบิก"},
+      {field:"businessPurpose",label:"วัตถุประสงค์ทางธุรกิจ"},
+      {field:"lines",label:"รายการ จำนวน ราคาต่อหน่วย ยอดก่อน VAT และ VAT (ไม่มี VAT ใส่ 0)"}
+    ],
+    optionalInputs:[
+      {field:"taxId",label:"เลขประจำตัวผู้เสียภาษีของผู้ขาย"},
+      {field:"requesterRole",label:"ตำแหน่งผู้เบิก"},
+      {field:"paymentChannel",label:"ช่องทางชำระเงิน"},
+      {field:"paymentReference",label:"เลขอ้างอิงการชำระเงิน"},
+      {field:"lines.withholdingTax",label:"ภาษีหัก ณ ที่จ่าย"}
+    ]};
+}
+const touchesStock = t => t.documentSteps?.some(s=>s.receiptType === "stock_purchase" || ["purchase_order","goods_receipt"].includes(s.documentKind));
 
 function matchesExpenseKey(key,expected) {
   return typeof key === "string" && /^[a-f0-9]{64}$/.test(expected || "") &&
@@ -17,7 +45,7 @@ function summary(view) {
   const {batch:b,edits} = view;
   const context = buildReviewedWorkflowContext({edits});
   const errors = validateReviewedWorkflowContext({context,template:b.templateSnapshot,mode:"manual"}).errors;
-  return {batchId:b.id,state:b.state,revision:b.revision,templateId:b.templateSnapshot.templateId,
+  return {batchId:b.id,state:b.state,revision:b.revision,templateId:b.templateSnapshot.templateId,templateName:b.templateSnapshot.name,
     documentNo:edits.documentNo,vendorName:edits.vendorName,expenseDate:edits.expenseDate,
     businessPurpose:edits.businessPurpose,requesterName:edits.requesterName,
     netPayment:(context.lines.reduce((n,l)=>n+Math.round(Number(l.netPayment)*100),0)/100).toFixed(2),
@@ -99,10 +127,16 @@ async function stepAction({actor,approver,body,view,workflow}) {
 
 async function expenseAssistant({actor,body,workflow,templates,profile,approver}) {
   const {action,batchId:id} = body;
-  const list = async () => (await templates()).filter(t=>t.active!==false && allowed(t));
+  const active = async () => (await templates()).filter(t=>t.active!==false);
+  const list = async () => (await active()).filter(allowed);
   if (action === "catalog") {
     const person = await profile();
-    return {templates:(await list()).map(({templateId,name,documentSteps})=>({templateId,name,documentSteps})),
+    const all = await active();
+    return {templates:all.filter(allowed).map(describeTemplate),
+      // Named so the owner knows the list is not everything on the web. No id: these cannot start here.
+      webOnlyTemplates:all.filter(t=>!allowed(t)).map(t=>({name:t.name,description:t.description || "",
+        reason:touchesStock(t) ? "มีเอกสารเกี่ยวกับสต็อก ให้เริ่มบนหน้าเว็บ" : "MCP รายจ่ายยังไม่รองรับ ให้เริ่มบนหน้าเว็บ"})),
+      nextStep:"แสดงรายการให้เจ้าของเลือกและรอคำตอบ แล้วนำเข้าบิลด้วย templateId ที่เจ้าของเลือก ห้ามเลือกแทน",
       requesterName:[person?.firstName,person?.lastName].filter(Boolean).join(" "),requesterRole:person?.companyPositionLabel};
   }
   const lookup = id => workflow.api({actor,id,method:"GET"});
