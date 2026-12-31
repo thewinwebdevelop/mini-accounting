@@ -12,8 +12,10 @@ const {
 const {
   normalizeInvoiceExtraction,
   buildReviewedWorkflowContext,
-  validateReviewedWorkflowContext
+  validateReviewedWorkflowContext,
+  assertStepEvidence
 } = require('./line-workflow-review.logic.js');
+const { placeEvidence } = require('./line-workflow-state.logic.js');
 const { EVIDENCE_LABELS } = require('./expense-request.logic.js');
 const {
   executeLineWorkflowBatch
@@ -271,6 +273,64 @@ function createLineWorkflowController(o) {
       throw e;
     }
   }
+  const validSteps = steps => Array.isArray(steps) && steps.length > 0 && new Set(steps).size === steps.length && steps.every(n => Number.isInteger(n) && n > 0);
+  async function readFiles(sent) {
+    if (!Array.isArray(sent) || !sent.length || sent.length > maxFiles) fail(400, 'กรุณาแนบไฟล์ต้นฉบับตามจำนวนที่ระบบรองรับ');
+    const files = [];
+    let total = 0;
+    for (const file of sent) {
+      if (typeof file.dataBase64 !== 'string') fail(400, 'ข้อมูลไฟล์ไม่ถูกต้อง');
+      if (file.dataBase64.length > Math.ceil(20 * 1024 * 1024 / 3) * 4) fail(400, 'ไฟล์เกินขนาดที่รองรับ (รวมไม่เกิน 20 MiB)');
+      if (file.dataBase64.length % 4 || /[^A-Za-z0-9+/=]/.test(file.dataBase64)) fail(400, 'ข้อมูลไฟล์ไม่ถูกต้อง');
+      const bytes = Buffer.from(file.dataBase64, 'base64');
+      if (bytes.toString('base64') !== file.dataBase64) fail(400, 'ข้อมูลไฟล์ไม่ถูกต้อง');
+      total += bytes.length;
+      if (!bytes.length || bytes.length > Number(env.LINE_INTAKE_MAX_BYTES || 20 * 1024 * 1024) || total > 20 * 1024 * 1024) fail(400, 'ไฟล์เกินขนาดที่รองรับ (รวมไม่เกิน 20 MiB)');
+      if (file.evidenceType !== undefined && !Object.hasOwn(EVIDENCE_LABELS, file.evidenceType)) fail(400, 'ประเภทหลักฐานไม่ถูกต้อง');
+      if (file.evidenceSteps !== undefined && !validSteps(file.evidenceSteps)) fail(400, 'ระบุขั้นของไฟล์เป็นเลขขั้นที่ไม่ซ้ำกัน อย่างน้อย 1 ขั้น');
+      const contentType = await inspectMedia(bytes, '', maxPages);
+      files.push({
+        evidenceType: file.evidenceType,
+        evidenceSteps: file.evidenceSteps && [...file.evidenceSteps].sort((x, y) => x - y),
+        bytes,
+        contentType,
+        name: path.basename(String(file.name || 'invoice')),
+        hash: createHash('sha256').update(bytes).digest('hex')
+      });
+    }
+    // Identical files are stored once, so they cannot carry two categories or two lists of steps.
+    const first = f => files.find(x => x.hash === f.hash);
+    if (files.some(f => first(f).evidenceType !== f.evidenceType)) fail(400, 'ไฟล์เดียวกันถูกระบุประเภทหลักฐานไม่ตรงกัน');
+    if (files.some(f => String(first(f).evidenceSteps) !== String(f.evidenceSteps))) fail(400, 'ไฟล์เดียวกันถูกระบุขั้นไม่ตรงกัน ให้ส่งไฟล์ครั้งเดียวและระบุทุกขั้นที่ใช้');
+    return files;
+  }
+  // Step numbers count from 1, as the template list shows them.
+  function stepIdsOf(template, numbers) {
+    return numbers.map(n => template.documentSteps[n - 1]?.stepId || fail(400, `Workflow นี้มี ${template.documentSteps.length} ขั้น ไม่มีขั้น ${n}`));
+  }
+  // The intake index has one writer at a time, shared with LINE, so local metadata writes cannot replace each other.
+  async function withIntakeLock(work) {
+    const previous = mediaGate;
+    let release;
+    mediaGate = new Promise(resolve => {
+      release = resolve;
+    });
+    await previous;
+    try {
+      return await work();
+    } finally {
+      release();
+    }
+  }
+  const storeOriginal = (b, key, f) => intakeStore.create({
+    eventId: key,
+    messageId: key,
+    lineUserId: b.lineUserId,
+    mediaKind: f.contentType === 'application/pdf' ? 'pdf' : 'image',
+    originalName: f.name,
+    contentType: f.contentType,
+    bytes: f.bytes
+  });
   // Authenticated imports use app ownership; their synthetic storage scope is never a LINE recipient.
   async function importAssistant({
     body,
@@ -281,37 +341,17 @@ function createLineWorkflowController(o) {
     if (!actor?.userId) fail(403, 'กรุณาเข้าสู่ระบบ');
     if (!/^[a-f0-9-]{36}$/i.test(body.requestId || '')) fail(400, 'ต้องระบุ requestId แบบ UUID');
     if (!body.extraction || typeof body.extraction !== 'object' || Array.isArray(body.extraction)) fail(400, 'กรุณาแนบข้อมูลที่ผู้ช่วยอ่านจากใบกำกับภาษี');
-    if (!Array.isArray(body.files) || !body.files.length || body.files.length > maxFiles) fail(400, 'กรุณาแนบไฟล์ต้นฉบับตามจำนวนที่ระบบรองรับ');
     if (Buffer.byteLength(JSON.stringify(body.extraction)) > 2 * 1024 * 1024) fail(400, 'ข้อมูล JSON ต้องไม่เกิน 2 MiB');
     if (body.extraction.lines && (!Array.isArray(body.extraction.lines) || body.extraction.lines.length > 1000)) fail(400, 'รองรับไม่เกิน 1000 รายการ');
     const extracted = normalizeInvoiceExtraction(body.extraction);
-    const files = [];
-    let total = 0;
-    for (const file of body.files) {
-      if (typeof file.dataBase64 !== 'string') fail(400, 'ข้อมูลไฟล์ไม่ถูกต้อง');
-      if (file.dataBase64.length > Math.ceil(20 * 1024 * 1024 / 3) * 4) fail(400, 'ไฟล์เกินขนาดที่รองรับ (รวมไม่เกิน 20 MiB)');
-      if (file.dataBase64.length % 4 || /[^A-Za-z0-9+/=]/.test(file.dataBase64)) fail(400, 'ข้อมูลไฟล์ไม่ถูกต้อง');
-      const bytes = Buffer.from(file.dataBase64, 'base64');
-      if (bytes.toString('base64') !== file.dataBase64) fail(400, 'ข้อมูลไฟล์ไม่ถูกต้อง');
-      total += bytes.length;
-      if (!bytes.length || bytes.length > Number(env.LINE_INTAKE_MAX_BYTES || 20 * 1024 * 1024) || total > 20 * 1024 * 1024) fail(400, 'ไฟล์เกินขนาดที่รองรับ (รวมไม่เกิน 20 MiB)');
-      if (file.evidenceType !== undefined && !Object.hasOwn(EVIDENCE_LABELS, file.evidenceType)) fail(400, 'ประเภทหลักฐานไม่ถูกต้อง');
-      const contentType = await inspectMedia(bytes, '', maxPages);
-      files.push({
-        evidenceType: file.evidenceType,
-        bytes,
-        contentType,
-        name: path.basename(String(file.name || 'invoice')),
-        hash: createHash('sha256').update(bytes).digest('hex')
-      });
-    }
-    // Identical files are stored once, so they cannot carry two categories.
-    if (files.some(f => files.find(x => x.hash === f.hash).evidenceType !== f.evidenceType)) fail(400, 'ไฟล์เดียวกันถูกระบุประเภทหลักฐานไม่ตรงกัน');
+    const files = await readFiles(body.files);
+    const placed = files.filter(f => f.evidenceSteps).length;
+    if (placed && placed !== files.length) fail(400, 'ระบุขั้นให้ครบทุกไฟล์');
     const digest = createHash('sha256').update(JSON.stringify({
       templateId: body.templateId,
       extracted,
-      // Unchanged for files without a category, so earlier imports can still be repeated.
-      files: files.map(f => f.evidenceType ? [f.name, f.hash, f.evidenceType] : [f.name, f.hash])
+      // Unchanged for files without a category or steps, so earlier imports can still be repeated.
+      files: files.map(f => [f.name, f.hash, ...(f.evidenceType ? [f.evidenceType] : []), ...(f.evidenceSteps ? [f.evidenceSteps] : [])])
     })).digest('hex');
     const existing = await store.findAssistantImport({
       actor,
@@ -319,6 +359,7 @@ function createLineWorkflowController(o) {
     });
     const template = existing?.templateSnapshot || (await templates()).find(t => t.templateId === body.templateId && t.active !== false);
     if (!template) fail(400, 'กรุณาเลือก workflow ที่เปิดใช้งานในระบบ');
+    const stepIds = files.map(f => f.evidenceSteps && stepIdsOf(template, f.evidenceSteps));
     let b = await store.beginAssistantImport({
       actor,
       requestId: body.requestId,
@@ -326,32 +367,17 @@ function createLineWorkflowController(o) {
       template
     });
     if (b.state !== 'collecting') return view(b.id, actor);
-    // Share the intake file lock with LINE so local metadata writes cannot replace each other.
-    const previous = mediaGate;
-    let release;
-    mediaGate = new Promise(resolve => {
-      release = resolve;
-    });
-    await previous;
-    try {
+    return withIntakeLock(async () => {
       b = await store.get(b.id);
       if (b.state !== 'collecting') return view(b.id, actor);
-      for (let i = 0; i < files.length; i++) {
-        const f = files[i];
-        const stored = await intakeStore.create({
-          eventId: `assistant:${b.id}:${i}`,
-          messageId: `assistant:${b.id}:${i}`,
-          lineUserId: b.lineUserId,
-          mediaKind: f.contentType === 'application/pdf' ? 'pdf' : 'image',
-          originalName: f.name,
-          contentType: f.contentType,
-          bytes: f.bytes
-        });
+      for (const [i, f] of files.entries()) {
+        const stored = await storeOriginal(b, `assistant:${b.id}:${i}`, f);
         b = await store.appendEvidence({
           id: b.id,
           evidenceId: stored.item.id,
           hash: f.hash,
           evidenceType: f.evidenceType,
+          stepIds: stepIds[i],
           maxFiles
         });
       }
@@ -363,10 +389,36 @@ function createLineWorkflowController(o) {
           extractedContext: extracted
         }
       });
-    } finally {
-      release();
-    }
-    return view(b.id, actor);
+      return view(b.id, actor);
+    });
+  }
+  // Files that arrive after the import, or a corrected category or step of one already sent.
+  async function addEvidence({
+    id,
+    files: sent,
+    actor
+  }) {
+    if (!enabled) fail(404, 'Feature disabled');
+    assertPermission(actor, ACTIONS.DOCUMENT_CREATE);
+    if ((await store.getForActor(id, actor)).source !== 'assistant') fail(403, 'ไม่มีสิทธิ์เข้าถึงรายการ');
+    const files = await readFiles(sent);
+    if (files.some(f => !f.evidenceType || !f.evidenceSteps)) fail(400, 'ระบุประเภทหลักฐานและขั้นให้ครบทุกไฟล์');
+    await nativeFactory({
+      actor,
+      store
+    }).withOpenSteps({
+      batch: { id },
+      work: ({ batch, lockedStepIds }) => withIntakeLock(async () => {
+        const placed = files.map(({ hash, evidenceType, evidenceSteps }) => ({ hash, evidenceType, stepIds: stepIdsOf(batch.templateSnapshot, evidenceSteps) }));
+        // Refuse before anything is stored. The store checks again when it writes.
+        placeEvidence(batch, { files: placed, lockedStepIds, maxFiles });
+        for (const [i, f] of files.entries()) {
+          if (!batch.evidenceHashes?.includes(f.hash)) placed[i].evidenceId = (await storeOriginal(batch, `assistant:${id}:add:${f.hash}`, f)).item.id;
+        }
+        await store.placeEvidence({ id, actor, files: placed, lockedStepIds, maxFiles });
+      })
+    });
+    return view(id, actor);
   }
   async function view(id, actor) {
     let b = await store.getForActor(id, actor);
@@ -490,6 +542,7 @@ function createLineWorkflowController(o) {
           mode: body.mode
         });
         if (validation.errors.length) fail(400, validation.errors.join('\n'));
+        if (body.mode === 'automatic') for (const step of b.templateSnapshot.documentSteps) assertStepEvidence(b, step);
         await o.validateStock(context.lines);
         return store.confirm({
           id,
@@ -670,6 +723,7 @@ function createLineWorkflowController(o) {
   return {
     chat,
     importAssistant,
+    addEvidence,
     api,
     work,
     store,

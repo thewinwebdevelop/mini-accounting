@@ -35,7 +35,7 @@ node --test mcp/e2e.test.mjs tests/vendor-e2e.test.mjs tests/authorization.logic
 ## Expense assistant
 Use Node 24 with expenses.mjs --production /absolute/path/to/private-key-file. Set SWEET_HOUSE_MCP_WRITE=1 only to enable invoice import and manual draft creation. The dedicated random 32-byte hex credential stays in a mode 600 file outside Git. For a release, set EXPENSE_MCP_HASH to the SHA-256 hex digest of the trimmed credential and EXPENSE_MCP_OWNER to the authorized app user UUID. Rotate the key by updating that digest. The release keeps existing settings when these variables are absent.
 
-The endpoint checks the active account and limits operations to expense_templates, expense_import, expense_status, expense_create_draft and expense_prepare_step, plus the opt-in approval tools below. It does not expose a general API, payments or stock updates. The only files it returns are the PDFs of documents in the same expense workflow. Only original attachments beneath a .codex-attachments directory are accepted by the live client. See docs/invoice-cowork.md for manual and automatic mode boundaries. Run node --test mcp/expenses.test.mjs after npm ci --prefix mcp.
+The endpoint checks the active account and limits operations to expense_templates, expense_import, expense_add_evidence, expense_status, expense_create_draft and expense_prepare_step, plus the opt-in approval tools below. It does not expose a general API, payments or stock updates. The only files it returns are the PDFs of documents in the same expense workflow. Only original attachments beneath a .codex-attachments directory are accepted by the live client. See docs/invoice-cowork.md for manual and automatic mode boundaries. Run node --test mcp/expenses.test.mjs after npm ci --prefix mcp.
 
 ### Step-by-step workflow and approval (approval is off by default)
 
@@ -45,9 +45,10 @@ The Thai guide for the accounting team is in docs/invoice-cowork.md, section "�
 | --- | --- | --- |
 | expense_templates | none | Active templates with description, ordered document names and the inputs to collect. Show them to the owner, who chooses. Active templates this MCP cannot run (stock, unsupported) are named in `webOnlyTemplates` |
 | expense_status | none | Steps, current step and `nextAction`. Use it to resume after an interrupted chat |
+| expense_add_evidence | WRITE | Adds files that arrived after the import, or replaces the category and steps of a file already sent |
 | expense_prepare_step | WRITE | Fills the current step, submits it for approval and saves its PDF locally |
 | expense_review_document | APPROVE | Reads the current version again and saves its PDF |
-| expense_approve_step | APPROVE | Approves and completes one step, then prepares the next one or completes the workflow |
+| expense_approve_step | APPROVE | Approves and completes one step, then prepares the next one or completes the workflow. A next step without files is left for expense_add_evidence or expense_prepare_step |
 | expense_revise_step | APPROVE | Records the refusal, edits the same document and renders a new PDF |
 | expense_complete_workflow | APPROVE | Completes the workflow if the last approval could not |
 | expense_sync_sheet, expense_sync_drive | APPROVE | One Google destination each, only with `confirmSync=true` |
@@ -60,13 +61,16 @@ WRITE is `SWEET_HOUSE_MCP_WRITE=1` on the client. APPROVE needs both switches:
 Rules the backend enforces:
 
 - expense_import takes `evidenceTypes`, one category per path in the same order, required with more than one file. The web form and the audit packet of the expense request use the same category. On a substitute receipt, `vendorPaymentSlip` becomes its payment slip and the rest its other evidence. An invoice that is already imported keeps its categories; repeating it with different ones is refused. Release the server before this client: an older server ignores the categories, and its result has no `evidence` list.
+- expense_import takes `evidenceSteps`, required for every file: one list of step numbers per path, for example `[[2],[2],[3]]`. A step's document, its PDF and the web form of that step get only the files of that step. A step may have none, except a substitute receipt, which is refused before a document number is taken. The result shows file, step and heading in `evidenceByStep` and `evidence[].steps`. Files without an assignment (LINE, web import, batches from before this rule) stay on every step.
+- expense_add_evidence works until the workflow is completed, on steps that have no document yet. A file is recognised by its content, so sending it again replaces its category and steps; it stays on steps whose document exists. Evidence of an existing document is changed on the web, and `evidenceByStep` does not follow those edits; `document.evidence` lists what the document really holds.
+- Release the server before a client with `evidenceSteps`: an older server ignores them and puts every file on every step, and its result has no `evidenceByStep`. Start a new chat after updating the client so that it reads the new tools.
 - expense_import needs the `templateId` of an active expense template. There is no default. The system has no permission per template; any active account that may create documents sees the same list.
 - The current role of the EXPENSE_MCP_OWNER account must allow the action on the web (owner, admin or accounting).
 - `reviewToken` covers the stored document and the exact bytes of its PDFs. Any change returns 409 and stores nothing. A document without a rendered form PDF cannot be approved.
 - Repeating a successful call changes nothing. If the approval was stored but the next step failed, the response has `approved` and `continueError`.
 - The status history records `via: "mcp"`, the account id and the reviewToken. approvedBy ends with "(ผ่าน AI/MCP)".
 - Completing through MCP never syncs Google, even when the template has syncGoogleDrive on. The web still follows that setting.
-- Only manual-mode expense batches imported by the same account are covered. Stock documents, cancellation, evidence changes and payment stay on the web.
+- Only manual-mode expense batches imported by the same account are covered. Stock documents, cancellation, evidence of existing documents and payment stay on the web.
 
 The backend cannot prove that a person confirmed, so keep expense_approve_step and both sync tools on manual approval in the client.
 
@@ -85,6 +89,6 @@ The positional file argument takes precedence for existing Codex setups.
 
 Tool discovery does not contact the backend. Without a configured file, calls
 return a setup error. Start read-only with expense_templates and expense_status.
-Only when authorized, set SWEET_HOUSE_MCP_WRITE=1 for the import, draft and prepare tools.
+Only when authorized, set SWEET_HOUSE_MCP_WRITE=1 for the import, evidence, draft and prepare tools.
 The original attachment restrictions still apply. Test with synthetic documents
 using `node --test mcp/expenses.test.mjs` from the repository root.

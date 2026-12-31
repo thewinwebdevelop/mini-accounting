@@ -373,6 +373,8 @@ ${evidence}
 }
 
 const SubstituteReceiptLogic = {
+  EVIDENCE_LABELS,
+  getEvidenceRef,
   SUBSTITUTE_RECEIPT_STATUSES,
   SUBSTITUTE_RECEIPT_STATUS_LABELS,
   assertStockLinesUnchanged,
