@@ -2614,6 +2614,7 @@ async function rejectExpenseRequest({
   requestNo,
   rejectedBy = "",
   reason = "",
+  audit = {},
   now = () => new Date().toISOString(),
 }) {
   const rejectionReason = String(reason || "").trim();
@@ -2626,7 +2627,7 @@ async function rejectExpenseRequest({
     throw new Error(`Invalid expense request status transition: ${currentStatus} -> draft`);
   }
   const rejectedAt = now();
-  appendExpenseRequestStatus(payload, "draft", "rejected", rejectedBy, () => rejectedAt);
+  appendExpenseRequestStatus(payload, "draft", "rejected", rejectedBy, () => rejectedAt, audit);
   payload.rejectedAt = rejectedAt;
   payload.rejectedBy = rejectedBy || "";
   payload.rejectionReason = rejectionReason;
@@ -2651,6 +2652,7 @@ async function rejectSubstituteReceipt({
   receiptNo,
   rejectedBy = "",
   reason = "",
+  audit = {},
   now = () => new Date().toISOString(),
 }) {
   const rejectionReason = String(reason || "").trim();
@@ -2663,7 +2665,7 @@ async function rejectSubstituteReceipt({
     throw new Error(`Invalid substitute receipt status transition: ${currentStatus} -> draft`);
   }
   const rejectedAt = now();
-  appendSubstituteReceiptStatus(payload, "draft", "rejected", rejectedBy, () => rejectedAt);
+  appendSubstituteReceiptStatus(payload, "draft", "rejected", rejectedBy, () => rejectedAt, audit);
   payload.rejectedAt = rejectedAt;
   payload.rejectedBy = rejectedBy || "";
   payload.rejectionReason = rejectionReason;
@@ -3474,12 +3476,12 @@ async function approveWorkflowDocument({ rootDir, documentKind, documentNo, appr
   return transitionWorkflowDocument({ rootDir, documentKind, documentNo, targetStatus: "approved", stampAt: "approvedAt", stampBy: "approvedBy", actor: approvedBy, historyNote: "approved", audit, now });
 }
 
-async function rejectWorkflowDocument({ rootDir, documentKind, documentNo, rejectedBy = "", reason = "", now = () => new Date().toISOString() }) {
+async function rejectWorkflowDocument({ rootDir, documentKind, documentNo, rejectedBy = "", reason = "", audit = {}, now = () => new Date().toISOString() }) {
   const rejectionReason = String(reason || "").trim();
   if (!rejectionReason) throw new Error("ระบุเหตุผลที่ไม่อนุมัติ");
   return transitionWorkflowDocument({
     rootDir, documentKind, documentNo, targetStatus: "draft", stampAt: "rejectedAt", stampBy: "rejectedBy",
-    actor: rejectedBy, historyNote: "rejected", reason: rejectionReason, now,
+    actor: rejectedBy, historyNote: "rejected", reason: rejectionReason, audit, now,
   });
 }
 
@@ -5031,6 +5033,9 @@ async function completeWorkflowTransaction({
   now = () => new Date().toISOString(),
   driveUploader = uploadFilesToGoogleDrive,
   packetGenerator = generateWorkflowPacketPdf,
+  // false leaves Drive untouched even when the template asks for it: the
+  // assistant syncs only after the owner answers, as its own command.
+  autoSyncDrive = true,
 }) {
   const transaction = await getWorkflowTransaction(rootDir, transactionNo);
   if (!transaction) throw new Error("ไม่พบธุรกรรม");
@@ -5115,7 +5120,7 @@ async function completeWorkflowTransaction({
     outputPath: path.join(absoluteFolderPath, "pdf", WORKFLOW_PACKET_PDF_FILE_NAME),
   });
 
-  if (updated.templateSnapshot?.syncGoogleDrive) {
+  if (autoSyncDrive && updated.templateSnapshot?.syncGoogleDrive) {
     // syncWorkflowTransactionToDrive never throws past itself (a failed
     // upload becomes a sync_failed status, not a rejected completion) — see
     // its own definition below — so a missing/expired Drive connection never

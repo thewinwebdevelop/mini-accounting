@@ -35,21 +35,39 @@ node --test mcp/e2e.test.mjs tests/vendor-e2e.test.mjs tests/authorization.logic
 ## Expense assistant
 Use Node 24 with expenses.mjs --production /absolute/path/to/private-key-file. Set SWEET_HOUSE_MCP_WRITE=1 only to enable invoice import and manual draft creation. The dedicated random 32-byte hex credential stays in a mode 600 file outside Git. For a release, set EXPENSE_MCP_HASH to the SHA-256 hex digest of the trimmed credential and EXPENSE_MCP_OWNER to the authorized app user UUID. Rotate the key by updating that digest. The release keeps existing settings when these variables are absent.
 
-The endpoint checks the active account and limits operations to expense_templates, expense_import, expense_status and expense_create_draft, plus the opt-in approval tools below. It does not expose a general API, file downloads, payments or stock updates. Only original attachments beneath a .codex-attachments directory are accepted by the live client. See docs/invoice-cowork.md for manual and automatic mode boundaries. Run node --test mcp/expenses.test.mjs after npm ci --prefix mcp.
+The endpoint checks the active account and limits operations to expense_templates, expense_import, expense_status, expense_create_draft and expense_prepare_step, plus the opt-in approval tools below. It does not expose a general API, payments or stock updates. The only files it returns are the PDFs of documents in the same expense workflow. Only original attachments beneath a .codex-attachments directory are accepted by the live client. See docs/invoice-cowork.md for manual and automatic mode boundaries. Run node --test mcp/expenses.test.mjs after npm ci --prefix mcp.
 
-### Document approval (off by default)
+### Step-by-step workflow and approval (approval is off by default)
 
-Approval needs both switches; SWEET_HOUSE_MCP_WRITE does not enable it:
+The Thai guide for the accounting team is in docs/invoice-cowork.md, section "ลูปอนุมัติทีละขั้นผ่าน MCP".
 
-- Backend: `EXPENSE_MCP_APPROVE=1`. Without it `review` and `approve` return 404. The release script does not set it, and an update that only uses `--update-env-vars` keeps it.
-- Client: `SWEET_HOUSE_MCP_APPROVE=1` registers the two tools.
+| Tool | Switch | What it does |
+| --- | --- | --- |
+| expense_status | none | Steps, current step and `nextAction`. Use it to resume after an interrupted chat |
+| expense_prepare_step | WRITE | Fills the current step, submits it for approval and saves its PDF locally |
+| expense_review_document | APPROVE | Reads the current version again and saves its PDF |
+| expense_approve_step | APPROVE | Approves and completes one step, then prepares the next one or completes the workflow |
+| expense_revise_step | APPROVE | Records the refusal, edits the same document and renders a new PDF |
+| expense_complete_workflow | APPROVE | Completes the workflow if the last approval could not |
+| expense_sync_sheet, expense_sync_drive | APPROVE | One Google destination each, only with `confirmSync=true` |
 
-`expense_review_document` reads one document of an assistant batch and returns its reviewToken. `expense_approve_document` approves that one document and requires the same reviewToken, documentNo and netPayment plus `confirmApproval=true`. The user must confirm every document. The backend cannot prove that a person confirmed, so keep the client tool on manual approval.
+WRITE is `SWEET_HOUSE_MCP_WRITE=1` on the client. APPROVE needs both switches:
 
-- The current role of the EXPENSE_MCP_OWNER account must allow approval on the web (owner, admin or accounting).
-- If the document changed after the review, the call returns 409 and stores nothing. Repeating a successful call changes nothing.
+- Backend: `EXPENSE_MCP_APPROVE=1`. Without it the approval actions return 404. The release script does not set it, and an update that only uses `--update-env-vars` keeps it.
+- Client: `SWEET_HOUSE_MCP_APPROVE=1` registers the tools.
+
+Rules the backend enforces:
+
+- The current role of the EXPENSE_MCP_OWNER account must allow the action on the web (owner, admin or accounting).
+- `reviewToken` covers the stored document and the exact bytes of its PDFs. Any change returns 409 and stores nothing. A document without a rendered form PDF cannot be approved.
+- Repeating a successful call changes nothing. If the approval was stored but the next step failed, the response has `approved` and `continueError`.
 - The status history records `via: "mcp"`, the account id and the reviewToken. approvedBy ends with "(ผ่าน AI/MCP)".
-- Only manual-mode expense batches imported by the same account are covered. Stock documents, submission, rejection, completion and payment stay on the web.
+- Completing through MCP never syncs Google, even when the template has syncGoogleDrive on. The web still follows that setting.
+- Only manual-mode expense batches imported by the same account are covered. Stock documents, cancellation, evidence changes and payment stay on the web.
+
+The backend cannot prove that a person confirmed, so keep expense_approve_step and both sync tools on manual approval in the client.
+
+PDFs are saved to `~/.sweet-house-expenses/pdf` (folder 700, files 600), or to the absolute path in `SWEET_HOUSE_EXPENSE_PDF_DIR`. They contain accounting data and are not deleted automatically.
 
 ### OpenBot (stdio)
 
@@ -62,6 +80,6 @@ The positional file argument takes precedence for existing Codex setups.
 
 Tool discovery does not contact the backend. Without a configured file, calls
 return a setup error. Start read-only with expense_templates and expense_status.
-Only when authorized, set SWEET_HOUSE_MCP_WRITE=1 for import and draft tools.
+Only when authorized, set SWEET_HOUSE_MCP_WRITE=1 for the import, draft and prepare tools.
 The original attachment restrictions still apply. Test with synthetic documents
 using `node --test mcp/expenses.test.mjs` from the repository root.

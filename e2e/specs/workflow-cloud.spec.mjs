@@ -466,7 +466,8 @@ test("completed payment voucher keeps late slip and fresh PDF across restart",as
   } finally {await next.context().close();await restarted.stop()}
 });
 
-test("expense MCP approves only the reviewed version and the web keeps it after reload and restart",async({browser,cloudRuntime})=>{
+test("expense MCP runs the whole loop, approves only the reviewed version and survives a restart",async({browser,cloudRuntime})=>{
+  test.setTimeout(120000);
   const {cloudState}=cloudRuntime;
   const token=createTestSession({...cloudRuntime.users.owner,secret:"e2e-test-session-secret-012345678901234567890123"});
   const open=async app=>{
@@ -475,34 +476,40 @@ test("expense MCP approves only the reviewed version and the web keeps it after 
     return ctx.newPage();
   };
   const page=await open(cloudRuntime);
-  const templateId="director_expense_transfer";
-  const batchId="11111111-1111-4111-8111-111111111111";
-  const call=(app,body)=>page.request.post(`${app.baseUrl}api/expense-assistant`,{headers:{"x-expense-key":app.expenseKey},data:{batchId,...body}});
-  let no,key;
+  let batchId,no,key,transactionNo,receipt;
+  const raw=(p,app,body)=>p.request.post(`${app.baseUrl}api/expense-assistant`,{headers:{"x-expense-key":app.expenseKey},data:{batchId,...body}});
+  const ok=async response=>{expect(response.status(),await response.text()).toBe(200);return response.json()};
+  const call=async(body,app=cloudRuntime,p=page)=>ok(await raw(p,app,body));
+  const approveBody=doc=>({action:"approve",documentNo:doc.documentNo,reviewToken:doc.reviewToken,netPayment:doc.netPayment,confirmApproval:true});
+  const googleCalls=app=>app.mock.requests.filter(r=>r.provider==="google");
+  const isPdf=async(doc,app,p)=>{
+    for(const {fileName,sha256} of doc.pdfFiles){
+      const file=await call({action:"pdf",documentNo:doc.documentNo,fileName,sha256},app,p);
+      expect(Buffer.from(file.dataBase64,"base64").subarray(0,5).toString()).toBe("%PDF-");
+    }
+    expect(doc.pdfFiles.filter(f=>f.sendToOwner)).toHaveLength(1);
+  };
   try {
-    const tx=await page.request.post("/api/workflow-transactions",{data:{templateId,accountingMonth:"2026-12",title:"Office"}}).then(r=>r.json());
-    const step=tx.steps[0];
-    const saved=await page.request.post("/api/expense-drafts",{multipart:{payload:JSON.stringify({requestType:"reimbursement",accountingMonth:"2026-12",requestTitle:"Office paper",
-      requesterName:"Owner",businessPurpose:"Office",paymentTargetName:"Shop",transactionNo:tx.transactionNo,workflowTemplateId:templateId,workflowStepId:step.stepId,
-      expenseLines:[{description:"Paper",amountBeforeVat:"100",vatAmount:"7",withholdingTax:"0"}]})}});
-    expect(saved.ok(),await saved.text()).toBe(true);
-    no=(await saved.json()).requestNo;
+    const imported=await call({action:"import",templateId:"director_expense_transfer",extraction:{fields:{accountingMonth:"2026-12",expenseDate:"2026-12-01",
+      documentNo:"CLOUD-LOOP-1",vendorName:"Shop",description:"Office paper",requesterName:"Owner",businessPurpose:"Office"},
+      lines:[{description:"Paper",quantity:"1",unitCost:"100",amountBeforeVat:"100",vatAmount:"7"}]},
+      files:[{name:"invoice.png",dataBase64:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}]});
+    batchId=imported.batchId;
+    const draft=await call({action:"draft",revision:imported.revision,documentNo:"CLOUD-LOOP-1",confirmManual:true});
+    transactionNo=draft.transactionNo;
+    no=draft.steps[0].documentNo;
     key=stableSourceKey("document",`expense_request:${no}`);
-    // A manual batch exactly as expense_create_draft leaves it, without its LINE evidence.
-    cloudState.lineWorkflowState={version:1,data:{batches:{[batchId]:{id:batchId,source:"assistant",ownerUserId:"owner-1",lineUserId:"assistant:owner-1",
-      state:"manual",mode:"manual",revision:5,confirmedRevision:3,evidenceIds:[],steps:[],transactionNo:tx.transactionNo,templateSnapshot:tx.templateSnapshot}}}};
-    const request=new ExpenseRequestPage(page,no);
-    await request.open();
-    await request.submit();
 
-    const review=await call(cloudRuntime,{action:"review"}).then(r=>r.json());
-    expect(review).toMatchObject({documentNo:no,status:"pending_approval",netPayment:"107.00",canApprove:true,paymentTargetName:"Shop"});
-    const approve=(app,r)=>call(app,{action:"approve",documentNo:no,reviewToken:r.reviewToken,netPayment:r.netPayment,confirmApproval:true});
+    const prepared=await call({action:"prepare"});
+    const review=prepared.document;
+    expect(prepared).toMatchObject({nextAction:"ask_owner_approval",totalSteps:3,completedSteps:0});
+    expect(review).toMatchObject({documentNo:no,status:"pending_approval",netPayment:"107.00",canApprove:true});
+    await isPdf(review,cloudRuntime,page);
 
     // The account's current role decides, not the credential.
     const owner=cloudState.appUsers.get("owner-1");
     owner.app_user_roles={role_code:"employee"};
-    expect((await approve(cloudRuntime,review)).status()).toBe(403);
+    expect((await raw(page,cloudRuntime,approveBody(review))).status()).toBe(403);
     owner.app_user_roles={role_code:"owner"};
 
     // Another instance saves between the check and the write: nothing may be overwritten.
@@ -517,36 +524,72 @@ test("expense MCP approves only the reviewed version and the web keeps it after 
       }
       return Map.prototype.get.call(documents,name);
     };
-    const conflict=await approve(cloudRuntime,review);
+    const conflict=await raw(page,cloudRuntime,approveBody(review));
     delete documents.get;
     expect(raced).toBe(true);
     expect(conflict.status(),await conflict.text()).toBe(409);
     expect(documents.get(key).payload).toMatchObject({paymentTargetName:"Edited Shop",status:"pending_approval"});
 
-    const latest=await call(cloudRuntime,{action:"review"}).then(r=>r.json());
+    // The owner asks for a correction: same number, new version.
+    const latest=(await call({action:"review"})).document;
     expect(latest).toMatchObject({paymentTargetName:"Edited Shop",status:"pending_approval"});
-    const approved=await approve(cloudRuntime,latest);
-    expect(approved.status(),await approved.text()).toBe(200);
-    expect(await approved.json()).toMatchObject({status:"approved",alreadyApproved:false,approvedBy:"Owner (ผ่าน AI/MCP)"});
-    const payload=documents.get(key).payload;
-    expect(payload.totals).toMatchObject({grossAmount:"107.00",netPayment:"107.00"});
-    expect(payload.statusHistory.at(-1)).toMatchObject({toStatus:"approved",via:"mcp",actorUserId:"owner-1",reviewToken:latest.reviewToken});
+    const revised=(await call({action:"revise",documentNo:no,reviewToken:latest.reviewToken,reason:"Wrong shop",changes:{payeeName:"Real Shop"}})).document;
+    expect(revised).toMatchObject({documentNo:no,paymentTargetName:"Real Shop",status:"pending_approval",canApprove:true});
+    expect(revised.reviewToken).not.toBe(latest.reviewToken);
+    expect((await raw(page,cloudRuntime,approveBody(latest))).status()).toBe(409);
 
-    await page.goto(`/workflow-transaction?transactionNo=${tx.transactionNo}`);
+    const approved=await call(approveBody(revised));
+    expect(approved.continueError).toBeUndefined();
+    expect(approved).toMatchObject({approved:{documentNo:no,status:"completed",alreadyApproved:false},completedSteps:1,nextAction:"ask_owner_approval"});
+    receipt=approved.document;
+    expect(receipt).toMatchObject({documentKind:"substitute_receipt",status:"pending_approval",netPayment:"107.00",canApprove:true});
+    const payload=documents.get(key).payload;
+    expect(payload).toMatchObject({status:"completed",totals:{grossAmount:"107.00",netPayment:"107.00"}});
+    expect(payload.statusHistory.filter(h=>h.toStatus==="approved")).toMatchObject([{via:"mcp",actorUserId:"owner-1",reviewToken:revised.reviewToken}]);
+
+    await page.goto(`/workflow-transaction?transactionNo=${transactionNo}`);
     await page.reload();
     await expect(page.locator("body")).toContainText(no);
-    await expect(page.locator("body")).toContainText("อนุมัติแล้ว");
-
-    const restarted=await cloudRuntime.restartApp();
-    const next=await open(restarted);
-    try {
-      expect(await approve(restarted,latest).then(r=>r.json())).toMatchObject({status:"approved",alreadyApproved:true});
-      expect(cloudState.documents.get(key).payload.statusHistory.filter(h=>h.toStatus==="approved")).toHaveLength(1);
-      const reopened=new ExpenseRequestPage(next,no);
-      await reopened.open();
-      await next.reload();
-      const web=await reopened.detail();
-      expect(web.payload||web).toMatchObject({status:"approved",approvedBy:"Owner (ผ่าน AI/MCP)",paymentTargetName:"Edited Shop"});
-    } finally {await next.context().close();await restarted.stop()}
+    await expect(page.locator("body")).toContainText(receipt.documentNo);
+    expect(googleCalls(cloudRuntime)).toHaveLength(0);
   } finally {await page.context().close()}
+
+  // The chat and the server are gone. The batch id alone is enough to go on.
+  const restarted=await cloudRuntime.restartApp();
+  const next=await open(restarted);
+  try {
+    const on=body=>call(body,restarted,next);
+    const status=await on({action:"status"});
+    expect(status).toMatchObject({completedSteps:1,nextAction:"ask_owner_approval",currentStep:{documentNo:receipt.documentNo}});
+    const again=(await on({action:"review"})).document;
+    expect(again.reviewToken).toBe(receipt.reviewToken);
+    await isPdf(again,restarted,next);
+    const voucher=await on(approveBody(receipt));
+    expect(voucher.continueError).toBeUndefined();
+    expect(voucher.document).toMatchObject({documentKind:"payment_voucher",status:"pending_approval",payeeName:"Owner",expenseVendorName:"Real Shop"});
+    const end=await on(approveBody(voucher.document));
+    expect(end.continueError).toBeUndefined();
+    expect(end).toMatchObject({workflowStatus:"completed",completedSteps:3,nextAction:"ask_sync",googleSheet:"not_synced",googleDrive:"not_synced"});
+    expect(googleCalls(restarted)).toHaveLength(0);
+    const parent=()=>cloudState.documents.get(stableSourceKey("document",`workflow_transaction:${transactionNo}`));
+    expect(parent()).toMatchObject({status:"completed"});
+
+    // Only the destination the owner asked for.
+    cloudState.driveCredentials={"google-drive-config":{clientId:"fixture",clientSecret:"fixture",driveBasePath:"workflow"},
+      "google-drive-token":{access_token:"fixture",refresh_token:"fixture",expiresAt:Date.now()+3600000}};
+    expect(await on({action:"sync_drive",confirmSync:true})).toMatchObject({googleDrive:"synced",googleSheet:"not_synced",nextAction:"ask_sync"});
+    expect(googleCalls(restarted).some(r=>r.path.startsWith("/v4/spreadsheets"))).toBe(false);
+    expect(await on({action:"sync_sheet",confirmSync:true})).toMatchObject({googleDrive:"synced",googleSheet:"synced",nextAction:"done"});
+    expect(parent().payload).toMatchObject({driveSync:{syncStatus:"synced"},sheetSync:{syncStatus:"synced"}});
+
+    await next.goto(`/workflow-transaction?transactionNo=${transactionNo}`);
+    await next.reload();
+    await expect(next.locator("#completeTransactionButton")).toHaveText("ปิดงานธุรกรรมแล้ว");
+    await expect(next.locator("#driveSyncStatus")).toHaveText("ซิงก์ Google Drive สำเร็จแล้ว");
+    const reopened=new ExpenseRequestPage(next,no);
+    await reopened.open();
+    await next.reload();
+    const web=await reopened.detail();
+    expect(web.payload||web).toMatchObject({status:"completed",approvedBy:"Owner (ผ่าน AI/MCP)",paymentTargetName:"Real Shop"});
+  } finally {await next.context().close();await restarted.stop()}
 });
