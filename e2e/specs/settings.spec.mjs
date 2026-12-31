@@ -13,6 +13,9 @@ test("company settings normalize persisted values and Google Drive edits preserv
   const second = await settings.saveDrive({ clientId: "fixture-client.apps.googleusercontent.com", clientSecret: "", driveBasePath: "Fixture/Updated" });
   expect(second).toMatchObject({ configured: true, clientId: "fixture-client.apps.googleusercontent.com", driveBasePath: "Fixture/Updated", clientSecretSaved: true });
   await adminPage.goto("/google-drive");
+  await adminPage.reload();
+  await expect(adminPage.locator("#annualExpensePath")).toContainText("2569 / 02 รายจ่าย / เอกสารจากเว็บ / 12");
+  await expect(adminPage.locator("#driveBasePath")).toHaveValue("Fixture/Updated");
   const expectedOrigin = "http://localhost:8787";
   await expect(adminPage.locator("#oauthOrigin")).toHaveText(expectedOrigin);
   await expect(adminPage.locator("#oauthRedirectUri")).toHaveText(`${expectedOrigin}/api/google-drive/oauth2callback`);

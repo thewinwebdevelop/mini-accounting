@@ -310,6 +310,9 @@ test.describe("workflow cloud runtime mocked", () => {
     await expect(first.page.locator("#driveSyncStatus")).toHaveText("ซิงก์ Google Drive สำเร็จแล้ว");
     const driveLink = first.page.locator("#workflowDriveFolderLink");
     await expect(driveLink).toHaveAttribute("href", /^https:\/\/drive\.google\.com\/drive\/folders\/fixture-folder-/);
+    const createdFolders = cloudRuntime.mock.requests.filter(r => r.provider === "google" && r.method === "POST" && r.path === "/drive/v3/files");
+    expect(createdFolders.map(r => JSON.parse(r.body).name).slice(0,5))
+      .toEqual(["workflow", "2569", "02 รายจ่าย", "เอกสารจากเว็บ", "11"]);
     const driveUrl = await driveLink.getAttribute("href");
     await first.context.close();
 
