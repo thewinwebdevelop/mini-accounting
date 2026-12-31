@@ -776,8 +776,8 @@ test("findMonthlyExpenseSourceKeyConflicts reads configured and known locations 
         if (urlText.startsWith("https://www.googleapis.com/drive/v3/files?")) {
           const query = new URL(urlText).searchParams.get("q");
           if (query.includes("name = 'หจก.สวีทเฮาส์ เดซี่'")) return googleOk({ files: [{ id: "base" }] });
-          if (query.includes("name = 'เอกสารบัญชี'")) return googleOk({ files: [{ id: "accounting" }] });
-          if (query.includes("name = 'รายจ่ายรายเดือน'")) return googleOk({ files: [{ id: "expenses" }] });
+          if (query.includes("name = '2569'")) return googleOk({ files: [{ id: "accounting" }] });
+          if (query.includes("name = '02 รายจ่าย'") || query.includes("name = 'เอกสารจากเว็บ'")) return googleOk({ files: [{ id: "expenses" }] });
           if (query.includes("name = 'รายจ่าย-2026'")) return googleOk({ files: [{ id: "destination" }] });
           throw new Error(`Unexpected Drive query: ${query}`);
         }

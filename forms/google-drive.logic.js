@@ -393,6 +393,45 @@ async function uploadFileToDrive({ accessToken, fetchImpl = fetch, file, parentI
   return data;
 }
 
+// Both Google APIs must resolve the same accounting year. Drive's drive.file
+// scope may hide ancestors created by other apps, so migrated years can pin
+// the original app-owned directory without widening the OAuth grant.
+function expenseLocation(config, year, env = process.env) {
+  if (!/^20[0-9]{2}$/.test(year)) throw new Error("Invalid accounting year");
+  const base = splitDrivePath(config?.driveBasePath || defaultDriveBasePath);
+  if (base.at(-1) === "เอกสารบัญชี" && base.length > 1) base.pop();
+  const parts = [...base, String(Number(year) + 543), "02 รายจ่าย", "เอกสารจากเว็บ"];
+  const folderId = base.join("/") === splitDrivePath(defaultDriveBasePath)[0]
+    ? env["GOOGLE_EXPENSE_FOLDER_" + year] : "";
+  return { parts, folderId };
+}
+
+async function expenseRoot({ config, year, accessToken, fetchImpl }) {
+  const { parts, folderId } = expenseLocation(config, year);
+  if (!folderId) return { parts, pathParts: parts, startParentId: "root" };
+  const folder = await driveFetchJson({
+    accessToken, fetchImpl,
+    url: googleApiBaseUrl() + "/drive/v3/files/" + encodeURIComponent(folderId)
+      + "?fields=id,name,mimeType,trashed,capabilities(canAddChildren)",
+  });
+  if (folder?.id !== folderId || folder.name !== parts.at(-1) || folder.trashed
+      || folder.mimeType !== driveFolderMimeType || !folder.capabilities?.canAddChildren) {
+    throw new Error("ตรวจสอบสิทธิ์และโฟลเดอร์รายจ่ายประจำปีก่อนซิงก์");
+  }
+  return { parts, pathParts: [], startParentId: folderId };
+}
+
+async function resolveUploadFolder({ config, drivePath, accessToken, fetchImpl }) {
+  const [year, month, ...rest] = splitDrivePath(drivePath);
+  if (!/^(0[1-9]|1[0-2])$/.test(month)) throw new Error("Invalid accounting month");
+  const root = await expenseRoot({ config, year, accessToken, fetchImpl });
+  const rootFolder = await ensureDrivePath({
+    accessToken, fetchImpl, startParentId: root.startParentId,
+    pathParts: [...root.pathParts, month, ...rest],
+  });
+  return { rootFolder, rootPathParts: [...root.parts, month, ...rest] };
+}
+
 async function uploadFilesToGoogleDrive({
   rootDir,
   drivePath,
@@ -402,13 +441,7 @@ async function uploadFilesToGoogleDrive({
 }) {
   const config = await getGoogleDriveConfig(rootDir);
   const accessToken = await getValidAccessToken({ rootDir, fetchImpl });
-  const rootPathParts = [
-    ...splitDrivePath(config?.driveBasePath || defaultDriveBasePath),
-    ...splitDrivePath(drivePath),
-  ];
-  if (!rootPathParts.length) throw new Error("Google Drive path is empty");
-
-  const rootFolder = await ensureDrivePath({ accessToken, fetchImpl, pathParts: rootPathParts });
+  const { rootFolder, rootPathParts } = await resolveUploadFolder({ config, accessToken, fetchImpl, drivePath });
   const directoryCache = new Map([["", rootFolder.id]]);
   const manifest = files
     .map((file) => ({
@@ -465,11 +498,7 @@ async function uploadFolderToGoogleDrive({ rootDir, folderPath, fetchImpl = fetc
   const accessToken = await getValidAccessToken({ rootDir, fetchImpl });
   const absoluteFolderPath = path.join(rootDir, folderPath);
   const relativeDrivePath = normalizeDrivePath(folderPath).replace(/^documents\//, "");
-  const rootPathParts = [
-    ...splitDrivePath(config?.driveBasePath || defaultDriveBasePath),
-    ...splitDrivePath(relativeDrivePath),
-  ];
-  const rootFolder = await ensureDrivePath({ accessToken, fetchImpl, pathParts: rootPathParts });
+  const { rootFolder, rootPathParts } = await resolveUploadFolder({ config, accessToken, fetchImpl, drivePath: relativeDrivePath });
   const files = await collectFiles(absoluteFolderPath);
   const directoryCache = new Map([["", rootFolder.id]]);
   let uploadedFileCount = 0;
@@ -485,10 +514,14 @@ async function uploadFolderToGoogleDrive({ rootDir, folderPath, fetchImpl = fetc
       });
       directoryCache.set(dirname, folder.id);
     }
+    const existingFile = await findDriveFile({
+      accessToken, fetchImpl, name: file.name, parentId: directoryCache.get(dirname),
+    });
     await uploadFileToDrive({
       accessToken,
       fetchImpl,
       file,
+      fileId: existingFile?.id || "",
       parentId: directoryCache.get(dirname),
     });
     uploadedFileCount += 1;
@@ -505,6 +538,8 @@ async function uploadFolderToGoogleDrive({ rootDir, folderPath, fetchImpl = fetc
 }
 
 module.exports = {
+  expenseRoot,
+  expenseLocation,
   buildGoogleOAuthUrl,
   exchangeGoogleOAuthCode,
   driveFetchJson,

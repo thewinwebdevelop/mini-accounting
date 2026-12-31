@@ -264,8 +264,8 @@ test("uploadFolderToGoogleDrive creates Drive folders and uploads local files", 
 
     assert.equal(result.syncStatus, "synced");
     assert.equal(result.uploadedFileCount, 2);
-    assert.equal(result.driveFolderId, "folder-6");
-    assert.equal(result.driveFolderUrl, "https://drive.google.com/drive/folders/folder-6");
+    assert.equal(result.driveFolderId, "folder-7");
+    assert.equal(result.driveFolderUrl, "https://drive.google.com/drive/folders/folder-7");
     assert.ok(calls.some((call) => call.method === "PUT" && String(call.url).startsWith("https://upload.example/")));
   } finally {
     await rm(rootDir, { recursive: true, force: true });
@@ -331,9 +331,9 @@ test("uploadFilesToGoogleDrive uploads a manifest into a shared remote folder an
 
     assert.equal(result.syncStatus, "synced");
     assert.equal(result.layoutVersion, 2);
-    assert.equal(result.drivePath, "หจก.สวีทเฮาส์ เดซี่/เอกสารบัญชี/2026/09/ใบสั่งซื้อ");
+    assert.equal(result.drivePath, "หจก.สวีทเฮาส์ เดซี่/2569/02 รายจ่าย/เอกสารจากเว็บ/09/ใบสั่งซื้อ");
     assert.equal(result.uploadedFileCount, 2);
-    assert.deepEqual(createdFolderNames, ["หจก.สวีทเฮาส์ เดซี่", "เอกสารบัญชี", "2026", "09", "ใบสั่งซื้อ", "raw"]);
+    assert.deepEqual(createdFolderNames, ["หจก.สวีทเฮาส์ เดซี่", "2569", "02 รายจ่าย", "เอกสารจากเว็บ", "09", "ใบสั่งซื้อ", "raw"]);
     assert.deepEqual(uploadNames, ["PO-2026-09-0001__purchase-order.pdf", "PO-2026-09-0001__evidence.jpg"]);
     assert.ok(calls.some((call) => call.options.method === "PUT"));
   } finally {
@@ -396,12 +396,11 @@ test("uploadFilesToGoogleDrive replaces an existing file with the same name in t
 // creating it) but never looks for an existing *file* -- every call opens a
 // fresh upload session per local file, so uploading the same folder twice
 // puts every file in Drive twice.
-test("uploadFolderToGoogleDrive reuses folders but is not idempotent for files: a second upload of the same folder creates every file again", async () => {
+test("uploadFolderToGoogleDrive reuses folders and updates an existing file on a retry", async () => {
   const rootDir = await mkdtemp(join(tmpdir(), "sweet-house-drive-"));
   const folderPath = "documents/2026/09/purchase_order/PO-2026-09-0001_ทดสอบ";
   const absoluteFolderPath = join(rootDir, folderPath);
   const folders = new Map();
-  const folderQueries = [];
   const uploadSessions = [];
   let nextId = 1;
 
@@ -421,7 +420,9 @@ test("uploadFolderToGoogleDrive reuses folders but is not idempotent for files: 
       const target = String(url);
       if (target.startsWith("https://www.googleapis.com/drive/v3/files?")) {
         const query = new URL(target).searchParams.get("q");
-        folderQueries.push(query);
+        if (query.includes("mimeType !=")) {
+          return {ok:true, json: async () => ({files: uploadSessions.length ? [{id:"saved-file"}] : []})};
+        }
         const [, parentId, name] = query.match(/^'(.+?)' in parents and name = '(.+?)'/);
         const id = folders.get(`${parentId}/${name}`);
         return { ok: true, json: async () => ({ files: id ? [{ id, webViewLink: `https://drive.google.com/drive/folders/${id}` }] : [] }) };
@@ -432,8 +433,9 @@ test("uploadFolderToGoogleDrive reuses folders but is not idempotent for files: 
         folders.set(`${body.parents[0]}/${body.name}`, id);
         return { ok: true, json: async () => ({ id, webViewLink: `https://drive.google.com/drive/folders/${id}` }) };
       }
-      if (target.startsWith("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable")) {
-        uploadSessions.push(JSON.parse(options.body).name);
+      if (target.startsWith("https://www.googleapis.com/upload/drive/v3/files")) {
+        uploadSessions.push(options.method);
+        if (options.method === "PATCH") assert.match(target,/files\/saved-file\?/);
         const sessionId = nextId++;
         return { ok: true, headers: { get: (header) => (header.toLowerCase() === "location" ? `https://upload.example/${sessionId}` : null) } };
       }
@@ -449,12 +451,37 @@ test("uploadFolderToGoogleDrive reuses folders but is not idempotent for files: 
 
     assert.equal(second.driveFolderId, first.driveFolderId, "the document's Drive folder is found and reused, not created twice");
     assert.equal(folders.size, foldersAfterFirst, "no folder is created on the second upload");
-    assert.deepEqual(uploadSessions, ["PO-2026-09-0001.pdf", "PO-2026-09-0001.pdf"], "the same file is uploaded again on the second call");
-    assert.ok(
-      folderQueries.every((query) => query.includes("mimeType = 'application/vnd.google-apps.folder'")),
-      "the uploader only ever looks up folders, never an existing file",
-    );
+    assert.deepEqual(uploadSessions, ["POST","PATCH"]);
   } finally {
     await rm(rootDir, { recursive: true, force: true });
+  }
+});
+
+test("annual expense destination follows accounting year and scopes migrated folder IDs", async () => {
+  const env = { GOOGLE_EXPENSE_FOLDER_2026: "fixture" };
+  assert.equal(googleDrive.expenseLocation({}, "2026", env).folderId, "fixture");
+  assert.deepEqual(googleDrive.expenseLocation({driveBasePath:"Custom"}, "2026", env).parts, ["Custom","2569","02 รายจ่าย","เอกสารจากเว็บ"]);
+  assert.equal(googleDrive.expenseLocation({driveBasePath:"Custom"}, "2026", env).folderId, "");
+  assert.equal(googleDrive.expenseLocation({}, "2027", env).parts[1], "2570");
+  assert.throws(() => googleDrive.expenseLocation({}, "bad", env));
+});
+
+test("pinned year uses migrated Drive folder and stops on inaccessible or renamed destination", async () => {
+  const key = "GOOGLE_EXPENSE_FOLDER_2026";
+  const prior = process.env[key];
+  process.env[key] = "annual-fixture";
+  try {
+    const folder = { id:"annual-fixture", name:"เอกสารจากเว็บ", mimeType:"application/vnd.google-apps.folder", capabilities:{canAddChildren:true} };
+    const resolve = (data) => googleDrive.expenseRoot({year:"2026", accessToken:"fixture", fetchImpl: async (url, options) => {
+      assert.match(url, /files\/annual-fixture\?/);
+      assert.equal(options.method || "GET", "GET");
+      return {ok:true,json:async()=>data};
+    }});
+    assert.deepEqual(await resolve(folder), {parts:["หจก.สวีทเฮาส์ เดซี่","2569","02 รายจ่าย","เอกสารจากเว็บ"],pathParts:[],startParentId:folder.id});
+    for (const patch of [{trashed:true},{name:"wrong"},{capabilities:{canAddChildren:false}}]) {
+      await assert.rejects(resolve({...folder,...patch}), /ตรวจสอบสิทธิ์/);
+    }
+  } finally {
+    if (prior === undefined) delete process.env[key]; else process.env[key]=prior;
   }
 });

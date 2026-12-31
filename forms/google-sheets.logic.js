@@ -3,12 +3,12 @@ const {
   ensureDrivePath,
   getGoogleDriveConfig,
   getValidAccessToken,
-  splitDrivePath,
+  expenseRoot,
 } = require("./google-drive.logic.js");
 const path = require("node:path");
 
 const spreadsheetMimeType = "application/vnd.google-apps.spreadsheet";
-const expenseSheetFolderName = "รายจ่ายรายเดือน";
+
 const expenseHeaders = [
   "Source Key",
   "วันที่อนุมัติ",
@@ -78,11 +78,9 @@ async function findDriveFolderReadOnly({ accessToken, fetchImpl, name, parentId 
 
 async function findExpenseSpreadsheetReadOnly({ rootDir, accessToken, fetchImpl, accountingMonth }) {
   const config = await getGoogleDriveConfig(rootDir);
-  let parentId = "root";
-  for (const name of [
-    ...splitDrivePath(config?.driveBasePath || "หจก.สวีทเฮาส์ เดซี่/เอกสารบัญชี"),
-    expenseSheetFolderName,
-  ]) {
+  const root = await expenseRoot({ config, year: getAccountingYear(accountingMonth), accessToken, fetchImpl });
+  let parentId = root.startParentId;
+  for (const name of root.pathParts) {
     const folder = await findDriveFolderReadOnly({ accessToken, fetchImpl, name, parentId });
     if (!folder) return null;
     parentId = folder.id;
@@ -114,13 +112,9 @@ async function createExpenseSpreadsheet({ accessToken, fetchImpl, title, parentI
 
 async function ensureExpenseSpreadsheet({ rootDir, accessToken, fetchImpl, accountingMonth }) {
   const config = await getGoogleDriveConfig(rootDir);
+  const root = await expenseRoot({ config, year: getAccountingYear(accountingMonth), accessToken, fetchImpl });
   const folder = await ensureDrivePath({
-    accessToken,
-    fetchImpl,
-    pathParts: [
-      ...splitDrivePath(config?.driveBasePath || "หจก.สวีทเฮาส์ เดซี่/เอกสารบัญชี"),
-      expenseSheetFolderName,
-    ],
+    accessToken, fetchImpl, pathParts: root.pathParts, startParentId: root.startParentId,
   });
   const title = buildSpreadsheetTitle(accountingMonth);
   const spreadsheet = await findExpenseSpreadsheet({
