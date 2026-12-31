@@ -14,6 +14,7 @@ const {
   buildReviewedWorkflowContext,
   validateReviewedWorkflowContext
 } = require('./line-workflow-review.logic.js');
+const { EVIDENCE_LABELS } = require('./expense-request.logic.js');
 const {
   executeLineWorkflowBatch
 } = require('./line-workflow-execution.logic.js');
@@ -295,18 +296,23 @@ function createLineWorkflowController(o) {
       if (bytes.toString('base64') !== file.dataBase64) fail(400, 'ข้อมูลไฟล์ไม่ถูกต้อง');
       total += bytes.length;
       if (!bytes.length || bytes.length > Number(env.LINE_INTAKE_MAX_BYTES || 20 * 1024 * 1024) || total > 20 * 1024 * 1024) fail(400, 'ไฟล์เกินขนาดที่รองรับ (รวมไม่เกิน 20 MiB)');
+      if (file.evidenceType !== undefined && !Object.hasOwn(EVIDENCE_LABELS, file.evidenceType)) fail(400, 'ประเภทหลักฐานไม่ถูกต้อง');
       const contentType = await inspectMedia(bytes, '', maxPages);
       files.push({
+        evidenceType: file.evidenceType,
         bytes,
         contentType,
         name: path.basename(String(file.name || 'invoice')),
         hash: createHash('sha256').update(bytes).digest('hex')
       });
     }
+    // Identical files are stored once, so they cannot carry two categories.
+    if (files.some(f => files.find(x => x.hash === f.hash).evidenceType !== f.evidenceType)) fail(400, 'ไฟล์เดียวกันถูกระบุประเภทหลักฐานไม่ตรงกัน');
     const digest = createHash('sha256').update(JSON.stringify({
       templateId: body.templateId,
       extracted,
-      files: files.map(f => [f.name, f.hash])
+      // Unchanged for files without a category, so earlier imports can still be repeated.
+      files: files.map(f => f.evidenceType ? [f.name, f.hash, f.evidenceType] : [f.name, f.hash])
     })).digest('hex');
     const existing = await store.findAssistantImport({
       actor,
@@ -346,6 +352,7 @@ function createLineWorkflowController(o) {
           id: b.id,
           evidenceId: stored.item.id,
           hash: f.hash,
+          evidenceType: f.evidenceType,
           maxFiles
         });
       }

@@ -121,6 +121,7 @@ function transition(state, method, a) {
         return update(b, {
           evidenceIds: [...b.evidenceIds, a.evidenceId],
           evidenceHashes: [...b.evidenceHashes, a.hash],
+          ...(a.evidenceType ? { evidenceTypes: { ...b.evidenceTypes, [a.evidenceId]: a.evidenceType } } : {}),
           primaryEvidenceId: b.primaryEvidenceId || a.evidenceId
         });
       }

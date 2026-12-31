@@ -21,6 +21,13 @@ const cents = v => Math.round(Number(String(v).replace(/,/g, '')) * 100);
 const money = v => (v / 100).toFixed(2);
 const validDate=value=>/^\d{4}-\d{2}-\d{2}$/.test(value||'')&&!Number.isNaN(Date.parse(value))&&new Date(value).toISOString().slice(0,10)===value;
 const fields = ['accountingMonth', 'expenseDate', 'vendorName', 'taxId', 'documentNo', 'description', 'requesterName', 'requesterRole', 'businessPurpose', 'receivedDate', 'paymentChannel', 'paymentReference'];
+// The category chosen for a file at import, in the terms of the document it is attached to.
+// Files without one (LINE, web import, older batches) keep the original default.
+function evidenceKeyForStep(batch, evidenceId, documentKind) {
+  const type = batch.evidenceTypes?.[evidenceId];
+  if (documentKind === 'substitute_receipt') return type === 'vendorPaymentSlip' ? 'paymentSlip' : 'otherEvidence';
+  return type || 'receipt';
+}
 function normalizeInvoiceExtraction(raw = {}) {
   const f = Object.fromEntries(fields.map(k => [k, text(raw.fields?.[k])]));
   const rows = Array.isArray(raw.lines) && raw.lines.length ? raw.lines : [{
@@ -144,6 +151,7 @@ function validateReviewedWorkflowContext({
   };
 }
 module.exports = {
+  evidenceKeyForStep,
   normalizeInvoiceExtraction,
   buildReviewedWorkflowContext,
   validateReviewedWorkflowContext,

@@ -150,6 +150,65 @@ print(json.dumps({os.path.basename(f):[[p.extract_text(),h(p.get_contents().get_
 `,folder],{encoding:"utf8",maxBuffer:1e8}));
 const approvals=payload=>payload.statusHistory.filter(h=>h.toStatus==="approved");
 
+test("each imported file keeps its evidence category on the web and in the PDF",{timeout:60000},async t=>{
+  const f=await approvalFixture(t,{role:"owner"});
+  const call=await f.client();
+  const folder=join(f.root,".codex-attachments");
+  await mkdir(folder);
+  // Five different one-colour images standing in for the real evidence.
+  execFileSync(process.env.SWEET_HOUSE_PYTHON||"python3",["-c",`
+import sys
+from PIL import Image
+for i in range(5): Image.new("RGB",(60,60),(40*i,90,200-40*i)).save(f"{sys.argv[1]}/{i}.png")
+`,folder]);
+  const wanted=[
+    ["receipt","A1","ใบเสร็จรับเงิน","A1_receipt_001.png"],
+    ["otherEvidence","A6","หลักฐานประกอบอื่น","A6_other-evidence_001.png"],
+    ["businessEvidence","A5","รูปสินค้า / หลักฐานการใช้งานจริง","A5_business-evidence_001.png"],
+    ["vendorPaymentSlip","A3","สลิปจ่ายเงินให้ผู้ขาย","A3_vendor-payment-slip_001.png"],
+    ["reimbursementSlip","A4","สลิปโอนคืนพนักงาน / หลักฐานบริษัทจ่ายตรง","A4_reimbursement-slip_001.png"]
+  ];
+  const evidenceTypes=wanted.map(x=>x[0]);
+  const args={templateId:"director_expense_transfer",paths:wanted.map((_,i)=>join(folder,`${i}.png`)),evidenceTypes,extraction:{fields:{
+    accountingMonth:"2026-11",expenseDate:"2026-11-01",documentNo:"EVIDENCE-5",vendorName:"Shop",description:"Paper",requesterName:"Owner",businessPurpose:"Office"
+  },lines:[{description:"Paper",quantity:"1",unitCost:"100",amountBeforeVat:"100",vatAmount:"7"}]}};
+
+  for (const types of [undefined,evidenceTypes.slice(1),["unknown",...evidenceTypes.slice(1)]])
+    assert.equal((await call("expense_import",{...args,evidenceTypes:types})).bad,true);
+  const copies=await call("expense_import",{...args,paths:[args.paths[0],args.paths[0]],evidenceTypes:["receipt","otherEvidence"]});
+  assert.match(copies.error,/ไฟล์เดียวกัน/);
+
+  const a=await call("expense_import",args);
+  assert.equal(a.bad,false,JSON.stringify(a));
+  assert.deepEqual(a.evidence.map(x=>[x.evidenceType,x.ref,x.label]),wanted.map(x=>x.slice(0,3)));
+  assert.equal((await call("expense_import",args)).batchId,a.batchId);
+  assert.equal((await call("expense_import",{...args,evidenceTypes:[...evidenceTypes].reverse()})).bad,true);
+
+  const b=await call("expense_create_draft",{batchId:a.batchId,revision:a.revision,documentNo:"EVIDENCE-5",confirmManual:true});
+  assert.equal(b.bad,false,JSON.stringify(b));
+  const first=await call("expense_prepare_step",{batchId:a.batchId});
+  assert.equal(first.bad,false,JSON.stringify(first));
+  const stored=await f.stored(first.document.documentNo);
+  const packet=Object.entries(pdfPages(join(f.root,stored.folderPath,"pdf"))).find(([name])=>/audit-packet/.test(name))[1].map(p=>p[0].replace(/\s+/g," "));
+  for (const [i,[key,ref,label,name]] of wanted.entries()) {
+    // The web form reads evidenceFiles, the PDF reads evidence.
+    assert.deepEqual(stored.evidenceFiles[key].map(x=>[x.storedName,x.originalName]),[[name,`${i}.png`]]);
+    assert.deepEqual([stored.evidence[key].ref,stored.evidence[key].label,stored.evidence[key].files],[ref,label,[name]]);
+    assert.deepEqual(await readFile(join(f.root,stored.folderPath,"raw",name)),await readFile(args.paths[i]));
+    assert.equal(packet.filter(text=>text.includes("เอกสารแนบท้าย")&&text.includes(`${ref}: `)&&text.includes(name)).length,1,`${name}\n${packet.join("\n")}`);
+  }
+  assert.equal(stored.rawFiles.length,5);
+
+  // The substitute receipt has its own categories: the payment slip keeps its place.
+  const second=await call("expense_approve_step",approveArgs(a.batchId,first.document));
+  assert.equal(second.document?.documentKind,"substitute_receipt",JSON.stringify(second));
+  const receipt=(await logic.getWorkflowTransactionDetail(f.root,b.transactionNo)).childDocuments.find(x=>x.documentNo===second.document.documentNo);
+  const names=await readdir(join(receipt.pdfFiles[0].absolutePath,"..","..","raw"));
+  assert.equal(names.length,5);
+  assert.equal(names.filter(n=>/payment-slip/.test(n)).length,1);
+  assert.equal(names.filter(n=>/other-evidence/.test(n)).length,4);
+});
+
 test("approval is off by default on both sides and needs an approving role",{timeout:60000},async t=>{
   const off=await approvalFixture(t,{role:"owner",approve:""});
   const a=await off.draft("OFF-1");
