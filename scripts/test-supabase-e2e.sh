@@ -8,5 +8,6 @@ if [ "$node_major" -lt 22 ]; then
   echo 'Node 22 or newer is required; run with Node 22 on PATH.' >&2
   exit 1
 fi
-node --test e2e/supabase/*.test.mjs
+# One file at a time: two files save the single Google credential row.
+node --test --test-concurrency=1 e2e/supabase/*.test.mjs
 node node_modules/@playwright/test/cli.js test --config playwright.supabase.config.mjs

@@ -127,7 +127,7 @@
     $('#steps').replaceChildren();
     for (const step of b.templateSnapshot?.documentSteps || []) {
       const li = document.createElement('li');
-      li.textContent = (names[step.documentKind] || step.documentKind) + (step.receiptType === 'stock_purchase' ? ' — รับสินค้าเข้าคลัง' : '');
+      li.textContent = (names[step.documentKind] || step.documentKind) + (m.stockStepId && step.stepId === m.stockStepId ? ' — รับสินค้าเข้าคลัง' : '');
       $('#steps').append(li);
     }
     $('#automatic').hidden = !m.canAutomatic;

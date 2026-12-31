@@ -94,6 +94,7 @@ const {
   normalizeWorkflowTemplate,
   validateWorkflowTemplate,
   deriveWorkflowProgress,
+  stockReceivingStep,
 } = require("./forms/workflow.logic.js");
 const { validateExpenseRequest } = require("./forms/expense-request.logic.js");
 const {
@@ -1800,17 +1801,23 @@ async function handleExpenseRequestComplete(requestNo, request, response) {
   }
 }
 
+// Whether a receipt adds stock is written on its workflow transaction. A Cloud
+// Run instance can start without that transaction, so load it with the document.
+async function loadReceiptWithTransaction(documentKind, documentNo, localLoad) {
+  await ensureLocalCloudDocument({ documentKind, documentNo, localLoad });
+  if (!["substitute_receipt", "goods_receipt"].includes(documentKind)) return null;
+  const record = await localLoad();
+  const transactionNo = String(record?.payload?.transactionNo || record?.transactionNo || "").trim();
+  return transactionNo ? ensureLocalCloudWorkflowTransaction(transactionNo) : null;
+}
+
 // Approval and stock receiving remain native substitute_receipt transitions,
 // but only this explicit completion route reaches native "completed" and
 // unlocks the next workflow step under owner decision O7.
 async function handleSubstituteReceiptComplete(receiptNo, request, response) {
   try {
     const payload = await readJsonBody(request);
-    await ensureLocalCloudDocument({
-      documentKind: "substitute_receipt",
-      documentNo: receiptNo,
-      localLoad: () => getSubmittedSubstituteReceipt(rootDir, receiptNo),
-    });
+    await loadReceiptWithTransaction("substitute_receipt", receiptNo, () => getSubmittedSubstituteReceipt(rootDir, receiptNo));
     const result = await completeSubstituteReceipt({
       rootDir,
       receiptNo,
@@ -1831,11 +1838,7 @@ async function handleSubstituteReceiptComplete(receiptNo, request, response) {
 async function handleSubstituteReceiptReceiveStock(receiptNo, request, response) {
   try {
     const payload = await readJsonBody(request);
-    await ensureLocalCloudDocument({
-      documentKind: "substitute_receipt",
-      documentNo: receiptNo,
-      localLoad: () => getSubmittedSubstituteReceipt(rootDir, receiptNo),
-    });
+    await loadReceiptWithTransaction("substitute_receipt", receiptNo, () => getSubmittedSubstituteReceipt(rootDir, receiptNo));
     const result = await receiveSubstituteReceiptStock({
       rootDir,
       inventoryCloudRepository,
@@ -2152,16 +2155,15 @@ async function handleWorkflowDocumentSubmission(request, response) {
 async function handleWorkflowDocumentComplete(documentKind, documentNo, request, response) {
   try {
     const body = await readJsonBody(request);
-    await ensureLocalCloudDocument({
-      documentKind,
-      documentNo,
-      localLoad: () => getWorkflowDocument(rootDir, documentKind, documentNo),
-    });
+    const transaction = await loadReceiptWithTransaction(documentKind, documentNo, () => getWorkflowDocument(rootDir, documentKind, documentNo));
+    if (documentKind === "goods_receipt" && stockReceivingStep(transaction)
+      && !ensurePermission(request, response, ACTIONS.STOCK_RECEIVE)) return;
     const result = await completeWorkflowDocument({
       rootDir,
       documentKind,
       documentNo,
       completedBy: actorForRequest(request, body.completedBy),
+      inventoryCloudRepository,
     });
     await persistCloudDocumentMutation({
       documentKind,
@@ -2178,11 +2180,7 @@ async function handleWorkflowDocumentComplete(documentKind, documentNo, request,
 async function handleWorkflowDocumentAction(action, documentKind, documentNo, request, response) {
   try {
     const body = await readJsonBody(request);
-    await ensureLocalCloudDocument({
-      documentKind,
-      documentNo,
-      localLoad: () => getWorkflowDocument(rootDir, documentKind, documentNo),
-    });
+    await loadReceiptWithTransaction(documentKind, documentNo, () => getWorkflowDocument(rootDir, documentKind, documentNo));
     const actions = {
       submit: () => submitWorkflowDocument({ rootDir, documentKind, documentNo, submittedBy: actorForRequest(request, body.submittedBy) }),
       approve: () => approveWorkflowDocument({ rootDir, documentKind, documentNo, approvedBy: actorForRequest(request, body.approvedBy) }),
@@ -4785,6 +4783,7 @@ const server = createServer(async (request, response) => {
   }
 
   if (request.method === "POST" && request.url === "/api/inventory/purchase-in") {
+    if (!ensurePermission(request, response, ACTIONS.STOCK_RECEIVE)) return;
     await handleInventoryPurchaseIn(request, response);
     return;
   }
@@ -5142,6 +5141,7 @@ const server = createServer(async (request, response) => {
   }
 
   if (request.method === "POST" && url.pathname.startsWith("/api/substitute-receipts/") && url.pathname.endsWith("/receive-stock")) {
+    if (!ensurePermission(request, response, ACTIONS.STOCK_RECEIVE)) return;
     const receiptNo = decodeURIComponent(url.pathname
       .replace("/api/substitute-receipts/", "")
       .replace("/receive-stock", ""));

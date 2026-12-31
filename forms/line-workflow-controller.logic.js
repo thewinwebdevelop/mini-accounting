@@ -31,6 +31,7 @@ const {
   homedir
 } = require('node:os');
 const path = require('node:path');
+const { plannedStockReceivingStep } = require('./workflow.logic.js');
 const {
   createHash
 } = require('node:crypto');
@@ -463,6 +464,7 @@ function createLineWorkflowController(o) {
         lines: b.extractedContext?.lines || []
       },
       workflowUrl: b.transactionNo ? `/workflow-transaction?transactionNo=${encodeURIComponent(b.transactionNo)}` : '',
+      stockStepId: (plannedStockReceivingStep(b.templateSnapshot) || b.templateSnapshot?.documentSteps?.find(s => s.receiptType === 'stock_purchase'))?.stepId || '',
       canAutomatic: ['owner', 'accounting', 'admin'].includes(actor.role)
     };
   }

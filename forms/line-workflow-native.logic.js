@@ -4,7 +4,7 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { readdir, readFile } = require('node:fs/promises');
 const logic = require('./local-server.logic.js');
-const { deriveWorkflowProgress, getDocumentTypeDefinition } = require('./workflow.logic.js');
+const { deriveWorkflowProgress, getDocumentTypeDefinition, stockReceivingStep } = require('./workflow.logic.js');
 const {
   normalizeChanges, changesToContext, mergeContext, carriedContext, documentPatch, assertValidStep, nextAction, paysRequester
 } = require('./expense-step.logic.js');
@@ -138,7 +138,7 @@ function createLineWorkflowNativeServices(options) {
     // approval rebuilds them the same way, so review shows the amount it will store.
     const payload = stored && kind === 'expense_request' ? logic.normalizeExpensePayloadForWrite(stored) : stored && kind === 'substitute_receipt' ? logic.normalizeSubstituteReceiptPayloadForWrite(stored) : stored;
     if (!payload || payload.transactionNo !== batch.transactionNo || !batch.templateSnapshot.documentSteps.some(s => s.documentKind === kind)) reject(404, 'ไม่พบเอกสารในธุรกรรมนี้');
-    if (payload.stockCostSettlement || payload.receiptType === 'stock_purchase') reject(400, 'เอกสารที่เกี่ยวกับสต็อกต้องอนุมัติบนหน้าเว็บ');
+    if (payload.stockCostSettlement || payload.receiptType === 'stock_purchase' || kind === 'goods_receipt') reject(400, 'เอกสารที่เกี่ยวกับสต็อกต้องอนุมัติบนหน้าเว็บ');
     assertDocumentAccess(actor, payload, ACTIONS.DOCUMENT_READ);
     const status = payload.status || 'draft';
     const pdfs = status === 'draft' ? [] : await readPdfs(record.folderPath || payload.folderPath);
@@ -417,7 +417,7 @@ function createLineWorkflowNativeServices(options) {
         if (!current || tx.completedAt) return null;
         const kind = current.documentKind;
         const step = batch.templateSnapshot.documentSteps.find(s => s.stepId === current.stepId);
-        if (!step || step.receiptType === 'stock_purchase') reject(400, 'ขั้นตอนนี้ต้องทำบนหน้าเว็บ');
+        if (!step || step.receiptType === 'stock_purchase' || step.documentKind === 'goods_receipt') reject(400, 'ขั้นตอนนี้ต้องทำบนหน้าเว็บ');
         let no = current.documentNo;
         if (no && changes) reject(409, 'เอกสารของขั้นตอนนี้ถูกสร้างแล้ว เรียกอีกครั้งโดยไม่ส่ง changes ตรวจ PDF แล้วใช้คำสั่งแก้เอกสารหากต้องแก้');
         if (!no) {
@@ -677,7 +677,10 @@ function createLineWorkflowNativeServices(options) {
         }));
         status = record.status;
       }
-      if (kind === 'substitute_receipt' && step.receiptType === 'stock_purchase' && status === 'approved') {
+      // A transaction started before goods receipts added stock still adds it here.
+      await hydrateTransaction(batch.transactionNo);
+      const receivingStep = stockReceivingStep(await logic.getWorkflowTransaction(rootDir, batch.transactionNo));
+      if (kind === 'substitute_receipt' && step.receiptType === 'stock_purchase' && status === 'approved' && !receivingStep) {
         await run('receive', ACTIONS.STOCK_RECEIVE, () => logic.receiveSubstituteReceiptStock({
           rootDir,
           receiptNo: no,
@@ -687,6 +690,7 @@ function createLineWorkflowNativeServices(options) {
         }));
         status = record.status;
       }
+      if (receivingStep?.stepId === step.stepId) auth(ACTIONS.STOCK_RECEIVE);
       if (status !== 'completed') await run('complete', ACTIONS.DOCUMENT_COMPLETE, () => kind === 'expense_request' ? logic.completeExpenseRequest({
         rootDir,
         requestNo: no,
@@ -699,7 +703,8 @@ function createLineWorkflowNativeServices(options) {
         rootDir,
         documentKind: kind,
         documentNo: no,
-        completedBy: who
+        completedBy: who,
+        inventoryCloudRepository
       }));
     },
     async refresh({

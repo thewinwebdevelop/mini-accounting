@@ -548,11 +548,16 @@ function lightweightDocumentFormData(documentKind, transactionNo, overrides = {}
 test("every lightweight workflow document kind serves its PDF and raw files from the workflow-document route, not the expense-request one", async () => {
   const rootDir = await mkdtemp(join(tmpdir(), "sweet-house-workflow-lightweight-files-"));
   const child = spawnLocalServer(rootDir);
-  const transactionNo = "TXN-2026-09-0001";
 
   try {
     const port = await waitForServerPort(child);
     const baseUrl = `http://localhost:${port}`;
+    // A goods receipt cannot close without its real transaction: that is what
+    // decides whether closing it adds stock.
+    const { transactionNo } = await requestJsonOk(baseUrl, "/api/workflow-transactions", {
+      method: "POST",
+      body: JSON.stringify({ templateId: "director_expense_cash", accountingMonth: "2026-09", title: "ทดสอบเอกสารแบบเบา" }),
+    });
 
     for (const documentKind of LIGHTWEIGHT_DOCUMENT_KINDS) {
       const created = await requestJsonOk(baseUrl, "/api/workflow-documents", {

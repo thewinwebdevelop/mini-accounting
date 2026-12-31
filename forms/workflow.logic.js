@@ -222,6 +222,36 @@ function cloneWorkflowTemplate(template = {}) {
   };
 }
 
+// Goods usually arrive after payment, so new stock-purchase workflows add stock
+// when the goods receipt is completed, not when the substitute receipt is. The
+// rule is stamped on the transaction's own snapshot: transactions that started
+// before it (no stamp) keep receiving on their substitute receipt, and a saved
+// template never needs editing. normalizeWorkflowTemplate drops the stamp, so a
+// template cannot declare it.
+function stampStockReceivingStep(templateSnapshot) {
+  for (const step of templateSnapshot.documentSteps) delete step.receivesStock;
+  const step = plannedStockReceivingStep(templateSnapshot);
+  if (step) step.receivesStock = true;
+  return templateSnapshot;
+}
+
+// The goods receipt step that a transaction started from this template now
+// would add stock on, or null. A started transaction: use stockReceivingStep.
+function plannedStockReceivingStep(template) {
+  const steps = template?.documentSteps || [];
+  const purchases = steps.filter((step) => step.documentKind === "substitute_receipt" && step.receiptType === "stock_purchase");
+  const goodsReceipts = steps.filter((step) => step.documentKind === "goods_receipt");
+  return purchases.length === 1 && goodsReceipts.length === 1
+    && steps.indexOf(goodsReceipts[0]) > steps.indexOf(purchases[0]) ? goodsReceipts[0] : null;
+}
+
+// The goods receipt step that adds this transaction's stock, or null when the
+// transaction has none or still receives on its substitute receipt.
+function stockReceivingStep(transaction) {
+  return (transaction?.templateSnapshot?.documentSteps || [])
+    .find((step) => step.documentKind === "goods_receipt" && step.receivesStock === true) || null;
+}
+
 function createWorkflowStepStates(template) {
   const documentSteps = (template && template.documentSteps) || [];
   return documentSteps.map((step, index) => ({
@@ -237,7 +267,7 @@ function buildWorkflowTransactionPayload(data = {}, options = {}) {
   const transactionNo = `TXN-${year}-${month}-${padWorkflowSequence(data.sequence)}`;
   const title = String(data.title ?? "").trim();
   const folderPath = `documents/${year}/${month}/workflow-transactions/${transactionNo}_${safeWorkflowTitle(title)}`;
-  const templateSnapshot = cloneWorkflowTemplate(data.template);
+  const templateSnapshot = stampStockReceivingStep(cloneWorkflowTemplate(data.template));
   const steps = createWorkflowStepStates(templateSnapshot);
 
   return {
@@ -403,6 +433,8 @@ const WorkflowLogic = {
   validateWorkflowTemplate,
   normalizeWorkflowTemplate,
   createWorkflowStepStates,
+  plannedStockReceivingStep,
+  stockReceivingStep,
   buildWorkflowTransactionPayload,
   normalizeDocumentWorkflowStatus,
   deriveWorkflowProgress,

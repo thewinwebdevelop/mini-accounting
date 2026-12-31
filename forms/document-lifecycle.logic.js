@@ -168,7 +168,8 @@
 
     if (kind === "substitute_receipt") {
       actions = substituteReceiptActions[normalizedStatus];
-      if (normalizedStatus === "approved" && context?.receiptType === "stock_purchase") {
+      if (normalizedStatus === "approved" && context?.receiptType === "stock_purchase"
+        && !context.receivesStockAtGoodsReceipt) {
         actions = ["receive_stock", ...actions];
       }
     } else {

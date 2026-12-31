@@ -81,6 +81,19 @@ class WorkflowDocumentPdfTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertIn(value, extracted)
 
+    def test_goods_receipt_shows_the_date_the_goods_arrived(self):
+        payload = {
+            "documentKind": "goods_receipt",
+            "documentDate": "2026-10-09",
+            "receivedDate": "2026-10-12",
+            "lines": [{"description": "สินค้า", "quantity": 4, "unitCost": "125.00", "lineTotal": "500.00"}],
+            "totals": {"grossAmount": "500.00"},
+        }
+        extracted = self.pdf_text(payload)
+        self.assertIn("วันที่รับสินค้าจริง", extracted)
+        self.assertIn("2026-10-12", extracted)
+        self.assertNotIn("วันที่รับสินค้าจริง", self.pdf_text({**payload, "documentKind": "purchase_order"}))
+
     def test_purchase_order_line_does_not_show_unspecified_vat_label(self):
         extracted = self.pdf_text({
             "documentKind": "purchase_order",

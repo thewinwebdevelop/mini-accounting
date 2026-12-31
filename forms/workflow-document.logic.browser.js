@@ -18,10 +18,14 @@ window.addEventListener("DOMContentLoaded", () => {
     status: "draft",
     stockSkus: [],
     existingEvidenceFiles: [],
+    receivesStock: false,
+    stockReceipt: null,
   };
 
   const form = document.querySelector("#workflowDocumentForm");
   const statusBox = document.querySelector("#workflowDocumentStatus");
+  const receivedDateField = document.querySelector("#receivedDateField");
+  const goodsReceiptNotice = document.querySelector("#goodsReceiptNotice");
   const stockCostOption = document.querySelector("#stockCostOption");
   const stockCostPayee = document.querySelector("#stockCostPayee");
   const stockCostEvidence = document.querySelector("#stockCostEvidence");
@@ -311,6 +315,25 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  function updateGoodsReceiptFields() {
+    if (!receivedDateField) return;
+    const isGoodsReceipt = state.documentKind === "goods_receipt";
+    receivedDateField.hidden = !isGoodsReceipt;
+    form.elements.receivedDate.disabled = state.status === "completed";
+    goodsReceiptNotice.hidden = !isGoodsReceipt || !(state.stockReceipt || state.receivesStock);
+    goodsReceiptNotice.textContent = state.stockReceipt
+      ? `รับสินค้าเข้าคลังแล้ว ${state.stockReceipt.movementIds.length} รายการ วันที่รับ ${state.stockReceipt.receivedDate}`
+      : "กรอกจำนวนที่ได้รับจริงและเลือก Stock SKU ทุกรายการ ระบบเพิ่มสต๊อกทันทีเมื่ออนุมัติใบรับของนี้ โดยใช้ยอดที่จ่ายรวม VAT เป็นต้นทุน";
+  }
+
+  // Which document adds the stock is written on the workflow transaction.
+  async function loadStockReceivingRule() {
+    if (state.documentKind !== "goods_receipt" || !state.transactionNo || !workflowLogic?.stockReceivingStep) return;
+    const transaction = await api(`/api/workflow-transactions/${encodeURIComponent(state.transactionNo)}`);
+    state.receivesStock = !!workflowLogic.stockReceivingStep(transaction);
+    updateGoodsReceiptFields();
+  }
+
   function renderExistingEvidenceFiles(files = []) {
     const container = document.querySelector("#existingEvidenceFiles");
     const list = container?.querySelector("[data-existing-evidence-list]");
@@ -356,6 +379,7 @@ window.addEventListener("DOMContentLoaded", () => {
         payeeAddress: form.elements.payeeAddress.value,
         paymentDate: form.elements.paymentDate.value,
       } : {}),
+      ...(state.documentKind === "goods_receipt" ? { receivedDate: form.elements.receivedDate?.value || "" } : {}),
       vendorSnapshot: (() => { try { return JSON.parse(form.dataset.vendorSnapshot || "null") || undefined; } catch { return undefined; } })(),
       businessPurpose: form.elements.businessPurpose.value,
       transactionNo: state.transactionNo,
@@ -383,6 +407,7 @@ window.addEventListener("DOMContentLoaded", () => {
     form.elements.workflowTemplateId.value = state.workflowTemplateId;
     form.elements.workflowStepId.value = state.workflowStepId;
     updateStockCostFields();
+    updateGoodsReceiptFields();
   }
 
   function updatePreview() {
@@ -446,6 +471,8 @@ window.addEventListener("DOMContentLoaded", () => {
     formDirty = false;
     form.elements.accountingMonth.value = payload.accountingMonth || currentMonthValue();
     form.elements.documentDate.value = payload.documentDate || todayInputValue();
+    if (form.elements.receivedDate) form.elements.receivedDate.value = payload.receivedDate || "";
+    state.stockReceipt = payload.stockReceipt || null;
     form.elements.title.value = payload.title || "";
     form.elements.requesterName.value = payload.requesterName || "";
     form.elements.payeeName.value = payload.payeeName || "";
@@ -523,6 +550,7 @@ window.addEventListener("DOMContentLoaded", () => {
     state.existingEvidenceFiles = record.rawFiles || payload.rawFiles || [];
     showSlip(payload);
     renderExistingEvidenceFiles(state.existingEvidenceFiles);
+    await loadStockReceivingRule();
     setStatus(`โหลดเอกสาร ${state.documentNo} แล้ว`, "success");
   }
 
@@ -638,6 +666,11 @@ ${reason}`);
         { label: "ผู้รับเงิน/คู่ค้า", value: payload.payeeName },
         { label: "วัตถุประสงค์ทางธุรกิจ", value: payload.businessPurpose },
         { label: "ยอดสุทธิ", value: netPaymentPreview?.textContent },
+        ...(state.documentKind === "goods_receipt" ? [{ label: "วันที่รับสินค้าจริง", value: payload.receivedDate }] : []),
+        ...(state.receivesStock ? [{
+          label: "ผลต่อสต๊อก",
+          value: mode === "approve" ? "เพิ่มสต๊อกตามจำนวนด้านล่างทันทีที่อนุมัติ" : "เพิ่มสต๊อกตามจำนวนด้านล่างเมื่อผู้อนุมัติอนุมัติ",
+        }] : []),
       ],
       lines: payload.lines,
       files: [...state.existingEvidenceFiles, ...selectedFiles],
@@ -660,6 +693,9 @@ ${reason}`);
     if (action === "complete" && isStockCostSettlement() && (formDirty || hasUpload)) {
       throw new Error("บันทึกวันที่โอนและหลักฐานแนบก่อนกดเสร็จสิ้น");
     }
+    if (state.receivesStock && ["approve", "complete"].includes(action) && (formDirty || hasUpload)) {
+      throw new Error("มีการแก้ไขที่ยังไม่บันทึก กดบันทึกเอกสารก่อน เพื่อให้สต๊อกตรงกับที่เห็นบนหน้านี้");
+    }
     if (action === "submit" && (formDirty || hasUpload)) {
       await saveWorkflowDocumentSubmission({ submitting: true });
     }
@@ -674,11 +710,28 @@ ${reason}`);
       body: JSON.stringify(body),
     });
     adoptAuthoritativeResult(result);
+    if (result.stockReceipt) {
+      state.stockReceipt = result.stockReceipt;
+      updateGoodsReceiptFields();
+    }
+    // Approving the receipt is the confirmation that the goods arrived, so it
+    // closes the document too. If that fails, the approved document keeps its
+    // complete button and pressing it again never adds the stock twice.
+    if (action === "approve" && state.receivesStock) {
+      try {
+        await transitionWorkflowDocument("complete");
+      } catch (error) {
+        throw new Error(`อนุมัติแล้ว แต่ยังปิดเอกสารไม่สำเร็จ กดเสร็จสิ้นเพื่อลองอีกครั้ง\n${error.message}`);
+      }
+      return;
+    }
     const messages = {
       submit: `ส่งเอกสาร ${state.documentNo} ตรวจอนุมัติแล้ว`,
       approve: `อนุมัติเอกสาร ${state.documentNo} แล้ว`,
       reject: `ส่งเอกสาร ${state.documentNo} กลับไปแก้ไขแล้ว`,
-      complete: `เอกสาร ${state.documentNo} เสร็จสิ้นแล้ว`,
+      complete: result.stockReceipt
+        ? `รับสินค้าเข้าคลัง ${result.stockReceipt.movementIds.length} รายการ และปิดเอกสาร ${state.documentNo} แล้ว`
+        : `เอกสาร ${state.documentNo} เสร็จสิ้นแล้ว`,
     };
     if (action === "complete" && state.documentKind === "payment_voucher" && !isStockCostSettlement()) {
       showSlip({...collectPayload(),totals:calculatePreviewTotals(collectLines())});
@@ -726,6 +779,7 @@ ${reason}`);
       } else {
         resumeExistingWorkflowDocument().then((resumed) => {
           if (!resumed) {
+            loadStockReceivingRule().catch((error) => setStatus(error.message, "error"));
             Promise.resolve(window.SweetHouseUserProfileAutofill?.loadProfile(fetch)).then((profileResult) => {
               window.SweetHouseUserProfileAutofill?.autofillNewDocument({
                 form,

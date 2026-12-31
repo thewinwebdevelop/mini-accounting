@@ -9,8 +9,12 @@ const { validateExpenseRequest } = expenseRequest;
 const { validateSubstituteReceipt } = substituteReceipt;
 const {
   STOCK_COST_EVIDENCE,
+  validateGoodsReceiptStock,
   validateWorkflowDocumentPayload
 } = require('./workflow-document.logic.js');
+const {
+  plannedStockReceivingStep
+} = require('./workflow.logic.js');
 const text = v => typeof v === 'string' || typeof v === 'number' ? String(v).trim().slice(0, 500) : '';
 const cents = v => Math.round(Number(String(v).replace(/,/g, '')) * 100);
 const money = v => (v / 100).toFixed(2);
@@ -144,12 +148,15 @@ function validateReviewedWorkflowContext({
     if (Number(l.quantity) <= 0) errors.push(`รายการ ${n + 1}: จำนวนต้องมากกว่า 0`);
     if (!Number.isFinite(cents(l.withholdingTax || '0')) || cents(l.withholdingTax || '0') < 0) errors.push('ตรวจสอบภาษีหัก ณ ที่จ่าย');
   }
+  const receivingStep = plannedStockReceivingStep(template);
+  const addsStock = step => receivingStep ? step === receivingStep : step.receiptType === 'stock_purchase';
   const steps = mode === 'automatic' ? template.documentSteps : template.documentSteps.slice(0, 1);
   for (const step of steps) {
     try {
       const p = payloadForStep(context, step);
       errors.push(...(step.documentKind === 'expense_request' ? validateExpenseRequest(p) : step.documentKind === 'substitute_receipt' ? validateSubstituteReceipt(p) : validateWorkflowDocumentPayload(p)));
-      if (step.documentKind === 'substitute_receipt' && step.receiptType === 'stock_purchase' && mode === 'automatic' && !i.receivedDate) errors.push('ระบุวันที่รับสินค้า');
+      if (mode === 'automatic' && step === receivingStep) errors.push(...validateGoodsReceiptStock(p));
+      else if (mode === 'automatic' && step.documentKind === 'substitute_receipt' && addsStock(step) && !i.receivedDate) errors.push('ระบุวันที่รับสินค้า');
     } catch (e) {
       errors.push(e.message);
     }
@@ -157,7 +164,7 @@ function validateReviewedWorkflowContext({
   return {
     errors: [...new Set(errors)],
     warnings: [],
-    effects: steps.map(s => s.documentKind + (s.receiptType === 'stock_purchase' ? ' (รับสินค้าเข้าคลัง)' : ''))
+    effects: steps.map(s => s.documentKind + (addsStock(s) ? ' (รับสินค้าเข้าคลัง)' : ''))
   };
 }
 module.exports = {

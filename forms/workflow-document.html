@@ -137,7 +137,7 @@
       grid-column: 1 / -1;
     }
 
-    #stockCostOption[hidden], #stockCostPayee[hidden] { display: none; }
+    #stockCostOption[hidden], #stockCostPayee[hidden], #receivedDateField[hidden], #goodsReceiptNotice[hidden] { display: none; }
 
     .stock-sku-field[hidden] {
       display: none !important;
@@ -546,6 +546,11 @@
               <input id="title" name="title" required>
               <span class="field-badge" data-badge-for="title" hidden></span>
             </div>
+            <div id="receivedDateField" class="field span-4" hidden>
+              <label for="receivedDate">วันที่รับสินค้าจริง</label>
+              <input id="receivedDate" name="receivedDate" type="date">
+            </div>
+            <p id="goodsReceiptNotice" class="hint field span-12" hidden></p>
           </div>
         </div>
       </section>
