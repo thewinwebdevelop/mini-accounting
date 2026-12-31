@@ -480,21 +480,24 @@ function takeCloudDocumentSourceHash(documentKind, documentNo) {
   return value;
 }
 
-async function ensureLocalCloudWorkflowTransaction(transactionNo) {
+// `forCancellation` always starts from the cloud copy, and remembers the version
+// of every child document because a cancellation writes them as well.
+async function ensureLocalCloudWorkflowTransaction(transactionNo, { forCancellation = false } = {}) {
   let localRecord = await getWorkflowTransaction(rootDir, transactionNo);
   if (!cloudRun || !documentFileSynchronizer) return localRecord;
 
+  // Read the version before the content: a write in between must fail the later compare-and-swap.
+  const cloudSourceHash = await documentDataAdapter.getSourceHash({ documentKind: "workflow_transaction", documentNo: transactionNo });
   const cloudRecord = await documentDataAdapter.get({
     localResult: localRecord,
     documentKind: "workflow_transaction",
     documentNo: transactionNo,
   });
   if (!cloudRecord) return localRecord;
-  const cloudSourceHash = await documentDataAdapter.getSourceHash({ documentKind: "workflow_transaction", documentNo: transactionNo });
   const localSourceHash = localRecord
     ? documentDataAdapter.buildDocumentCloudRecord({ documentKind: "workflow_transaction", documentNo: transactionNo, payload: localRecord }).sourceHash
     : "";
-  if (!localRecord || (cloudSourceHash && cloudSourceHash !== localSourceHash)) {
+  if (forCancellation || !localRecord || (cloudSourceHash && cloudSourceHash !== localSourceHash)) {
     await documentFileSynchronizer.materialize({ record: cloudRecord });
     await rebuildDocumentIndex(rootDir);
     localRecord = await getWorkflowTransaction(rootDir, transactionNo);
@@ -517,7 +520,14 @@ async function ensureLocalCloudWorkflowTransaction(transactionNo) {
     document.transactionNo || document.payload?.transactionNo || "",
   ).trim() === String(transactionNo).trim());
   for (const document of childDocuments) {
-    await documentFileSynchronizer.materialize({ record: document });
+    let record = document;
+    if (forCancellation) {
+      const identity = { documentKind: document.documentKind, documentNo: document.documentNo };
+      const sourceHash = await documentDataAdapter.getSourceHash(identity);
+      record = await documentDataAdapter.get({ localResult: null, ...identity }) || document;
+      cloudDocumentMutationContext.getStore()?.set(`${identity.documentKind}:${identity.documentNo}`, sourceHash);
+    }
+    await documentFileSynchronizer.materialize({ record });
   }
 
   if (childDocuments.length > 0) await rebuildDocumentIndex(rootDir);
@@ -529,8 +539,12 @@ const cloudWorkflowTransactionPersistenceQueues = new Map();
 function persistCloudWorkflowTransactionMutation(transactionNo, options = {}) {
   if (!cloudRun) return Promise.resolve(null);
   const key = String(transactionNo || "");
+  return inCloudWorkflowTransactionQueue(key, () => persistCloudWorkflowTransactionMutationNow(key, options));
+}
+
+function inCloudWorkflowTransactionQueue(key, work) {
   const previous = cloudWorkflowTransactionPersistenceQueues.get(key) || Promise.resolve();
-  const operation = previous.catch(() => {}).then(() => persistCloudWorkflowTransactionMutationNow(key, options));
+  const operation = previous.catch(() => {}).then(work);
   cloudWorkflowTransactionPersistenceQueues.set(key, operation);
   return operation.finally(() => {
     if (cloudWorkflowTransactionPersistenceQueues.get(key) === operation) cloudWorkflowTransactionPersistenceQueues.delete(key);
@@ -548,12 +562,11 @@ function withWorkflowCancellationSnapshot(transaction, snapshot) {
   };
 }
 
-async function persistCloudWorkflowTransactionMutationNow(transactionNo, { retryMutation, snapshot = null, driveSync } = {}) {
+async function persistCloudWorkflowTransactionMutationNow(transactionNo, { retryMutation, driveSync } = {}) {
   if (!cloudRun) return null;
   let transaction = await getWorkflowTransaction(rootDir, transactionNo);
   let expectedSourceHash = takeCloudDocumentSourceHash("workflow_transaction", transactionNo);
   if (!transaction) throw new Error("ไม่พบธุรกรรม");
-  transaction = withWorkflowCancellationSnapshot(transaction, snapshot);
   for (let attempt = 0; ; attempt += 1) {
     // On a version conflict retain the upload result and merge it into the
     // latest transaction. Retrying the upload could duplicate Drive files.
@@ -578,13 +591,11 @@ async function persistCloudWorkflowTransactionMutationNow(transactionNo, { retry
       await documentFileSynchronizer.materialize({ record: latestCloudRecord });
       await rebuildDocumentIndex(rootDir);
       if (typeof retryMutation === "function") {
-        const retried = await retryMutation();
-        if (retried?.cancellation) snapshot = retried;
+        await retryMutation();
       }
       expectedSourceHash = await documentDataAdapter.getSourceHash({ documentKind: "workflow_transaction", documentNo: transactionNo });
       transaction = await getWorkflowTransaction(rootDir, transactionNo);
       if (!transaction) throw error;
-      transaction = withWorkflowCancellationSnapshot(transaction, snapshot);
     }
   }
 }
@@ -2525,26 +2536,56 @@ async function handleWorkflowTransactionComplete(transactionNo, request, respons
   }
 }
 
+async function saveCloudWorkflowCancellation(transactionNo, snapshot) {
+  const documentKind = "workflow_transaction";
+  const transaction = withWorkflowCancellationSnapshot(await getWorkflowTransaction(rootDir, transactionNo), snapshot);
+  await documentDataAdapter.save({
+    documentKind,
+    documentNo: transactionNo,
+    payload: transaction,
+    localSave: async () => transaction,
+    expectedSourceHash: takeCloudDocumentSourceHash(documentKind, transactionNo),
+  });
+  const { sourceHash } = documentDataAdapter.buildDocumentCloudRecord({ documentKind, documentNo: transactionNo, payload: transaction });
+  cloudDocumentMutationContext.getStore()?.set(`${documentKind}:${transactionNo}`, sourceHash);
+}
+
+// Every effect can be repeated, so after a version conflict the cancellation
+// simply continues from what the cloud holds now. The queue keeps a second click
+// from reloading the documents while the first one is changing them.
+function cancelCloudWorkflowTransaction(options) {
+  return inCloudWorkflowTransactionQueue(options.transactionNo, () => cancelCloudWorkflowTransactionNow(options));
+}
+
+async function cancelCloudWorkflowTransactionNow(options) {
+  const { transactionNo } = options;
+  for (let attempt = 0; ; attempt += 1) {
+    await ensureLocalCloudWorkflowTransaction(transactionNo, { forCancellation: true });
+    try {
+      const result = await cancelWorkflowTransaction({
+        ...options,
+        publishState: snapshot => saveCloudWorkflowCancellation(transactionNo, snapshot),
+        persistChild: ({ documentKind, documentNo, payload }) => persistCloudDocumentMutation({
+          documentKind, documentNo, result: payload, localLoad: async () => payload,
+        }),
+      });
+      await saveCloudWorkflowCancellation(transactionNo, result);
+      return result;
+    } catch (error) {
+      if (error?.code !== "DOCUMENT_WRITE_CONFLICT" || attempt >= 4) throw error;
+    }
+  }
+}
+
 async function handleWorkflowTransactionCancel(transactionNo, request, response) {
   try {
-    await ensureLocalCloudWorkflowTransaction(transactionNo);
     const body = await readJsonBody(request);
-    const result = await cancelWorkflowTransaction({
+    const result = await (cloudRun ? cancelCloudWorkflowTransaction : cancelWorkflowTransaction)({
       rootDir,
       inventoryCloudRepository,
       transactionNo,
       confirmed: body.confirmed,
       cancelledBy: actorForRequest(request, body.cancelledBy),
-    });
-    await persistCloudWorkflowTransactionMutation(transactionNo, {
-      snapshot: result,
-      retryMutation: () => cancelWorkflowTransaction({
-        rootDir,
-        inventoryCloudRepository,
-        transactionNo,
-        confirmed: body.confirmed,
-        cancelledBy: actorForRequest(request, body.cancelledBy),
-      }),
     });
     const statusCode = result.httpStatus || 200;
     sendJson(response, statusCode, { ...omitAbsolutePathsFromWorkflowTransactionResponse(result, request), ...(result.code ? { code: result.code } : {}) });

@@ -151,3 +151,26 @@ test("document file synchronizer materializes flattened cloud adapter records wi
     await rm(rootDir, { recursive: true, force: true });
   }
 });
+
+test("materializing a workflow transaction makes its cancellation plan match the cloud", async () => {
+  const rootDir = await mkdtemp(join(tmpdir(), "sweet-house-cloud-cancel-plan-"));
+  const folderPath = "documents/2026/09/workflow-transactions/TXN-2026-09-0001_demo";
+  const target = join(rootDir, folderPath, "data", "workflow-cancellation.json");
+  let rows = [{ source_key: `document_file:${folderPath}/data/workflow-cancellation.json`, object_path: "plan" }];
+  const plan = { status: "cancellation_pending" };
+  const client = { url: "https://project.supabase.co", serviceRoleKey: "server-secret", fetchImpl: async () => new Response(JSON.stringify(rows), { status: 200 }) };
+  const synchronizer = createDocumentFileSynchronizer({ rootDir, client, storageClient: client, downloadObject: async () => Buffer.from(JSON.stringify(plan)) });
+  const load = status => synchronizer.materialize({ record: { documentKind: "workflow_transaction", documentNo: "TXN-2026-09-0001", folderPath, status } });
+  try {
+    await load("cancellation_pending");
+    assert.deepEqual(JSON.parse(await readFile(target, "utf8")), plan);
+    await load("cancelled");
+    await assert.rejects(readFile(target), { code: "ENOENT" }, "a plan older than the row is not used");
+    await load("cancellation_pending");
+    rows = [];
+    await load("in_progress");
+    await assert.rejects(readFile(target), { code: "ENOENT" }, "a plan the cloud never got is not used");
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
+});
