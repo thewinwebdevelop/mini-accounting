@@ -67,7 +67,7 @@ test("expense stdio talks to isolated API, duplicate import, draft and restricte
   const path=join(root,".codex-attachments","invoice.png");
   await mkdir(join(root,".codex-attachments"));
   await writeFile(path,Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=","base64"));
-  const data={paths:[path],templateId:"director_expense_transfer",extraction:{fields:{
+  const data={paths:[path],evidenceSteps:[[1]],templateId:"director_expense_transfer",extraction:{fields:{
     accountingMonth:"2026-11",expenseDate:"2026-11-01",documentNo:"TEST-1",vendorName:"Shop",description:"Paper",requesterName:"Owner",businessPurpose:"Office"
   },lines:[{description:"Paper",quantity:"1",unitCost:"100",amountBeforeVat:"100",vatAmount:"7"}]}};
   await call("expense_import",{...data,paths:[secret]},true);
@@ -169,13 +169,13 @@ for i in range(5): Image.new("RGB",(60,60),(40*i,90,200-40*i)).save(f"{sys.argv[
     ["reimbursementSlip","A4","สลิปโอนคืนพนักงาน / หลักฐานบริษัทจ่ายตรง","A4_reimbursement-slip_001.png"]
   ];
   const evidenceTypes=wanted.map(x=>x[0]);
-  const args={templateId:"director_expense_transfer",paths:wanted.map((_,i)=>join(folder,`${i}.png`)),evidenceTypes,extraction:{fields:{
+  const args={templateId:"director_expense_transfer",paths:wanted.map((_,i)=>join(folder,`${i}.png`)),evidenceTypes,evidenceSteps:wanted.map(()=>[1,2]),extraction:{fields:{
     accountingMonth:"2026-11",expenseDate:"2026-11-01",documentNo:"EVIDENCE-5",vendorName:"Shop",description:"Paper",requesterName:"Owner",businessPurpose:"Office"
   },lines:[{description:"Paper",quantity:"1",unitCost:"100",amountBeforeVat:"100",vatAmount:"7"}]}};
 
   for (const types of [undefined,evidenceTypes.slice(1),["unknown",...evidenceTypes.slice(1)]])
     assert.equal((await call("expense_import",{...args,evidenceTypes:types})).bad,true);
-  const copies=await call("expense_import",{...args,paths:[args.paths[0],args.paths[0]],evidenceTypes:["receipt","otherEvidence"]});
+  const copies=await call("expense_import",{...args,paths:[args.paths[0],args.paths[0]],evidenceTypes:["receipt","otherEvidence"],evidenceSteps:[[1],[1]]});
   assert.match(copies.error,/ไฟล์เดียวกัน/);
 
   const a=await call("expense_import",args);
@@ -207,6 +207,145 @@ for i in range(5): Image.new("RGB",(60,60),(40*i,90,200-40*i)).save(f"{sys.argv[
   assert.equal(names.length,5);
   assert.equal(names.filter(n=>/payment-slip/.test(n)).length,1);
   assert.equal(names.filter(n=>/other-evidence/.test(n)).length,4);
+});
+
+test("each step and its PDF hold only the files assigned to it, and later files can be added",{timeout:90000},async t=>{
+  const f=await approvalFixture(t,{role:"owner"});
+  const call=await f.client();
+  const folder=join(f.root,".codex-attachments");
+  await mkdir(folder);
+  const names=["app-receipt","driver-slip","order","product","refund-slip"];
+  execFileSync(process.env.SWEET_HOUSE_PYTHON||"python3",["-c",`
+import sys
+from PIL import Image
+for i,n in enumerate(sys.argv[2:]): Image.new("RGB",(60,60),(40*i,90,200-40*i)).save(f"{sys.argv[1]}/{n}.png")
+`,folder,...names]);
+  const file=n=>join(folder,`${n}.png`);
+  const lalamove=names.slice(0,4);
+  const args={templateId:"director_expense_transfer",paths:lalamove.map(file),
+    evidenceTypes:["receipt","vendorPaymentSlip","otherEvidence","businessEvidence"],evidenceSteps:[[2],[2],[2],[2]],extraction:{fields:{
+      accountingMonth:"2026-11",expenseDate:"2026-11-01",documentNo:"LALA-1",vendorName:"Lalamove",description:"Delivery",requesterName:"Owner",businessPurpose:"Office"
+    },lines:[{description:"Delivery",quantity:"1",unitCost:"100",amountBeforeVat:"100",vatAmount:"0"}]}};
+  const importBad=async extra=>{const r=await call("expense_import",{...args,...extra});assert.equal(r.bad,true);return r.error};
+  // Every file needs its step, on every import.
+  await importBad({evidenceSteps:undefined});
+  assert.match(await importBad({evidenceSteps:[[2]]}),/evidenceSteps/);
+  for (const steps of [[],[0],[1.5]]) await importBad({evidenceSteps:[steps,[2],[2],[2]]});
+  assert.match(await importBad({evidenceSteps:[[2,2],[2],[2],[2]]}),/ไม่ซ้ำกัน/);
+  assert.match(await importBad({evidenceSteps:[[4],[2],[2],[2]]}),/3 ขั้น ไม่มีขั้น 4/);
+  assert.match(await importBad({paths:[file("order"),file("order")],evidenceTypes:["receipt","receipt"],evidenceSteps:[[1],[2]]}),/ระบุขั้นไม่ตรงกัน/);
+
+  const a=await call("expense_import",args);
+  assert.equal(a.bad,false,JSON.stringify(a));
+  assert.deepEqual(a.evidence.map(x=>[x.name,x.steps]),lalamove.map(n=>[`${n}.png`,[2]]));
+  assert.deepEqual(a.evidenceByStep.map(x=>[x.step,x.documentKind,x.files.length]),[[1,"expense_request",0],[2,"substitute_receipt",4],[3,"payment_voucher",0]]);
+  assert.deepEqual(a.evidenceByStep[1].files.map(x=>x.heading.slice(0,2)),["B4","B1","B4","B4"]);
+  assert.equal((await call("expense_import",args)).batchId,a.batchId);
+  const other=await importBad({evidenceSteps:[[1],[2],[2],[2]]});
+  assert.ok(other.includes(a.batchId)&&/expense_add_evidence/.test(other),other);
+
+  // Step 1 has no files and is still made; its PDF has no annex.
+  const b=await call("expense_create_draft",{batchId:a.batchId,revision:a.revision,documentNo:"LALA-1",confirmManual:true});
+  assert.equal(b.bad,false,JSON.stringify(b));
+  const raw=async doc=>{
+    const child=(await logic.getWorkflowTransactionDetail(f.root,b.transactionNo)).childDocuments.find(x=>x.documentNo===doc.documentNo);
+    const base=join(child.pdfFiles[0].absolutePath,"..","..");
+    const files=await readdir(join(base,"raw")).catch(e=>{if(e.code!=="ENOENT")throw e;return []});
+    const hash=bytes=>createHash("sha256").update(bytes).digest("hex");
+    const known=Object.fromEntries(await Promise.all(names.map(async n=>[hash(await readFile(file(n))),n])));
+    const stored=await Promise.all(files.map(async n=>known[hash(await readFile(join(base,"raw",n)))]));
+    // One colour per file, so the pages show which originals are really in the PDFs.
+    const colours=JSON.parse(execFileSync(process.env.SWEET_HOUSE_PYTHON||"python3",["-c",`
+import glob,json,os,sys
+from pypdf import PdfReader
+want={(40*i,90,200-40*i):n for i,n in enumerate(sys.argv[2:])}
+near=lambda p:next((n for c,n in want.items() if all(abs(a-b)<6 for a,b in zip(c,p))),None)
+seen=set()
+for f in glob.glob(os.path.join(sys.argv[1],"*.pdf")):
+  for page in PdfReader(f).pages:
+    for i in page.images:
+      im=i.image.convert("RGB"); seen.add(near(im.getpixel((im.width//2,im.height//2))))
+print(json.dumps(sorted(x for x in seen if x)))
+`,join(base,"pdf"),...names],{encoding:"utf8"}));
+    return {stored:stored.sort(),pdf:colours};
+  };
+  const only=list=>({stored:[...list].sort(),pdf:[...list].sort()});
+  const first=await call("expense_prepare_step",{batchId:a.batchId});
+  assert.deepEqual(first.document?.evidence,[],JSON.stringify(first));
+  assert.deepEqual(await raw(first.document),only([]));
+
+  const second=await call("expense_approve_step",approveArgs(a.batchId,first.document));
+  assert.equal(second.document?.documentKind,"substitute_receipt",JSON.stringify(second));
+  assert.deepEqual(await raw(second.document),only(lalamove));
+  assert.deepEqual(second.document.evidence.map(x=>x.name).sort(),lalamove.map(n=>`${n}.png`).sort());
+  assert.ok(second.document.evidence.every(x=>/^B[14] /.test(x.heading)));
+
+  // The refund slip does not exist yet: the voucher waits instead of being made without it.
+  const waiting=await call("expense_approve_step",approveArgs(a.batchId,second.document));
+  assert.deepEqual([waiting.bad,waiting.approved.status,waiting.document,waiting.continueError,waiting.nextAction],[false,"completed",undefined,undefined,"prepare_step"],JSON.stringify(waiting));
+  assert.match(waiting.nextStep,/ขั้น 3 .*expense_add_evidence/);
+  const slip={batchId:a.batchId,paths:[file("refund-slip")],evidenceTypes:["reimbursementSlip"],evidenceSteps:[[3]]};
+  // A step that already has a document takes no more files, and nothing is stored.
+  assert.match((await call("expense_add_evidence",{...slip,evidenceSteps:[[2,3]]})).error,/ขั้น 2 มีเอกสารแล้ว/);
+  assert.match((await call("expense_add_evidence",{...slip,evidenceSteps:[[9]]})).error,/ไม่มีขั้น 9/);
+  assert.equal((await call("expense_status",{batchId:a.batchId})).evidence.length,4);
+  const added=await call("expense_add_evidence",slip);
+  assert.equal(added.bad,false,JSON.stringify(added));
+  assert.deepEqual(added.evidenceByStep[2].files,[{name:"refund-slip.png",heading:"A4 สลิปโอนคืนพนักงาน / หลักฐานบริษัทจ่ายตรง"}]);
+  assert.equal(added.nextStep,"เตรียมเอกสารขั้นปัจจุบัน แล้วส่ง PDF ให้เจ้าของตรวจ");
+  assert.equal((await call("expense_add_evidence",slip)).revision,added.revision);
+  const third=await call("expense_prepare_step",{batchId:a.batchId});
+  assert.equal(third.document?.documentKind,"payment_voucher",JSON.stringify(third));
+  assert.deepEqual(await raw(third.document),only(["refund-slip"]));
+  assert.deepEqual(third.document.evidence,added.evidenceByStep[2].files);
+  const done=await call("expense_approve_step",approveArgs(a.batchId,third.document));
+  assert.equal(done.workflowStatus,"completed",JSON.stringify(done));
+  assert.match((await call("expense_add_evidence",slip)).error,/ปิดแล้ว/);
+});
+
+test("a wrong step can be corrected, a substitute receipt needs a file and older imports still work",{timeout:90000},async t=>{
+  const f=await approvalFixture(t,{role:"owner"});
+  const image="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  const photo=n=>Buffer.concat([Buffer.from(image,"base64"),Buffer.from([n])]).toString("base64");
+  const item=(name,data,evidenceSteps,evidenceType="receipt")=>({name,dataBase64:data,evidenceType,evidenceSteps});
+  const steps=r=>r.evidence.map(x=>x.steps);
+  const ask=async(body,status=200)=>{const r=await f.post(body);assert.equal(r.status,status,JSON.stringify(r.body));return r.body};
+
+  // Imported without steps, as by an older client: on every step, shown as such.
+  const old=await f.draft("OLD-1");
+  const before=await ask({action:"status",batchId:old.batchId});
+  assert.deepEqual(steps(before),[[1,2,3]]);
+  // Step 1 has its document, so the file stays there; the rest follows the correction.
+  const moved=await ask({action:"evidence",batchId:old.batchId,files:[item("again.png",image,[2])]});
+  assert.deepEqual([moved.evidence.length,steps(moved)],[1,[[1,2]]]);
+  await ask({action:"evidence",batchId:old.batchId,files:[item("again.png",image,[2],"otherEvidence")]},409);
+
+  const extraction={fields:{accountingMonth:"2026-11",expenseDate:"2026-11-01",documentNo:"FIX-1",vendorName:"Shop",description:"Paper",requesterName:"Owner",businessPurpose:"Office"},
+    lines:[{description:"Paper",quantity:"1",unitCost:"100",amountBeforeVat:"100",vatAmount:"7"}]};
+  const start={action:"import",templateId:"director_expense_transfer",extraction};
+  await ask({...start,files:[item("a.png",photo(1),[1]),{name:"b.png",dataBase64:photo(2)}]},400);
+  const a=await ask({...start,files:[item("a.png",photo(1),[2])]});
+  const batchId=a.batchId;
+  await ask({action:"evidence",batchId,files:[{name:"b.png",dataBase64:photo(2)}]},400);
+  // Before the draft the same file simply moves, and the older revision is refused.
+  const fixed=await ask({action:"evidence",batchId,files:[item("a.png",photo(1),[1],"fullTaxInvoice")]});
+  assert.deepEqual([steps(fixed),fixed.evidence[0].evidenceType],[[[1]],"fullTaxInvoice"]);
+  await ask({action:"draft",batchId,revision:a.revision,documentNo:"FIX-1",confirmManual:true},409);
+  await ask({action:"draft",batchId,revision:fixed.revision,documentNo:"FIX-1",confirmManual:true});
+  const first=(await ask({action:"prepare",batchId})).document;
+  const waiting=await ask({action:"approve",...approveArgs(batchId,first)});
+  assert.match(waiting.nextStep,/อย่างน้อย 1 ไฟล์/);
+  // Refused before a number is taken.
+  assert.match((await ask({action:"prepare",batchId},409)).error,/ใบรับรองแทนใบเสร็จต้องมีหลักฐาน/);
+  assert.equal((await ask({action:"status",batchId})).currentStep.status,"not_started");
+  // A file added while the step is being prepared is on it or refused, never lost.
+  const [add,made]=await Promise.all([f.post({action:"evidence",batchId,files:[item("b.png",photo(2),[2,3])]}),f.post({action:"prepare",batchId})]);
+  assert.equal(add.status,200,JSON.stringify(add.body));
+  const second=made.status===200 ? made.body : await ask({action:"prepare",batchId});
+  assert.deepEqual(second.document.evidence.map(x=>x.name),["b.png"]);
+  // Deliberately on two steps: the voucher is prepared right away with the same file.
+  const third=await ask({action:"approve",...approveArgs(batchId,second.document)});
+  assert.deepEqual([third.document?.documentKind,third.document?.evidence.map(x=>x.name)],["payment_voucher",["b.png"]],JSON.stringify(third));
 });
 
 test("approval is off by default on both sides and needs an approving role",{timeout:60000},async t=>{
@@ -373,7 +512,7 @@ test("the template list lets the owner choose: complete, active only, read-only 
   for (const id of [undefined,"","unknown","stock_no_tax_invoice_company_bank"]) assert.equal((await start(id,"NONE")).status,400);
   assert.equal((await start("director_expense_cash","OK-director_expense_transfer")).status,409);
   const writer=await f.client({SWEET_HOUSE_MCP_WRITE:"1"});
-  assert.equal((await writer("expense_import",{paths:["/x.pdf"],extraction:{fields:{...full,documentNo:"NONE",description:""},lines}})).bad,true);
+  assert.equal((await writer("expense_import",{paths:["/x.pdf"],evidenceSteps:[[1]],extraction:{fields:{...full,documentNo:"NONE",description:""},lines}})).bad,true);
 
   // The list is read fresh every time: a closed template disappears and cannot start.
   const save=async template=>logic.saveWorkflowTemplate({rootDir:f.root,template});

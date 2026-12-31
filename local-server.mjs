@@ -199,7 +199,7 @@ const {
 } = require("./forms/line-bot.logic.js");
 const { scanLineDocument } = require("./forms/line-ocr.logic.js");
 const { verifyWorkerToken } = require("./forms/line-workflow-worker.logic.js");
-const { evidenceKeyForStep } = require("./forms/line-workflow-review.logic.js");
+const { evidenceKeyForStep, evidenceIdsForStep } = require("./forms/line-workflow-review.logic.js");
 const { createLineWorkflowController } = require("./forms/line-workflow-controller.logic.js");
 const { createLineWorkflowNativeServices } = require("./forms/line-workflow-native.logic.js");
 const { createSupabaseAdminClient, supabaseRequest } = require("./forms/supabase.logic.js");
@@ -1539,7 +1539,7 @@ async function lineWorkflowEvidenceUploads(request,payload,documentKind,files,is
   const step=batch.templateSnapshot.documentSteps.find(step=>step.stepId===payload.workflowStepId&&step.documentKind===documentKind);
   if(!step)throw new Error("ขั้นตอนเอกสารไม่ตรงกับ Workflow");
   const uploads=[];
-  for(const id of batch.evidenceIds){const item=await lineIntakeStore.getForUser(id,batch.lineUserId);const original=await lineIntakeStore.readOriginal(item);if(files.some(file=>file.buffer?.equals(original.bytes)))continue;uploads.push({evidenceKey:evidenceKeyForStep(batch,id,documentKind),originalName:original.fileName,type:original.contentType,buffer:original.bytes});}
+  for(const id of evidenceIdsForStep(batch,step.stepId)){const item=await lineIntakeStore.getForUser(id,batch.lineUserId);const original=await lineIntakeStore.readOriginal(item);if(files.some(file=>file.buffer?.equals(original.bytes)))continue;uploads.push({evidenceKey:evidenceKeyForStep(batch,id,documentKind),originalName:original.fileName,type:original.contentType,buffer:original.bytes});}
   return uploads;
 }
 
@@ -2672,7 +2672,7 @@ async function handleWorkflowTransactionPrefill(transactionNo, url, response, re
       const batch = await lineWorkflow.store.findByTransaction({transactionNo});
       if (batch?.confirmedContext) {
         result.autoApplyConfirmed = true;
-        result.invoiceEvidenceCount=batch.evidenceIds.length;
+        result.invoiceEvidenceCount=evidenceIdsForStep(batch,stepId).length;
         const invoice=batch.confirmedContext.invoice;
         result.invoiceDefaults={accountingMonth:invoice.accountingMonth,expenseDate:invoice.expenseDate,documentDate:invoice.expenseDate,paymentChannel:invoice.paymentChannel,paymentReference:invoice.paymentReference};
         if (documentKind === "substitute_receipt" && !result.receiptDate) result.receiptDate = invoice.expenseDate;

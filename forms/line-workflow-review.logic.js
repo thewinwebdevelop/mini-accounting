@@ -3,12 +3,10 @@
 const {
   applyWorkflowPrefillGroups
 } = require('./workflow-prefill.logic.js');
-const {
-  validateExpenseRequest
-} = require('./expense-request.logic.js');
-const {
-  validateSubstituteReceipt
-} = require('./substitute-receipt.logic.js');
+const expenseRequest = require('./expense-request.logic.js');
+const substituteReceipt = require('./substitute-receipt.logic.js');
+const { validateExpenseRequest } = expenseRequest;
+const { validateSubstituteReceipt } = substituteReceipt;
 const {
   validateWorkflowDocumentPayload
 } = require('./workflow-document.logic.js');
@@ -23,6 +21,22 @@ function evidenceKeyForStep(batch, evidenceId, documentKind) {
   const type = batch.evidenceTypes?.[evidenceId];
   if (documentKind === 'substitute_receipt') return type === 'vendorPaymentSlip' ? 'paymentSlip' : 'otherEvidence';
   return type || 'receipt';
+}
+// The heading a file is filed under in that document, as its form and PDF name it.
+function evidenceHeading(documentKind, evidenceKey) {
+  const { EVIDENCE_LABELS, getEvidenceRef } = documentKind === 'substitute_receipt' ? substituteReceipt : expenseRequest;
+  return EVIDENCE_LABELS[evidenceKey] ? `${getEvidenceRef(evidenceKey)} ${EVIDENCE_LABELS[evidenceKey]}` : evidenceKey;
+}
+// The files that belong to one step. A file without an assignment (LINE, web
+// import, older batches) belongs to every step, as it always did.
+function evidenceIdsForStep(batch, stepId) {
+  return batch.evidenceIds.filter(id => batch.evidenceSteps?.[id]?.includes(stepId) ?? true);
+}
+// A substitute receipt cannot be issued without evidence.
+function assertStepEvidence(batch, step) {
+  if (step.documentKind !== 'substitute_receipt' || evidenceIdsForStep(batch, step.stepId).length) return;
+  const at = batch.templateSnapshot.documentSteps.findIndex(s => s.stepId === step.stepId) + 1;
+  throw Object.assign(new Error(`ขั้น ${at} ใบรับรองแทนใบเสร็จต้องมีหลักฐานอย่างน้อย 1 ไฟล์ เพิ่มไฟล์ของขั้นนี้ก่อน`), { statusCode: 409 });
 }
 function normalizeInvoiceExtraction(raw = {}) {
   const f = Object.fromEntries(fields.map(k => [k, text(raw.fields?.[k])]));
@@ -144,6 +158,9 @@ function validateReviewedWorkflowContext({
   };
 }
 module.exports = {
+  assertStepEvidence,
+  evidenceHeading,
+  evidenceIdsForStep,
   evidenceKeyForStep,
   normalizeInvoiceExtraction,
   buildReviewedWorkflowContext,
