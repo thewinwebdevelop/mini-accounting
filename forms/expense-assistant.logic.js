@@ -26,7 +26,25 @@ function summary(view) {
     transactionNo:b.transactionNo,steps:b.steps,error:b.error};
 }
 
-async function expenseAssistant({actor,body,workflow,templates,profile}) {
+// The approver is the real account, so its live role decides. Every other action keeps the restricted actor.
+async function approval({actor,body,view,workflow}) {
+  const native = workflow.native(actor);
+  const {action,documentNo,reviewToken,netPayment} = body;
+  const b = view.batch;
+  if (b.mode !== "manual") reject(409,"รายการนี้ไม่ได้ใช้โหมดดำเนินการเอง ให้ตรวจสอบบนหน้าเว็บ");
+  if (documentNo !== undefined && (typeof documentNo !== "string" || !documentNo)) reject(400,"ระบุเลขที่เอกสาร");
+  let result;
+  if (action === "review") result = await native.reviewDocument({batch:b,documentNo});
+  else {
+    if (body.confirmApproval !== true || !documentNo || !/^[a-f0-9]{64}$/.test(reviewToken) || typeof netPayment !== "string")
+      reject(400,"ต้องดูรายละเอียดและได้รับคำยืนยันจากเจ้าของก่อนอนุมัติเอกสารแต่ละฉบับ");
+    result = await native.approveDocument({batch:b,documentNo,reviewToken,netPayment});
+    if (result.status === "approved") result.nextStep = "เปิดหน้าเว็บเพื่อกดเสร็จสิ้นเอกสารก่อนทำขั้นตอนถัดไป การอนุมัตินี้ไม่ได้โอนเงิน";
+  }
+  return {batchId:b.id,...result,workflowUrl:view.workflowUrl};
+}
+
+async function expenseAssistant({actor,body,workflow,templates,profile,approver}) {
   const {action,batchId:id} = body;
   const list = async () => (await templates()).filter(t=>t.active!==false && allowed(t));
   if (action === "catalog") {
@@ -53,11 +71,14 @@ async function expenseAssistant({actor,body,workflow,templates,profile}) {
     const view = await workflow.importAssistant({actor,body:{requestId,templateId,extraction,files}});
     return summary(view);
   }
-  if (!["status","draft"].includes(action) || !/^[a-f0-9-]{36}$/.test(id)) reject(400,"คำสั่งไม่ถูกต้อง");
+  const approving = ["review","approve"].includes(action);
+  if (!["status","draft"].includes(action) && !approving || !/^[a-f0-9-]{36}$/.test(id)) reject(400,"คำสั่งไม่ถูกต้อง");
+  if (approving && !approver) reject(404,"ระบบยังไม่ได้เปิดการอนุมัติเอกสารผ่าน MCP");
   const view = await lookup(id);
   const b = view.batch;
   if (b.source !== "assistant" || b.ownerUserId !== actor.userId || !allowed(b.templateSnapshot)) reject(403,"ไม่มีสิทธิ์");
   if (action==="status") return summary(view);
+  if (approving) return approval({actor:approver,body,view,workflow});
   if (body.confirmManual !== true || b.revision !== body.revision || b.confirmedRevision !== undefined ||
       !["needs_review","ready"].includes(b.state) || body.documentNo !== view.edits.documentNo)
     reject(409,"ตรวจสถานะและเลขบิลล่าสุดก่อนสร้างร่าง");

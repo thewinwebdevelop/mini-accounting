@@ -666,6 +666,10 @@ function createLineWorkflowController(o) {
     api,
     work,
     store,
+    native: actor => nativeFactory({
+      actor,
+      store
+    }),
     enabled
   };
 }

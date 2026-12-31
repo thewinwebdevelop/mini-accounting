@@ -166,8 +166,10 @@ export async function createMockProviders({ profile = "local", runId = "run", st
             state.appUsers.set(key, { ...existing, display_name: value.display_name || existing.display_name || "", picture_url: value.picture_url || existing.picture_url || "" });
             return json(response, 201, [state.appUsers.get(key)]);
           }
-          const lineUserId = new URLSearchParams(parsed.search).get("line_user_id")?.replace(/^eq\./, "");
-          const row = lineUserId && (state.appUsers.get(lineUserId) || [...state.appUsers.values()].find(candidate => candidate.line_user_id === lineUserId));
+          const query = new URLSearchParams(parsed.search);
+          const id = query.get("id")?.replace(/^eq\./, "");
+          const lineUserId = query.get("line_user_id")?.replace(/^eq\./, "");
+          const row = id ? [...state.appUsers.values()].find(candidate => candidate.id === id) : lineUserId && (state.appUsers.get(lineUserId) || [...state.appUsers.values()].find(candidate => candidate.line_user_id === lineUserId));
           return json(response, 200, row ? [row] : []);
         }
         if (provider === "supabase" && ["/rest/v1/app_user_profiles", "/rest/v1/company_positions", "/rest/v1/company_settings"].includes(parsed.pathname)) return json(response, 200, []);

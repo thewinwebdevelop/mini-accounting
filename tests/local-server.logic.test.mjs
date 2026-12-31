@@ -315,6 +315,25 @@ test("workflow-bound SR approval and retry make zero recorder calls and preserve
   } finally { await rm(rootDir, { recursive: true, force: true }); }
 });
 
+test("approving a receipt stored as the raw browser payload restores its totals and keeps its history", async () => {
+  const rootDir = await mkdtemp(join(tmpdir(), "sweet-house-raw-sr-approval-"));
+  try {
+    const saved = await saveSubstituteReceiptSubmission({ rootDir, payload: validSubstituteReceiptPayload({ receiptType: "general_expense", lines: [{ description: "Taxi", quantity: "1", unitCost: "100" }] }), uploads: validSlipUpload() });
+    const file = join(rootDir, saved.folderPath, "data", "substitute-receipt.json");
+    const { totals, evidence, receiptTypeLabel, ...raw } = JSON.parse(await readFile(file, "utf8"));
+    await writeFile(file, JSON.stringify(raw));
+    await approveSubstituteReceipt({ rootDir, receiptNo: saved.receiptNo, approvedBy: "Owner", expenseRecorder: async () => ({ syncStatus: "synced" }), audit: { via: "mcp", toStatus: "forged" } });
+    const stored = JSON.parse(await readFile(file, "utf8"));
+    assert.deepEqual(stored.totals, totals);
+    assert.equal(totals.totalAmount, "100.00");
+    assert.deepEqual(stored.evidence, evidence);
+    assert.equal(stored.status, "approved");
+    assert.equal(stored.approvedBy, "Owner");
+    assert.equal(stored.statusHistory.at(-1).via, "mcp");
+    assert.equal(stored.statusHistory.at(-1).toStatus, "approved");
+  } finally { await rm(rootDir, { recursive: true, force: true }); }
+});
+
 function getPythonExecutable() {
   const bundledPython = join(
     homedir(),

@@ -35,7 +35,21 @@ node --test mcp/e2e.test.mjs tests/vendor-e2e.test.mjs tests/authorization.logic
 ## Expense assistant
 Use Node 24 with expenses.mjs --production /absolute/path/to/private-key-file. Set SWEET_HOUSE_MCP_WRITE=1 only to enable invoice import and manual draft creation. The dedicated random 32-byte hex credential stays in a mode 600 file outside Git. For a release, set EXPENSE_MCP_HASH to the SHA-256 hex digest of the trimmed credential and EXPENSE_MCP_OWNER to the authorized app user UUID. Rotate the key by updating that digest. The release keeps existing settings when these variables are absent.
 
-The endpoint checks the active account and limits operations to expense_templates, expense_import, expense_status and expense_create_draft. It does not expose a general API, file downloads, approvals, payments or stock updates. Only original attachments beneath a .codex-attachments directory are accepted by the live client. See docs/invoice-cowork.md for manual and automatic mode boundaries. Run node --test mcp/expenses.test.mjs after npm ci --prefix mcp.
+The endpoint checks the active account and limits operations to expense_templates, expense_import, expense_status and expense_create_draft, plus the opt-in approval tools below. It does not expose a general API, file downloads, payments or stock updates. Only original attachments beneath a .codex-attachments directory are accepted by the live client. See docs/invoice-cowork.md for manual and automatic mode boundaries. Run node --test mcp/expenses.test.mjs after npm ci --prefix mcp.
+
+### Document approval (off by default)
+
+Approval needs both switches; SWEET_HOUSE_MCP_WRITE does not enable it:
+
+- Backend: `EXPENSE_MCP_APPROVE=1`. Without it `review` and `approve` return 404. The release script does not set it, and an update that only uses `--update-env-vars` keeps it.
+- Client: `SWEET_HOUSE_MCP_APPROVE=1` registers the two tools.
+
+`expense_review_document` reads one document of an assistant batch and returns its reviewToken. `expense_approve_document` approves that one document and requires the same reviewToken, documentNo and netPayment plus `confirmApproval=true`. The user must confirm every document. The backend cannot prove that a person confirmed, so keep the client tool on manual approval.
+
+- The current role of the EXPENSE_MCP_OWNER account must allow approval on the web (owner, admin or accounting).
+- If the document changed after the review, the call returns 409 and stores nothing. Repeating a successful call changes nothing.
+- The status history records `via: "mcp"`, the account id and the reviewToken. approvedBy ends with "(ผ่าน AI/MCP)".
+- Only manual-mode expense batches imported by the same account are covered. Stock documents, submission, rejection, completion and payment stay on the web.
 
 ### OpenBot (stdio)
 

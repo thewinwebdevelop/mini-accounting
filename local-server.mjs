@@ -381,8 +381,12 @@ const lineWorkflow = createLineWorkflowController({
   mediaEvent: extractLineMediaEvent, validateStock: assertKnownStockSkuReferences,
   nativeFactory: ({actor, store}) => createLineWorkflowNativeServices({ rootDir, store, actor, intakeStore: lineIntakeStore, documentDataAdapter, cloudRun,
     hydrate: async options => {
+      // Read the version before the content: a write in between must fail the later compare-and-swap.
+      const sourceHash = cloudRun ? await documentDataAdapter.getSourceHash(options) : "";
       if (cloudRun) { const record = await documentDataAdapter.get({localResult:null,documentKind:options.documentKind,documentNo:options.documentNo}); if(record) { await documentFileSynchronizer.materialize({record}); await rebuildDocumentIndex(rootDir); } }
-      return ensureLocalCloudDocument(options);
+      const local = await ensureLocalCloudDocument(options);
+      if (sourceHash) cloudDocumentMutationContext.getStore()?.set(`${options.documentKind}:${options.documentNo}`, sourceHash);
+      return local;
     }, hydrateTransaction: ensureLocalCloudWorkflowTransaction,
     persistTransaction: persistCloudWorkflowTransactionMutation, persistDocument: persistCloudDocumentMutation,
     companySettingsResolver: resolveCompanySettings, vendorResolver, inventoryCloudRepository, validateStock: assertKnownStockSkuReferences }),
@@ -4499,9 +4503,12 @@ const server = createServer(async (request, response) => {
     if (!userId || !matchesExpenseKey(request.headers["x-expense-key"],runtimeEnv.EXPENSE_MCP_HASH))
       return sendJson(response,401,{error:"ไม่มีสิทธิ์ใช้งาน MCP รายจ่าย"});
     try {
-      if (cloudRun) await resolveWorkflowActor({ownerUserId:userId,source:"assistant"});
+      const account = cloudRun ? await resolveWorkflowActor({ownerUserId:userId,source:"assistant"})
+        : mockAuthConfig.enabled && mockAuthConfig.userId === userId ? mockAuthConfig : null;
       const actor = {userId,role:"employee",displayName:"MCP รายจ่าย"};
-      const result = await expenseAssistant({actor,body:await readJsonBody(request),workflow:lineWorkflow,
+      // Off by default. Approvals use the account's current role, never one granted by configuration.
+      const approver = runtimeEnv.EXPENSE_MCP_APPROVE === "1" ? account || actor : null;
+      const result = await expenseAssistant({actor,approver,body:await readJsonBody(request),workflow:lineWorkflow,
         templates:listRuntimeWorkflowTemplates,profile:()=>cloudRun ? getLineConfirmationProfile({auth:actor}) : null});
       sendJson(response,200,result);
     } catch (error) {

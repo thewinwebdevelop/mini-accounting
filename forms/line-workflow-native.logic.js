@@ -17,6 +17,31 @@ const {
   withDocumentIndexDatabase,
   allocateDocumentNumber
 } = require('./document-index.logic.js');
+const {
+  canonicalHash
+} = require('./data-backend.logic.js');
+const reject = (statusCode, message) => {
+  throw Object.assign(new Error(message), {
+    statusCode
+  });
+};
+const APPROVAL_PENDING = ['submitted', 'pending_approval'];
+const APPROVAL_DONE = ['approved', 'received', 'completed'];
+// One approval at a time per document in this process. Other instances are held
+// off by the cloud compare-and-swap in persistDocument.
+const approvalQueues = new Map();
+function inApprovalQueue(key, work) {
+  const run = (approvalQueues.get(key) || Promise.resolve()).catch(() => {}).then(work);
+  approvalQueues.set(key, run);
+  return run.finally(() => {
+    if (approvalQueues.get(key) === run) approvalQueues.delete(key);
+  });
+}
+const twoDecimals = value => {
+  const text = String(value ?? '').replace(/,/g, '').trim();
+  return /^\d+(\.\d{1,2})?$/.test(text) ? Number(text).toFixed(2) : '';
+};
+const present = (source, names) => Object.fromEntries(names.filter(n => source?.[n] !== undefined && source[n] !== null && source[n] !== '').map(n => [n, source[n]]));
 function createLineWorkflowNativeServices(options) {
   const {
     rootDir,
@@ -80,7 +105,142 @@ function createLineWorkflowNativeServices(options) {
       localLoad: () => load(kind, no)
     });
   }
+  // Resolves one document of an assistant batch for approval, from the newest
+  // stored version. Documents outside the batch's own transaction never match.
+  async function approvalTarget(batch, documentNo) {
+    if (!batch.transactionNo) reject(409, 'รายการนี้ยังไม่มีเอกสารให้อนุมัติ');
+    await hydrateTransaction(batch.transactionNo);
+    const tx = await logic.getWorkflowTransactionDetail(rootDir, batch.transactionNo);
+    if (!tx) reject(404, 'ไม่พบธุรกรรม');
+    assertDocumentAccess(actor, tx, ACTIONS.DOCUMENT_READ);
+    const docs = tx.childDocuments;
+    const child = documentNo ? docs.find(d => d.documentNo === documentNo) : docs.find(d => APPROVAL_PENDING.includes(d.status)) || docs.at(-1);
+    if (!child) reject(404, 'ไม่พบเอกสารในธุรกรรมนี้');
+    const kind = child.documentKind;
+    const record = await get(kind, child.documentNo);
+    const stored = record?.payload;
+    // Cloud rows written by a web submit hold the raw form without totals; the
+    // approval rebuilds them the same way, so review shows the amount it will store.
+    const payload = stored && kind === 'expense_request' ? logic.normalizeExpensePayloadForWrite(stored) : stored && kind === 'substitute_receipt' ? logic.normalizeSubstituteReceiptPayloadForWrite(stored) : stored;
+    if (!payload || payload.transactionNo !== batch.transactionNo || !batch.templateSnapshot.documentSteps.some(s => s.documentKind === kind)) reject(404, 'ไม่พบเอกสารในธุรกรรมนี้');
+    if (payload.stockCostSettlement || payload.receiptType === 'stock_purchase') reject(400, 'เอกสารที่เกี่ยวกับสต็อกต้องอนุมัติบนหน้าเว็บ');
+    assertDocumentAccess(actor, payload, ACTIONS.DOCUMENT_READ);
+    return {
+      tx,
+      kind,
+      no: child.documentNo,
+      payload,
+      stored,
+      rawFiles: record.rawFiles || [],
+      status: payload.status || 'draft',
+      amount: twoDecimals(payload.totals?.netPayment ?? payload.totals?.grossAmount ?? payload.totals?.totalAmount),
+      // Identifies the exact stored version, whatever order the store returns keys in.
+      reviewToken: canonicalHash([kind, child.documentNo, stored])
+    };
+  }
+  const approvalView = ({ kind, no, payload, status, amount }) => ({
+    documentKind: kind,
+    documentNo: no,
+    transactionNo: payload.transactionNo,
+    status,
+    netPayment: amount,
+    ...present(payload, ['approvedAt', 'approvedBy'])
+  });
   return {
+    async reviewDocument({
+      batch,
+      documentNo
+    }) {
+      const target = await approvalTarget(batch, documentNo);
+      const { tx, payload, status, rawFiles } = target;
+      const evidence = Object.values(payload.evidenceFiles || {}).flat().map(f => f?.originalName || f?.storedName).filter(Boolean);
+      let permitted = true;
+      try {
+        assertDocumentAccess(actor, payload, ACTIONS.DOCUMENT_APPROVE);
+      } catch {
+        permitted = false;
+      }
+      const blocked = ['cancellation_pending', 'cancelled'].includes(tx.status);
+      return {
+        ...approvalView(target),
+        canApprove: permitted && !blocked && APPROVAL_PENDING.includes(status),
+        reviewToken: target.reviewToken,
+        ...present(payload, ['requestTitle', 'title', 'receiptTitle', 'requesterName', 'paymentTargetName', 'payeeName', 'expenseVendorName', 'paymentBankName', 'paymentAccountNo', 'paymentChannel', 'paymentReference', 'expenseDate', 'documentDate', 'receiptDate', 'accountingMonth', 'businessPurpose']),
+        ...present(target.stored, ['updatedAt']),
+        totals: payload.totals,
+        lines: (payload.expenseLines || payload.lines || []).map(l => present(l, ['description', 'category', 'quantity', 'unitCost', 'amountBeforeVat', 'vatAmount', 'withholdingTax', 'lineTotal', 'netPayment'])),
+        evidence: evidence.length ? evidence : rawFiles.map(f => f?.name || f?.storedName).filter(Boolean),
+        documents: tx.childDocuments.map(d => ({
+          documentKind: d.documentKind,
+          documentNo: d.documentNo,
+          status: d.status
+        }))
+      };
+    },
+    async approveDocument({
+      batch,
+      documentNo,
+      reviewToken,
+      netPayment
+    }) {
+      return inApprovalQueue(JSON.stringify([rootDir, documentNo]), async () => {
+        const target = await approvalTarget(batch, documentNo);
+        const { tx, kind, no, payload, status } = target;
+        assertDocumentAccess(actor, payload, ACTIONS.DOCUMENT_APPROVE);
+        if (APPROVAL_DONE.includes(status)) {
+          const last = (payload.statusHistory || []).filter(h => h.toStatus === 'approved').at(-1);
+          // A retry of the approval that already succeeded changes nothing.
+          if (last?.via === 'mcp' && last.reviewToken === reviewToken && twoDecimals(netPayment) === target.amount) return {
+            ...approvalView(target),
+            alreadyApproved: true
+          };
+          reject(409, `เอกสารนี้อนุมัติไปแล้ว${payload.approvedBy ? ` โดย ${payload.approvedBy}` : ''}`);
+        }
+        if (['cancellation_pending', 'cancelled'].includes(tx.status)) reject(409, 'Workflow นี้ถูกยกเลิกหรืออยู่ระหว่างการยกเลิก');
+        if (!APPROVAL_PENDING.includes(status)) reject(409, 'เอกสารยังไม่อยู่ในสถานะรออนุมัติ ต้องส่งอนุมัติบนหน้าเว็บก่อน');
+        if (reviewToken !== target.reviewToken) reject(409, 'เอกสารเปลี่ยนหลังจากที่ตรวจ กรุณาดูรายละเอียดล่าสุดและขอคำยืนยันใหม่');
+        if (!target.amount || twoDecimals(netPayment) !== target.amount) reject(409, 'ยอดที่ยืนยันไม่ตรงกับยอดในเอกสาร');
+        const common = {
+          rootDir,
+          approvedBy: `${actorLabel(actor)} (ผ่าน AI/MCP)`,
+          audit: {
+            via: 'mcp',
+            actorUserId: actor.userId,
+            reviewToken
+          }
+        };
+        const result = kind === 'expense_request' ? await logic.approveExpenseRequest({
+          ...common,
+          requestNo: no
+        }) : kind === 'substitute_receipt' ? await logic.approveSubstituteReceipt({
+          ...common,
+          receiptNo: no
+        }) : await logic.approveWorkflowDocument({
+          ...common,
+          documentKind: kind,
+          documentNo: no
+        });
+        try {
+          await persist(kind, no, result);
+        } catch (e) {
+          // Another instance won. Drop the local copy that was never stored.
+          if (e.code === 'DOCUMENT_WRITE_CONFLICT') {
+            await get(kind, no);
+            reject(409, 'เอกสารเปลี่ยนหลังจากที่ตรวจ กรุณาดูรายละเอียดล่าสุดและขอคำยืนยันใหม่');
+          }
+          throw e;
+        }
+        const saved = (await load(kind, no)).payload;
+        return {
+          ...approvalView({
+            ...target,
+            payload: saved,
+            status: saved.status
+          }),
+          alreadyApproved: false
+        };
+      });
+    },
     async ensureTransaction({
       batch,
       lease

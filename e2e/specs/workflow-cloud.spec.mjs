@@ -2,6 +2,7 @@ import { expect } from "@playwright/test";
 import { test } from "../fixtures/playwright.fixture.mjs";
 import { WorkflowTransactionsPage, WorkflowTransactionPage } from "../pages/workflow.page.mjs";
 import { WorkflowDocumentPage } from "../pages/workflow-document.page.mjs";
+import { ExpenseRequestPage } from "../pages/expense-request.page.mjs";
 import { checkCompletedStockCostVoucher, checkStockCostPaymentVoucher } from "../pages/stock-cost-payment-voucher.flow.mjs";
 import { createTestSession } from "../fixtures/auth.fixture.mjs";
 import { createRequire } from "node:module";
@@ -463,4 +464,89 @@ test("completed payment voucher keeps late slip and fresh PDF across restart",as
     expect(detail.transferProof.amount).toBe("800.00");
     expect(detail.documentNo).toBe(voucher.documentNo);
   } finally {await next.context().close();await restarted.stop()}
+});
+
+test("expense MCP approves only the reviewed version and the web keeps it after reload and restart",async({browser,cloudRuntime})=>{
+  const {cloudState}=cloudRuntime;
+  const token=createTestSession({...cloudRuntime.users.owner,secret:"e2e-test-session-secret-012345678901234567890123"});
+  const open=async app=>{
+    const ctx=await browser.newContext({baseURL:app.baseUrl});
+    await ctx.addCookies([{name:"sweet_house_session",value:token,url:app.baseUrl}]);
+    return ctx.newPage();
+  };
+  const page=await open(cloudRuntime);
+  const templateId="director_expense_transfer";
+  const batchId="11111111-1111-4111-8111-111111111111";
+  const call=(app,body)=>page.request.post(`${app.baseUrl}api/expense-assistant`,{headers:{"x-expense-key":app.expenseKey},data:{batchId,...body}});
+  let no,key;
+  try {
+    const tx=await page.request.post("/api/workflow-transactions",{data:{templateId,accountingMonth:"2026-12",title:"Office"}}).then(r=>r.json());
+    const step=tx.steps[0];
+    const saved=await page.request.post("/api/expense-drafts",{multipart:{payload:JSON.stringify({requestType:"reimbursement",accountingMonth:"2026-12",requestTitle:"Office paper",
+      requesterName:"Owner",businessPurpose:"Office",paymentTargetName:"Shop",transactionNo:tx.transactionNo,workflowTemplateId:templateId,workflowStepId:step.stepId,
+      expenseLines:[{description:"Paper",amountBeforeVat:"100",vatAmount:"7",withholdingTax:"0"}]})}});
+    expect(saved.ok(),await saved.text()).toBe(true);
+    no=(await saved.json()).requestNo;
+    key=stableSourceKey("document",`expense_request:${no}`);
+    // A manual batch exactly as expense_create_draft leaves it, without its LINE evidence.
+    cloudState.lineWorkflowState={version:1,data:{batches:{[batchId]:{id:batchId,source:"assistant",ownerUserId:"owner-1",lineUserId:"assistant:owner-1",
+      state:"manual",mode:"manual",revision:5,confirmedRevision:3,evidenceIds:[],steps:[],transactionNo:tx.transactionNo,templateSnapshot:tx.templateSnapshot}}}};
+    const request=new ExpenseRequestPage(page,no);
+    await request.open();
+    await request.submit();
+
+    const review=await call(cloudRuntime,{action:"review"}).then(r=>r.json());
+    expect(review).toMatchObject({documentNo:no,status:"pending_approval",netPayment:"107.00",canApprove:true,paymentTargetName:"Shop"});
+    const approve=(app,r)=>call(app,{action:"approve",documentNo:no,reviewToken:r.reviewToken,netPayment:r.netPayment,confirmApproval:true});
+
+    // The account's current role decides, not the credential.
+    const owner=cloudState.appUsers.get("owner-1");
+    owner.app_user_roles={role_code:"employee"};
+    expect((await approve(cloudRuntime,review)).status()).toBe(403);
+    owner.app_user_roles={role_code:"owner"};
+
+    // Another instance saves between the check and the write: nothing may be overwritten.
+    const documents=cloudState.documents;
+    let raced=false;
+    documents.get=name=>{
+      const row=Map.prototype.get.call(documents,name);
+      if(name===key && !raced){
+        raced=true;
+        const payload={...row.payload,paymentTargetName:"Edited Shop"};
+        documents.set(key,{...row,payload,source_hash:canonicalHash(payload)});
+      }
+      return Map.prototype.get.call(documents,name);
+    };
+    const conflict=await approve(cloudRuntime,review);
+    delete documents.get;
+    expect(raced).toBe(true);
+    expect(conflict.status(),await conflict.text()).toBe(409);
+    expect(documents.get(key).payload).toMatchObject({paymentTargetName:"Edited Shop",status:"pending_approval"});
+
+    const latest=await call(cloudRuntime,{action:"review"}).then(r=>r.json());
+    expect(latest).toMatchObject({paymentTargetName:"Edited Shop",status:"pending_approval"});
+    const approved=await approve(cloudRuntime,latest);
+    expect(approved.status(),await approved.text()).toBe(200);
+    expect(await approved.json()).toMatchObject({status:"approved",alreadyApproved:false,approvedBy:"Owner (ผ่าน AI/MCP)"});
+    const payload=documents.get(key).payload;
+    expect(payload.totals).toMatchObject({grossAmount:"107.00",netPayment:"107.00"});
+    expect(payload.statusHistory.at(-1)).toMatchObject({toStatus:"approved",via:"mcp",actorUserId:"owner-1",reviewToken:latest.reviewToken});
+
+    await page.goto(`/workflow-transaction?transactionNo=${tx.transactionNo}`);
+    await page.reload();
+    await expect(page.locator("body")).toContainText(no);
+    await expect(page.locator("body")).toContainText("อนุมัติแล้ว");
+
+    const restarted=await cloudRuntime.restartApp();
+    const next=await open(restarted);
+    try {
+      expect(await approve(restarted,latest).then(r=>r.json())).toMatchObject({status:"approved",alreadyApproved:true});
+      expect(cloudState.documents.get(key).payload.statusHistory.filter(h=>h.toStatus==="approved")).toHaveLength(1);
+      const reopened=new ExpenseRequestPage(next,no);
+      await reopened.open();
+      await next.reload();
+      const web=await reopened.detail();
+      expect(web.payload||web).toMatchObject({status:"approved",approvedBy:"Owner (ผ่าน AI/MCP)",paymentTargetName:"Edited Shop"});
+    } finally {await next.context().close();await restarted.stop()}
+  } finally {await page.context().close()}
 });
