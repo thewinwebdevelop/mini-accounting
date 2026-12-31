@@ -363,15 +363,17 @@ const documentFileAdapter = createFileAdapter({
   logger: event => console.warn(`[data-adapter] ${JSON.stringify(event)}`),
 });
 
-const lineWorkflow = createLineWorkflowController({
-  rootDir, env: runtimeEnv, intakeStore: lineIntakeStore,
-  templates: listRuntimeWorkflowTemplates,
-  resolveActor: async batch => {
+async function resolveWorkflowActor(batch) {
     const rows = await supabaseRequest(createSupabaseAdminClient(), `/rest/v1/app_users?select=id,line_user_id,display_name,status,app_user_roles(role_code)&id=eq.${encodeURIComponent(batch.ownerUserId)}&limit=1`);
     const user = require("./forms/line-auth.logic.js").rowToAppUser(rows[0]);
     if(user.status !== "active" || (batch.source !== "assistant" && user.lineUserId !== batch.lineUserId) || !user.role) throw new Error("บัญชีผู้ใช้ไม่มีสิทธิ์ดำเนินการแล้ว");
     return {userId:user.id,lineUserId:user.lineUserId,role:user.role,displayName:user.displayName};
-  },
+  }
+
+const lineWorkflow = createLineWorkflowController({
+  rootDir, env: runtimeEnv, intakeStore: lineIntakeStore,
+  templates: listRuntimeWorkflowTemplates,
+  resolveActor: resolveWorkflowActor,
   scan: f => scanLineDocument({ provider: lineOcrProvider, endpoint: lineOcrEndpoint, apiKey: lineOcrApiKey, bytes: f.bytes, contentType: f.contentType, fileName: f.fileName }),
   download: messageId => downloadLineContent({ messageId, accessToken: lineChannelAccessToken, maxBytes: lineIntakeMaxBytes }),
   push: input => pushToLine({...input,accessToken:lineChannelAccessToken}),
@@ -2226,6 +2228,10 @@ async function handleWorkflowDocumentGet(documentKind, documentNo, response) {
     });
     const record = await documentDataAdapter.get({ localResult: localRecord, documentKind, documentNo });
     if (!record) throw new Error("ไม่พบเอกสาร");
+    if (cloudRun && record.transferProof && (localRecord?.payload?.transferProof?.sha256 !== record.transferProof.sha256 ||
+        !await require("node:fs/promises").stat(path.join(rootDir,record.folderPath,"raw",record.transferProof.storedName)).catch(()=>null))) {
+      await documentFileSynchronizer.materialize({record});
+    }
     const files = localRecord
       ? await getWorkflowDocumentFiles(rootDir, documentKind, documentNo)
       : null;
@@ -4485,6 +4491,25 @@ const server = createServer(async (request, response) => {
     return;
   }
 
+  // A dedicated credential only reaches this narrow expense API. No session or lifecycle proxy.
+  if (url.pathname === "/api/expense-assistant" && request.method === "POST") {
+    const {matchesExpenseKey,expenseAssistant} = require("./forms/expense-assistant.logic.js");
+    const userId = runtimeEnv.EXPENSE_MCP_OWNER;
+    response.setHeader("Cache-Control","no-store");
+    if (!userId || !matchesExpenseKey(request.headers["x-expense-key"],runtimeEnv.EXPENSE_MCP_HASH))
+      return sendJson(response,401,{error:"ไม่มีสิทธิ์ใช้งาน MCP รายจ่าย"});
+    try {
+      if (cloudRun) await resolveWorkflowActor({ownerUserId:userId,source:"assistant"});
+      const actor = {userId,role:"employee",displayName:"MCP รายจ่าย"};
+      const result = await expenseAssistant({actor,body:await readJsonBody(request),workflow:lineWorkflow,
+        templates:listRuntimeWorkflowTemplates,profile:()=>cloudRun ? getLineConfirmationProfile({auth:actor}) : null});
+      sendJson(response,200,result);
+    } catch (error) {
+      sendJson(response,error.statusCode || 500,{error:error.statusCode ? error.message : "ไม่สามารถดำเนินการรายจ่ายได้ ตรวจสถานะก่อนลองอีกครั้ง"});
+    }
+    return;
+  }
+
   if (!requireAuthenticatedRequest(request, response, url)) return;
 
   if (request.method === "GET" && accountingRoutes.includes(url.pathname)) {
@@ -4535,6 +4560,25 @@ const server = createServer(async (request, response) => {
 
   if (request.method === "POST" && url.pathname === "/api/webhooks/line") {
     await handleLineWebhook(request, response);
+    return;
+  }
+
+  const slipRoute = url.pathname.match(/^\/api\/workflow-documents\/payment_voucher\/(PV-\d{4}-\d{2}-\d{4,})\/transfer-slip$/);
+  if (slipRoute && request.method === "POST") {
+    if (!ensurePermission(request,response,ACTIONS.DOCUMENT_COMPLETE)) return;
+    try {
+      const {fields,files} = parseMultipartForm(await readRequestBody(request),request.headers["content-type"]);
+      if (files.length !== 1) return sendJson(response,400,{error:"กรุณาแนบสลิป 1 ไฟล์"});
+      const proof = await require("./forms/voucher-slip.logic.js").attachSlip({
+        rootDir,documentNo:slipRoute[1],actor:actorForRequest(request,"local"),
+        input:{date:fields.date,reference:fields.reference,amount:fields.amount,
+          bytes:files[0].buffer,name:files[0].originalName},
+        cloud:cloudRun ? {repo:cloudDataRepository,client:createSupabaseAdminClient(),storageClient:customLabelStorageClient} : null
+      });
+      sendJson(response,200,{proof});
+    } catch (error) {
+      sendJson(response,error.statusCode || 500,{error:error.statusCode ? error.message : "บันทึกไม่สำเร็จ กรุณาตรวจสอบแล้วส่งไฟล์เดิมอีกครั้ง"});
+    }
     return;
   }
 

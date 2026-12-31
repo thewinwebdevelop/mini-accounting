@@ -469,6 +469,45 @@ window.addEventListener("DOMContentLoaded", () => {
     updatePreview();
   }
 
+  function showSlip(payload) {
+    const panel = document.querySelector("#lateSlip");
+    if (!panel) return;
+    panel.hidden = state.documentKind !== "payment_voucher" || state.status !== "completed" || !!payload.stockCostSettlement;
+    if (panel.hidden) return;
+    const proof = payload.transferProof;
+    const retry = proof && !state.existingEvidenceFiles.some(f => (f?.name || f) === proof.storedName);
+    if (retry) {
+      document.querySelector("#slipDate").value = proof.date;
+      document.querySelector("#slipAmount").value = proof.amount;
+      document.querySelector("#slipRef").value = proof.reference;
+    }
+    document.querySelector("#slipFields").hidden = !retry && (!!proof || !!payload.evidenceFiles?.transferSlip?.length);
+    document.querySelector("#slipInfo").textContent = retry ? "ไฟล์ยังไม่ครบ กรุณาส่งสลิปเดิมอีกครั้ง" : proof
+      ? `โอนวันที่ ${proof.date} · ${money(proof.amount)} บาท · ${proof.reference}`
+      : `ผู้รับเงิน ${payload.payeeName} · ยอดสุทธิ ${money(payload.totals?.netPayment)} บาท`;
+  }
+
+  document.querySelector("#attachSlip")?.addEventListener("click", async event => {
+    const button = event.currentTarget;
+    const file = document.querySelector("#slipFile").files[0];
+    const body = new FormData();
+    for (const [name,id] of [["date","slipDate"],["reference","slipRef"],["amount","slipAmount"]]) {
+      const value = document.querySelector("#"+id).value.trim();
+      if (!value) return setStatus("ระบุวันที่ เลขอ้างอิง และยอดโอนให้ครบ","error");
+      body.append(name,value);
+    }
+    if (!file || file.size > 10485760) return setStatus("กรุณาแนบสลิปไม่เกิน 10 MiB","error");
+    body.append("evidence_transferSlip",file);
+    button.disabled = true;
+    try {
+      setStatus("กำลังแนบสลิปและสร้าง PDF…");
+      await api("/api/workflow-documents/payment_voucher/"+encodeURIComponent(state.documentNo)+"/transfer-slip",{method:"POST",body});
+      await loadExistingDocument();
+      setStatus("แนบสลิปและสร้าง PDF แล้ว","success");
+    } catch (error) { setStatus(error.message,"error"); }
+    finally { button.disabled = false; }
+  });
+
   async function loadExistingDocument() {
     if (!state.documentKind || !state.documentNo) return;
     const record = await api(`/api/workflow-documents/${encodeURIComponent(state.documentKind)}/${encodeURIComponent(state.documentNo)}`);
@@ -482,6 +521,7 @@ window.addEventListener("DOMContentLoaded", () => {
     state.workflowStepId = payload.workflowStepId || state.workflowStepId;
     fillForm(payload);
     state.existingEvidenceFiles = record.rawFiles || payload.rawFiles || [];
+    showSlip(payload);
     renderExistingEvidenceFiles(state.existingEvidenceFiles);
     setStatus(`โหลดเอกสาร ${state.documentNo} แล้ว`, "success");
   }
@@ -640,6 +680,9 @@ ${reason}`);
       reject: `ส่งเอกสาร ${state.documentNo} กลับไปแก้ไขแล้ว`,
       complete: `เอกสาร ${state.documentNo} เสร็จสิ้นแล้ว`,
     };
+    if (action === "complete" && state.documentKind === "payment_voucher" && !isStockCostSettlement()) {
+      showSlip({...collectPayload(),totals:calculatePreviewTotals(collectLines())});
+    }
     setStatus(messages[action], "success");
   }
 

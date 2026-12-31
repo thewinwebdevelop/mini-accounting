@@ -1,3 +1,4 @@
+import {createHash, randomBytes} from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -58,7 +59,10 @@ export async function createE2EEnvironment({ profile = "local", workerIndex = 0,
   const runId = `e2e-${Date.now().toString(36)}-${process.pid}-${workerIndex}-${Math.random().toString(36).slice(2, 8)}`;
   const rootDir = await mkdtemp(path.join(os.tmpdir(), "sweet-house-e2e-"));
   let mock;
+  const expenseKey = randomBytes(32).toString("hex");
   const rootEnv = {
+    EXPENSE_MCP_OWNER: "owner-1",
+    EXPENSE_MCP_HASH: createHash("sha256").update(expenseKey).digest("hex"),
     PATH: process.env.PATH,
     NODE_PATH: process.env.NODE_PATH,
     LANG: process.env.LANG,
@@ -113,7 +117,7 @@ export async function createE2EEnvironment({ profile = "local", workerIndex = 0,
     await rm(rootDir, { recursive: true, force: true });
   };
   const manifest = await createFixtureData({ rootDir, runId });
-  return { runId, baseUrl: app.baseUrl, rootDir, mock, stop, users: manifest.users, manifest, app };
+  return { runId, expenseKey, baseUrl: app.baseUrl, rootDir, mock, stop, users: manifest.users, manifest, app };
 }
 
 export { createAppServer, assertNoProductionSecrets };

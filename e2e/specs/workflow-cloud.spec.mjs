@@ -418,3 +418,49 @@ test("stock cost voucher retains signed payment evidence in Supabase", async ({ 
     await restarted.stop();
   }
 });
+
+test("completed payment voucher keeps late slip and fresh PDF across restart",async({browser,cloudRuntime})=>{
+  const token=createTestSession({...cloudRuntime.users.owner,secret:"e2e-test-session-secret-012345678901234567890123"});
+  const open=async app=>{
+    const ctx=await browser.newContext({baseURL:app.baseUrl});
+    await ctx.addCookies([{name:"sweet_house_session",value:token,url:app.baseUrl}]);
+    return ctx.newPage();
+  };
+  const page=await open(cloudRuntime);
+  const voucher=new WorkflowDocumentPage(page,"payment_voucher");
+  try {
+    await voucher.open();
+    await voucher.fill({title:"Reimbursement",purpose:"Office",vendor:"Owner",beforeVat:"800",vatMode:"manual",vatAmount:"0",withholdingTax:"0"});
+    await voucher.save();
+    await voucher.submit();
+    await voucher.reload();
+    await page.locator("#approveWorkflowDocument").click();
+    await page.locator("#workflowReviewConfirm").click();
+    await expect(page.locator("#documentStatusPreview")).toHaveText("อนุมัติแล้ว");
+    await page.locator("#completeWorkflowDocument").click();
+    await expect(page.locator("#documentStatusPreview")).toHaveText("เสร็จสิ้น");
+    await voucher.reload();
+    await page.locator("#slipDate").fill("2026-01-02");
+    await page.locator("#slipAmount").fill("800");
+    await page.locator("#slipRef").fill("bank-42");
+    await page.locator("#slipFile").setInputFiles({name:"proof.png",mimeType:"image/png",
+      buffer:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=","base64")});
+    await page.locator("#attachSlip").click();
+    await expect(page.locator("#slipInfo")).toContainText("bank-42",{timeout:10000});
+  } finally {await page.context().close()}
+  const restarted=await cloudRuntime.restartApp();
+  const next=await open(restarted);
+  try {
+    const saved=new WorkflowDocumentPage(next,"payment_voucher",voucher.documentNo);
+    await saved.open();
+    await next.reload();
+    await expect(next.locator("#slipInfo")).toContainText("bank-42");
+    await expect(next.locator("#existingEvidenceFiles a")).toHaveText("transferSlip_001.png");
+    await expect(next.locator("#title")).toHaveValue("Reimbursement");
+    await expect(next.locator("#documentStatusPreview")).toHaveText("เสร็จสิ้น");
+    const detail=await saved.detail();
+    expect(detail.pdfFiles).toHaveLength(2);
+    expect(detail.transferProof.amount).toBe("800.00");
+    expect(detail.documentNo).toBe(voucher.documentNo);
+  } finally {await next.context().close();await restarted.stop()}
+});

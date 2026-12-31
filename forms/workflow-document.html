@@ -640,6 +640,20 @@
             <p class="hint">แนบรายงาน Shopee ในช่องหลักฐานประกอบ หลังโอนเงินให้บันทึกวันที่โอน แล้วเปิด PDF ให้ผู้รับลงชื่อและแนบฉบับลงชื่อก่อนกดเสร็จสิ้น</p>
             <a id="stockCostVoucherPdf" target="_blank" rel="noopener" hidden>เปิด PDF ใบสำคัญจ่ายสำหรับลงชื่อ</a>
           </div>
+          <div id="lateSlip" class="existing-files" hidden>
+            <strong>หลักฐานโอนเงินหลังปิดงาน</strong>
+            <p id="slipInfo" aria-live="polite"></p>
+            <div id="slipFields">
+              <div class="file-grid">
+                <label>วันที่โอนจริง<input id="slipDate" type="date"></label>
+                <label>ยอดโอน (บาท)<input id="slipAmount" type="number" min="0.01" step="0.01"></label>
+                <label>เลขอ้างอิงธนาคาร<input id="slipRef" maxlength="80"></label>
+                <label>สลิป (JPG, PNG หรือ PDF ไม่เกิน 10 MiB)<input id="slipFile" type="file" accept="image/jpeg,image/png,application/pdf"></label>
+              </div>
+              <p class="hint">ตรวจผู้รับเงินและยอดเต็มก่อนแนบ ระบบเก็บเอกสารเดิมและไม่ให้แทนที่สลิป</p>
+              <button type="button" class="button primary" id="attachSlip">แนบสลิปและสร้าง PDF ใหม่</button>
+            </div>
+          </div>
           <div id="existingEvidenceFiles" class="existing-files" hidden aria-live="polite">
             <strong>ไฟล์ที่อัปโหลดไว้แล้ว</strong>
             <ul data-existing-evidence-list></ul>

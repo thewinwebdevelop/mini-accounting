@@ -332,6 +332,7 @@ function buildWorkflowDocumentPayload(data = {}, options = {}) {
     documentDate: cleanText(data.documentDate),
     requesterName: cleanText(data.requesterName),
     payeeName: cleanText(data.payeeName),
+    ...(data.expenseVendorName ? {expenseVendorName:cleanText(data.expenseVendorName)} : {}),
     vendorId: cleanText(data.vendorId),
     vendorSnapshot: buildVendorSnapshot(data),
     ...(isStockCostSettlement(data) ? {
@@ -383,7 +384,7 @@ function formatWorkflowDocumentMarkdown(payload = {}) {
 ชื่อเอกสาร: ${payload.title || ""}
 เลขที่ธุรกรรม (Transaction): ${payload.transactionNo || ""}
 ผู้ขอ/ผู้จัดทำ: ${payload.requesterName || ""}
-ผู้รับเงิน/คู่ค้า: ${payload.payeeName || ""}
+ผู้รับเงิน/คู่ค้า: ${payload.payeeName || ""}${payload.expenseVendorName ? "\nผู้ขาย: " + payload.expenseVendorName : ""}${payload.transferProof ? "\nวันที่โอน: " + payload.transferProof.date + " · " + payload.transferProof.reference : ""}
 วัตถุประสงค์ทางธุรกิจ: ${payload.businessPurpose || ""}
 โฟลเดอร์: ${payload.folderPath || ""}
 

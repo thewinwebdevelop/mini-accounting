@@ -39,7 +39,7 @@ def _signature_table(payload, stock_cost_settlement):
     roles = [("ผู้จัดทำ", ""), ("ผู้อนุมัติ", "")]
     if stock_cost_settlement:
         roles.append(("ผู้รับเงิน", payload.get("payeeName")))
-    return signature_table(roles)
+    return signature_table(roles, compact=bool(payload.get("transferProof")))
 
 
 def _line_description(line, document_kind=None):
@@ -119,6 +119,11 @@ def build_document_story(payload):
     header_rows = [
         ("ผู้รับเงิน/คู่ค้า", payload.get("payeeName")),
     ]
+    if document_kind == "payment_voucher" and payload.get("expenseVendorName"):
+        header_rows.append(("ผู้ขายตามใบกำกับภาษี", payload["expenseVendorName"]))
+    proof = payload.get("transferProof")
+    if document_kind == "payment_voucher" and proof:
+        header_rows.append(("โอนเมื่อ / เลขอ้างอิง", f"{proof['date']} · {proof['reference']}"))
     vendor_tax_id = _vendor_tax_id(payload)
     if vendor_tax_id:
         tax_id_label = "เลขบัตรประชาชนผู้รับเงิน" if stock_cost_settlement else "เลขประจำตัวผู้เสียภาษีผู้ขาย"
@@ -160,11 +165,11 @@ def build_document_story(payload):
     story.append(styled_table(
         item_rows,
         col_widths=[14 * mm, 84 * mm, 22 * mm, 31 * mm, 31 * mm],
-        align_right_cols=[2, 3, 4],
+        align_right_cols=[2, 3, 4], compact=bool(proof),
     ))
-    story.append(Spacer(1, 8))
+    story.append(Spacer(1, 2 if proof else 8))
     story.append(_document_totals(payload))
-    story.append(Spacer(1, 14))
+    story.append(Spacer(1, 3 if proof else 14))
     if stock_cost_settlement:
         story.append(paragraph("ข้าพเจ้าได้รับเงินตามยอดจ่ายสุทธิข้างต้นแล้ว"))
     story.append(_signature_table(payload, stock_cost_settlement))
