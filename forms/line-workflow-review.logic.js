@@ -8,6 +8,7 @@ const substituteReceipt = require('./substitute-receipt.logic.js');
 const { validateExpenseRequest } = expenseRequest;
 const { validateSubstituteReceipt } = substituteReceipt;
 const {
+  STOCK_COST_EVIDENCE,
   validateGoodsReceiptStock,
   validateWorkflowDocumentPayload
 } = require('./workflow-document.logic.js');
@@ -20,16 +21,18 @@ const money = v => (v / 100).toFixed(2);
 const validDate=value=>/^\d{4}-\d{2}-\d{2}$/.test(value||'')&&!Number.isNaN(Date.parse(value))&&new Date(value).toISOString().slice(0,10)===value;
 const fields = ['accountingMonth', 'expenseDate', 'vendorName', 'taxId', 'documentNo', 'description', 'requesterName', 'requesterRole', 'businessPurpose', 'receivedDate', 'paymentChannel', 'paymentReference'];
 // The category chosen for a file at import, in the terms of the document it is attached to.
-// Files without one (LINE, web import, older batches) keep the original default.
+// Files without one (LINE, web import, older batches) are the receipt of an expense
+// request, which must have one, and plain evidence of every other document.
 function evidenceKeyForStep(batch, evidenceId, documentKind) {
   const type = batch.evidenceTypes?.[evidenceId];
   if (documentKind === 'substitute_receipt') return type === 'vendorPaymentSlip' ? 'paymentSlip' : 'otherEvidence';
-  return type || 'receipt';
+  return type || (documentKind === 'expense_request' ? 'receipt' : 'evidence');
 }
 // The heading a file is filed under in that document, as its form and PDF name it.
+// A file without a category has none.
 function evidenceHeading(documentKind, evidenceKey) {
   const { EVIDENCE_LABELS, getEvidenceRef } = documentKind === 'substitute_receipt' ? substituteReceipt : expenseRequest;
-  return EVIDENCE_LABELS[evidenceKey] ? `${getEvidenceRef(evidenceKey)} ${EVIDENCE_LABELS[evidenceKey]}` : evidenceKey;
+  return EVIDENCE_LABELS[evidenceKey] ? `${getEvidenceRef(evidenceKey)} ${EVIDENCE_LABELS[evidenceKey]}` : STOCK_COST_EVIDENCE[evidenceKey] || '-';
 }
 // The files that belong to one step. A file without an assignment (LINE, web
 // import, older batches) belongs to every step, as it always did.

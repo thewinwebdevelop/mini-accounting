@@ -5,6 +5,7 @@ import { WorkflowDocumentPage } from "../pages/workflow-document.page.mjs";
 import { ExpenseRequestPage } from "../pages/expense-request.page.mjs";
 import { checkCompletedStockCostVoucher, checkStockCostPaymentVoucher } from "../pages/stock-cost-payment-voucher.flow.mjs";
 import { createTestSession } from "../fixtures/auth.fixture.mjs";
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
@@ -595,10 +596,49 @@ test("expense MCP runs the whole loop, approves only the reviewed version and su
     expect(storedFiles(voucher.document)).toEqual(["refund-slip.png"]);
     await isPdf(voucher.document,restarted,next);
     expect(voucher.document).toMatchObject({documentKind:"payment_voucher",status:"pending_approval",payeeName:"Owner",expenseVendorName:"Real Shop"});
-    const end=await on(approveBody(voucher.document));
+
+    // Pretend an older release drew the voucher: old bytes, old version number.
+    const voucherKey=stableSourceKey("document",`payment_voucher:${voucher.document.documentNo}`);
+    const row=()=>cloudState.documents.get(voucherKey);
+    const makeOutdated=()=>{
+      const payload={...row().payload,pdfVersion:5};
+      cloudState.documents.set(voucherKey,{...row(),payload,source_hash:canonicalHash(payload)});
+      const name=voucher.document.pdfFiles[0].fileName;
+      for(const file of [...cloudState.documentFiles.values(),...cloudState.storageMigrationRecords.values()].filter(x=>x.object_path?.endsWith(name)||x.source_key.includes(`/${name}`))){
+        const entry=[...cloudState.storageObjects].find(([path])=>decodeURIComponent(path).endsWith(file.object_path));
+        const old=Buffer.from("%PDF-old drawing");
+        entry[1].body=old;
+        for(const field of ["sha256","source_sha256"]) if(field in file) file[field]=createHash("sha256").update(old).digest("hex");
+        if("byte_size" in file) file.byte_size=old.length;
+      }
+    };
+    const pdfOnWeb=()=>new WorkflowDocumentPage(next,"payment_voucher",voucher.document.documentNo).pdfBody();
+    const facts=({pdfVersion,...payload})=>payload;
+    makeOutdated();
+    const stale=(await on({action:"review"})).document;
+    const waitingPayload=structuredClone(facts(row().payload));
+    const redrawn=await pdfOnWeb();
+    expect(redrawn.subarray(0,16).toString()).not.toBe("%PDF-old drawing");
+    expect(row().payload.pdfVersion).toBeGreaterThan(5);
+    expect(facts(row().payload)).toEqual(waitingPayload);
+    expect((await pdfOnWeb()).equals(redrawn)).toBe(true);
+    // The owner reviewed another PDF, so that review no longer approves anything.
+    expect((await raw(next,restarted,approveBody(stale))).status()).toBe(409);
+    expect(row().payload.status).toBe("pending_approval");
+    const current=(await on({action:"review"})).document;
+    expect(current.reviewToken).not.toBe(stale.reviewToken);
+    await isPdf(current,restarted,next);
+    const end=await on(approveBody(current));
     expect(end.continueError).toBeUndefined();
     expect(end).toMatchObject({workflowStatus:"completed",completedSteps:3,nextAction:"ask_sync",googleSheet:"not_synced",googleDrive:"not_synced"});
     expect(googleCalls(restarted)).toHaveLength(0);
+    // A finished voucher gets its new PDF without any change to what was approved.
+    const finished=structuredClone(facts(row().payload));
+    expect(finished.status).toBe("completed");
+    makeOutdated();
+    expect((await pdfOnWeb()).subarray(0,16).toString()).not.toBe("%PDF-old drawing");
+    expect(row().payload.pdfVersion).toBeGreaterThan(5);
+    expect(facts(row().payload)).toEqual(finished);
     const parent=()=>cloudState.documents.get(stableSourceKey("document",`workflow_transaction:${transactionNo}`));
     expect(parent()).toMatchObject({status:"completed"});
 
@@ -694,4 +734,54 @@ test("a cancelled bill can be imported again through MCP by a server that never 
     await expect(next.locator("[name=documentNo]")).toHaveValue("CLOUD-AGAIN-1");
     await expect(next.locator("#progress")).toContainText(fresh.steps[0].documentNo);
   } finally {await next.context().close();await restarted.stop()}
+});
+
+for(const restart of [false,true]) test(`a cancellation left pending finishes when repeated${restart?" on another server":""}, then the bill can be imported again`,async({browser,cloudRuntime})=>{
+  test.setTimeout(120000);
+  const token=createTestSession({...cloudRuntime.users.owner,secret:"e2e-test-session-secret-012345678901234567890123"});
+  const {cloudState}=cloudRuntime;
+  let app=cloudRuntime,page;
+  const open=async()=>{
+    const context=await browser.newContext({baseURL:app.baseUrl});
+    await context.addCookies([{name:"sweet_house_session",value:token,url:app.baseUrl}]);
+    page=await context.newPage();
+  };
+  const raw=data=>page.request.post(`${app.baseUrl}api/expense-assistant`,{headers:{"x-expense-key":app.expenseKey},data});
+  const ok=async data=>{const r=await raw(data);expect(r.status(),await r.text()).toBe(200);return r.json()};
+  const bill=(evidenceType)=>({action:"import",templateId:"director_expense_transfer",extraction:{fields:{accountingMonth:"2026-12",expenseDate:"2026-12-01",
+    documentNo:"CLOUD-STUCK-1",vendorName:"Shop",description:"Office paper",requesterName:"Owner",businessPurpose:"Office"},
+    lines:[{description:"Paper",quantity:"1",unitCost:"100",amountBeforeVat:"100",vatAmount:"7"}]},
+    files:[{name:"invoice.png",evidenceType,dataBase64:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}]});
+  const draft=r=>({action:"draft",batchId:r.batchId,revision:r.revision,documentNo:r.documentNo,confirmManual:true});
+  const row=(kind,no)=>cloudState.documents.get(`document:${kind}:${no}`);
+  try {
+    await open();
+    const first=await ok(bill());
+    const old=await ok(draft(first));
+    const child=old.steps.find(step=>step.documentNo);
+    const audits=()=>row(child.documentKind,child.documentNo).payload.statusHistory.filter(entry=>entry.parentCancellation);
+    await new WorkflowTransactionPage(page).open(old.transactionNo);
+    const cancel=()=>new WorkflowTransactionPage(page,old.transactionNo).cancelViaRequest();
+    const untouched=structuredClone(row(child.documentKind,child.documentNo));
+    // The monthly sheet is unreachable, so the first attempt stays pending.
+    expect(await cancel()).toMatchObject({statusCode:202,body:{status:"cancellation_pending"}});
+    expect(row(child.documentKind,child.documentNo).payload.status).toBe("cancelled");
+    expect((await raw(bill("otherEvidence"))).status()).toBe(409);
+    // Cancellations from before this fix left the document itself unchanged in the cloud.
+    if(restart) cloudState.documents.set(`document:${child.documentKind}:${child.documentNo}`,untouched);
+    if(restart) { await page.context().close(); app=await cloudRuntime.restartApp(); await open(); }
+    const requestedAt=row("workflow_transaction",old.transactionNo).payload.cancellation.requestedAt;
+    expect(await cancel()).toMatchObject({statusCode:202,body:{status:"cancellation_pending"}});
+    cloudState.driveCredentials={"google-drive-config":{clientId:"fixture",clientSecret:"fixture",driveBasePath:"workflow"},
+      "google-drive-token":{access_token:"fixture",refresh_token:"fixture",expiresAt:Date.now()+3600000}};
+    for(const result of await Promise.all([cancel(),cancel()])) expect(result).toMatchObject({statusCode:200,body:{status:"cancelled",cancellation:{requestedAt,pendingEffects:[]}}});
+    const settled=structuredClone([...cloudState.documents].map(([key,value])=>[key,value.source_hash]));
+    // Pressing it once more changes nothing.
+    expect(await cancel()).toMatchObject({statusCode:200,body:{status:"cancelled",cancellation:{requestedAt}}});
+    expect([...cloudState.documents].map(([key,value])=>[key,value.source_hash])).toEqual(settled);
+    expect(audits()).toHaveLength(1);
+    const again=await ok(bill("otherEvidence"));
+    expect(again).toMatchObject({state:"needs_review",restartedFrom:{batchId:first.batchId,transactionNo:old.transactionNo}});
+    expect((await ok(draft(again))).transactionNo).not.toBe(old.transactionNo);
+  } finally {await page?.context().close();if(app!==cloudRuntime) await app.stop()}
 });

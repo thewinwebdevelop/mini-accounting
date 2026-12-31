@@ -4,9 +4,16 @@ import { createSupabaseRuntime } from '../fixtures/supabase-runtime.fixture.mjs'
 
 // Every step runs on a new app with an empty local root, like a cold Cloud Run
 // instance, so only Supabase can carry the stock rule and the receipt forward.
-test('goods receipt adds stock once and cancelling returns it across fresh instances', {
-  skip: !process.env.E2E_SUPABASE_CONFIG,
-}, async () => {
+// The first cancellation cannot reach the monthly sheet and stays pending.
+for (const documentKind of ['goods_receipt', 'substitute_receipt']) {
+  for (const planLost of [false, true]) {
+    test(`${documentKind} adds stock once and a repeated cancellation returns it once${planLost ? ' without the saved plan' : ''}`, {
+      skip: !process.env.E2E_SUPABASE_CONFIG,
+    }, () => checkStockWorkflow({ documentKind, planLost }));
+  }
+}
+
+async function checkStockWorkflow({ documentKind, planLost }) {
   const runtime = await createSupabaseRuntime();
   const tag = runtime.runId.replace(/[^a-z0-9]/gi, '').toUpperCase();
   const accountingMonth = '2099-11';
@@ -46,43 +53,74 @@ test('goods receipt adds stock once and cancelling returns it across fresh insta
         templateId: 'stock_no_tax_invoice_company_bank', accountingMonth, title: tag,
       });
       sourceKeys.push(`document:workflow_transaction:${started.transactionNo}`);
-      return { transaction: started, step: started.templateSnapshot.documentSteps.at(-1) };
+      return { transaction: started, step: started.templateSnapshot.documentSteps.find(item => item.documentKind === documentKind) };
     });
-    assert.equal(step.documentKind, 'goods_receipt');
-    assert.equal(step.receivesStock, true);
+    assert.equal(transaction.templateSnapshot.documentSteps.at(-1).receivesStock, true);
+    const transactionRow = `documents?source_key=eq.${encodeURIComponent(sourceKeys[0])}`;
+    if (documentKind === 'substitute_receipt') {
+      // Without the stamp this is a workflow started before goods receipts took over the stock.
+      const [{ payload }] = await runtime.db(`${transactionRow}&select=payload`);
+      for (const item of payload.templateSnapshot.documentSteps) delete item.receivesStock;
+      await runtime.db(transactionRow, { method: 'PATCH', body: { payload } });
+    }
 
+    const line = { stockSkuId: String(stockSku.id), sku: stockSku.sku, description: tag, quantity: '4', unitCost: '50' };
+    const isGoodsReceipt = documentKind === 'goods_receipt';
     const documentNo = await onFreshApp(async app => {
+      // Like the page, load the workflow first.
+      await app.request(`/api/workflow-transactions/${transaction.transactionNo}`);
       const form = new FormData();
       form.set('payload', JSON.stringify({
-        documentKind: 'goods_receipt', accountingMonth, documentDate: receivedDate, receivedDate, title: tag,
-        businessPurpose: 'isolated Supabase stock check', transactionNo: transaction.transactionNo, workflowStepId: step.stepId,
-        lines: [{ stockSkuId: String(stockSku.id), sku: stockSku.sku, description: tag, quantity: '4', unitCost: '50' }],
+        accountingMonth, businessPurpose: 'isolated Supabase stock check', transactionNo: transaction.transactionNo,
+        workflowTemplateId: transaction.workflowTemplateId, workflowStepId: step.stepId, lines: [line],
+        ...(isGoodsReceipt
+          ? { documentKind, documentDate: receivedDate, receivedDate, title: tag }
+          : { receiptType: 'stock_purchase', receiptDate: receivedDate, receiptTitle: tag, payeeName: tag, paymentChannel: 'โอน', paymentReference: tag }),
       }));
-      const saved = await app.request('/api/workflow-documents', { method: 'POST', body: form });
-      sourceKeys.push(`document:goods_receipt:${saved.documentNo}`);
-      return saved.documentNo;
+      if (!isGoodsReceipt) form.set('evidence_paymentSlip', new Blob(['slip'], { type: 'text/plain' }), 'slip.txt');
+      const saved = await app.request(isGoodsReceipt ? '/api/workflow-documents' : '/api/substitute-receipts', { method: 'POST', body: form });
+      const number = isGoodsReceipt ? saved.documentNo : saved.receiptNo;
+      sourceKeys.push(`document:${documentKind}:${number}`);
+      return number;
     });
-    const route = `/api/workflow-documents/goods_receipt/${documentNo}`;
-    await onFreshApp(app => post(app, `${route}/submit`));
+    const route = isGoodsReceipt ? `/api/workflow-documents/goods_receipt/${documentNo}` : `/api/substitute-receipts/${documentNo}`;
+    if (isGoodsReceipt) await onFreshApp(app => post(app, `${route}/submit`));
     await onFreshApp(async app => {
       await post(app, `${route}/approve`);
       assert.equal((await card(app)).movements.length, 0, 'approval alone does not add stock');
     });
 
-    const completed = await onFreshApp(app => post(app, `${route}/complete`));
-    const [movementId] = completed.stockReceipt.movementIds;
+    const receive = app => post(app, `${route}/${isGoodsReceipt ? 'complete' : 'receive-stock'}`, isGoodsReceipt ? {} : { receivedDate });
+    const completed = await onFreshApp(receive);
+    const movementId = isGoodsReceipt ? completed.stockReceipt.movementIds[0] : completed.stockMovements[0].id;
     runtime.track('inventory_stock_movements', 'source_id', movementId);
     await onFreshApp(async app => {
-      await post(app, `${route}/complete`).catch(() => {});
+      await receive(app).catch(() => {});
       const { balance, movements } = await card(app);
-      assert.equal(Number(balance.quantityOnHand), 4, 'completing again does not add stock twice');
+      assert.equal(Number(balance.quantityOnHand), 4, 'receiving again does not add stock twice');
       assert.equal(movements.length, 1);
-      assert.equal(movements[0].referenceType, 'goods_receipt');
+      assert.equal(movements[0].referenceType, documentKind);
       assert.equal(movements[0].referenceNo, documentNo);
       assert.equal(movements[0].movementDate, receivedDate);
     });
 
-    // With the monthly sheet reachable the cancellation finishes at once.
+    const cancel = `/api/workflow-transactions/${transaction.transactionNo}/cancel`;
+    const cancelOnFreshApp = () => onFreshApp(app => post(app, cancel, { confirmed: true }));
+    const assertReturnedOnce = async () => {
+      const { balance, movements } = await onFreshApp(card);
+      assert.equal(Number(balance.quantityOnHand), 0, 'cancelling returns the received stock once');
+      assert.equal(movements.length, 2);
+    };
+    const pending = await cancelOnFreshApp();
+    assert.equal(pending.status, 'cancellation_pending');
+    assert.ok(pending.cancellation.pendingEffects.length && pending.cancellation.pendingEffects.every(effect => effect.type === 'sheet'));
+    await assertReturnedOnce();
+    if (planLost) {
+      const planFile = `document_files?document_source_key=eq.${encodeURIComponent(sourceKeys[0])}&source_key=like.*workflow-cancellation.json`;
+      assert.equal((await runtime.db(planFile, { method: 'DELETE' })).length, 1);
+    }
+
+    // The monthly sheet becomes reachable, so the repeated cancellation can finish.
     assert.deepEqual(await runtime.db('integration_credentials?credential_key=in.(google-drive-config,google-drive-token)'), [],
       'existing Google credentials must not be overwritten');
     runtime.track('integration_credentials', 'credential_key', 'google-drive-config');
@@ -94,16 +132,16 @@ test('goods receipt adds stock once and cancelling returns it across fresh insta
       assert.equal(callback.headers.get('location'), '/google-drive?auth=success');
     });
 
-    const cancel = `/api/workflow-transactions/${transaction.transactionNo}/cancel`;
-    assert.equal((await onFreshApp(app => post(app, cancel, { confirmed: true }))).status, 'cancelled');
-    await onFreshApp(async app => {
-      await post(app, cancel, { confirmed: true }).catch(() => {});
-      const { balance, movements } = await card(app);
-      assert.equal(Number(balance.quantityOnHand), 0, 'cancelling returns the received stock once');
-      assert.equal(movements.length, 2);
-      const reloaded = await app.request(`/api/workflow-transactions/${transaction.transactionNo}`);
-      assert.equal(reloaded.status, 'cancelled');
-    });
+    assert.equal((await cancelOnFreshApp()).status, 'cancelled');
+    await cancelOnFreshApp();
+    await assertReturnedOnce();
+    const reloaded = await onFreshApp(app => app.request(`/api/workflow-transactions/${transaction.transactionNo}`));
+    assert.equal(reloaded.status, 'cancelled');
+    const [{ payload: receipt }] = await runtime.db(`documents?source_key=eq.${encodeURIComponent(sourceKeys[1])}&select=payload`);
+    // A completed goods receipt keeps its status and records the cancellation; a received substitute receipt is voided.
+    assert.equal(receipt.status, isGoodsReceipt ? 'completed' : 'voided');
+    assert.equal(receipt.statusHistory.filter(entry => entry.parentCancellation?.transactionNo === transaction.transactionNo).length, 1,
+      'the receipt records the cancellation once in Supabase');
   } finally {
     if (stockSku) {
       const movements = await runtime.db(`inventory_stock_movements?stock_sku_source_id=eq.${stockSku.id}&select=source_id`);
@@ -124,4 +162,4 @@ test('goods receipt adds stock once and cancelling returns it across fresh insta
     }
     await runtime.stop();
   }
-});
+}

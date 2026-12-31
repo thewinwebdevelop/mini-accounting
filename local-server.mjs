@@ -2,6 +2,7 @@ import { accountingPage, accountingRoutes, withAccountingMenu } from "./accounti
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -62,6 +63,7 @@ const {
   parseMultipartForm,
   refreshWorkflowTransaction,
   refreshWorkflowDocumentCompanySettings,
+  workflowDocumentPdfRefresh,
   saveExpenseDraft,
   saveExpenseSubmission,
   saveSubstituteReceiptDraft,
@@ -302,13 +304,12 @@ const inventoryDataAdapter = createInventoryDataAdapter({
   env: runtimeEnv,
   logger: event => console.warn(`[data-adapter] ${JSON.stringify(event)}`),
 });
-const documentFileSynchronizer = cloudRun
-  ? createDocumentFileSynchronizer({
-    rootDir,
-    client: createSupabaseAdminClient({ url: runtimeEnv.SUPABASE_URL, serviceRoleKey: runtimeEnv.SUPABASE_SERVICE_ROLE_KEY }),
-    storageClient: createSupabaseStorageClient({ url: runtimeEnv.SUPABASE_URL, serviceRoleKey: runtimeEnv.SUPABASE_SERVICE_ROLE_KEY, bucket: runtimeEnv.SUPABASE_STORAGE_BUCKET }),
-  })
-  : null;
+const createCloudDocumentFileSynchronizer = filesRoot => createDocumentFileSynchronizer({
+  rootDir: filesRoot,
+  client: createSupabaseAdminClient({ url: runtimeEnv.SUPABASE_URL, serviceRoleKey: runtimeEnv.SUPABASE_SERVICE_ROLE_KEY }),
+  storageClient: createSupabaseStorageClient({ url: runtimeEnv.SUPABASE_URL, serviceRoleKey: runtimeEnv.SUPABASE_SERVICE_ROLE_KEY, bucket: runtimeEnv.SUPABASE_STORAGE_BUCKET }),
+});
+const documentFileSynchronizer = cloudRun ? createCloudDocumentFileSynchronizer(rootDir) : null;
 const customLabelStorageClient = cloudRun
   ? createSupabaseStorageClient({
     url: runtimeEnv.SUPABASE_URL,
@@ -481,21 +482,24 @@ function takeCloudDocumentSourceHash(documentKind, documentNo) {
   return value;
 }
 
-async function ensureLocalCloudWorkflowTransaction(transactionNo) {
+// `forCancellation` always starts from the cloud copy, and remembers the version
+// of every child document because a cancellation writes them as well.
+async function ensureLocalCloudWorkflowTransaction(transactionNo, { forCancellation = false } = {}) {
   let localRecord = await getWorkflowTransaction(rootDir, transactionNo);
   if (!cloudRun || !documentFileSynchronizer) return localRecord;
 
+  // Read the version before the content: a write in between must fail the later compare-and-swap.
+  const cloudSourceHash = await documentDataAdapter.getSourceHash({ documentKind: "workflow_transaction", documentNo: transactionNo });
   const cloudRecord = await documentDataAdapter.get({
     localResult: localRecord,
     documentKind: "workflow_transaction",
     documentNo: transactionNo,
   });
   if (!cloudRecord) return localRecord;
-  const cloudSourceHash = await documentDataAdapter.getSourceHash({ documentKind: "workflow_transaction", documentNo: transactionNo });
   const localSourceHash = localRecord
     ? documentDataAdapter.buildDocumentCloudRecord({ documentKind: "workflow_transaction", documentNo: transactionNo, payload: localRecord }).sourceHash
     : "";
-  if (!localRecord || (cloudSourceHash && cloudSourceHash !== localSourceHash)) {
+  if (forCancellation || !localRecord || (cloudSourceHash && cloudSourceHash !== localSourceHash)) {
     await documentFileSynchronizer.materialize({ record: cloudRecord });
     await rebuildDocumentIndex(rootDir);
     localRecord = await getWorkflowTransaction(rootDir, transactionNo);
@@ -518,7 +522,14 @@ async function ensureLocalCloudWorkflowTransaction(transactionNo) {
     document.transactionNo || document.payload?.transactionNo || "",
   ).trim() === String(transactionNo).trim());
   for (const document of childDocuments) {
-    await documentFileSynchronizer.materialize({ record: document });
+    let record = document;
+    if (forCancellation) {
+      const identity = { documentKind: document.documentKind, documentNo: document.documentNo };
+      const sourceHash = await documentDataAdapter.getSourceHash(identity);
+      record = await documentDataAdapter.get({ localResult: null, ...identity }) || document;
+      cloudDocumentMutationContext.getStore()?.set(`${identity.documentKind}:${identity.documentNo}`, sourceHash);
+    }
+    await documentFileSynchronizer.materialize({ record });
   }
 
   if (childDocuments.length > 0) await rebuildDocumentIndex(rootDir);
@@ -530,8 +541,12 @@ const cloudWorkflowTransactionPersistenceQueues = new Map();
 function persistCloudWorkflowTransactionMutation(transactionNo, options = {}) {
   if (!cloudRun) return Promise.resolve(null);
   const key = String(transactionNo || "");
+  return inCloudWorkflowTransactionQueue(key, () => persistCloudWorkflowTransactionMutationNow(key, options));
+}
+
+function inCloudWorkflowTransactionQueue(key, work) {
   const previous = cloudWorkflowTransactionPersistenceQueues.get(key) || Promise.resolve();
-  const operation = previous.catch(() => {}).then(() => persistCloudWorkflowTransactionMutationNow(key, options));
+  const operation = previous.catch(() => {}).then(work);
   cloudWorkflowTransactionPersistenceQueues.set(key, operation);
   return operation.finally(() => {
     if (cloudWorkflowTransactionPersistenceQueues.get(key) === operation) cloudWorkflowTransactionPersistenceQueues.delete(key);
@@ -549,12 +564,11 @@ function withWorkflowCancellationSnapshot(transaction, snapshot) {
   };
 }
 
-async function persistCloudWorkflowTransactionMutationNow(transactionNo, { retryMutation, snapshot = null, driveSync } = {}) {
+async function persistCloudWorkflowTransactionMutationNow(transactionNo, { retryMutation, driveSync } = {}) {
   if (!cloudRun) return null;
   let transaction = await getWorkflowTransaction(rootDir, transactionNo);
   let expectedSourceHash = takeCloudDocumentSourceHash("workflow_transaction", transactionNo);
   if (!transaction) throw new Error("ไม่พบธุรกรรม");
-  transaction = withWorkflowCancellationSnapshot(transaction, snapshot);
   for (let attempt = 0; ; attempt += 1) {
     // On a version conflict retain the upload result and merge it into the
     // latest transaction. Retrying the upload could duplicate Drive files.
@@ -579,13 +593,11 @@ async function persistCloudWorkflowTransactionMutationNow(transactionNo, { retry
       await documentFileSynchronizer.materialize({ record: latestCloudRecord });
       await rebuildDocumentIndex(rootDir);
       if (typeof retryMutation === "function") {
-        const retried = await retryMutation();
-        if (retried?.cancellation) snapshot = retried;
+        await retryMutation();
       }
       expectedSourceHash = await documentDataAdapter.getSourceHash({ documentKind: "workflow_transaction", documentNo: transactionNo });
       transaction = await getWorkflowTransaction(rootDir, transactionNo);
       if (!transaction) throw error;
-      transaction = withWorkflowCancellationSnapshot(transaction, snapshot);
     }
   }
 }
@@ -1924,14 +1936,75 @@ async function handleSubstituteReceiptFile(fileRoute, response) {
   }
 }
 
+// On Cloud Run the documents live in Supabase, so an outdated PDF is redrawn
+// from the stored version in a folder of its own and published only when that
+// version is still the current one. Nothing on this server is touched: a save or
+// an approval may be using the shared copy right now. Returns the new bytes, or
+// null when the stored PDF is current. The form and the packet are often opened
+// together, so the queue lets the second one wait for the files of the first.
+function redrawCloudWorkflowDocumentPdf(fileRoute) {
+  return inCloudWorkflowTransactionQueue(`${fileRoute.documentKind}:${fileRoute.documentNo}`, () => redrawCloudWorkflowDocumentPdfNow(fileRoute));
+}
+
+async function redrawCloudWorkflowDocumentPdfNow({ documentKind, documentNo, fileName }) {
+  const identity = { documentKind, documentNo };
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    // Read the version before the content: a write in between must fail the compare-and-swap.
+    const expectedSourceHash = await documentDataAdapter.getSourceHash(identity);
+    const record = await documentDataAdapter.get({ localResult: null, ...identity });
+    if (!record || !await workflowDocumentPdfRefresh(rootDir, record, resolveCompanySettings)) return null;
+    const workDir = await mkdtemp(path.join(tmpdir(), "sweet-house-redraw-"));
+    let redrawn;
+    try {
+      const files = createCloudDocumentFileSynchronizer(workDir);
+      await files.materialize({ record });
+      const missing = (record.rawFiles || []).filter((name) => !existsSync(path.join(workDir, record.folderPath, "raw", name)));
+      if (missing.length) {
+        console.error(`ไม่สร้าง PDF ของ ${documentNo} ใหม่ เพราะไม่พบไฟล์หลักฐาน ${missing.length} ไฟล์`);
+        return null;
+      }
+      await rebuildDocumentIndex(workDir);
+      redrawn = await refreshWorkflowDocumentCompanySettings({ rootDir: workDir, ...identity, companySettingsResolver: resolveCompanySettings });
+      const file = await getWorkflowDocumentFile({ rootDir: workDir, ...identity, section: "pdf", fileName });
+      const bytes = await readFile(file.absolutePath);
+      await createDocumentDataAdapter({
+        env: runtimeEnv,
+        persistFiles: ({ folderPath, sourceHash }) => files.sync({ ...identity, folderPath, sourceHash }),
+      }).save({ ...identity, payload: redrawn.payload, localSave: async () => redrawn, expectedSourceHash });
+      return bytes;
+    } catch (error) {
+      if (error?.code === "DOCUMENT_WRITE_CONFLICT") continue;
+      // The row may be written without its files. Mark it outdated again, or
+      // the old PDF would pass for the new one from now on.
+      if (redrawn) await reopenCloudWorkflowDocumentPdf(identity, redrawn, record.pdfVersion).catch(() => {});
+      console.error(`ไม่สามารถสร้าง PDF ของ ${documentNo} ใหม่ได้: ${error.message}`);
+      return null;
+    } finally {
+      await rm(workDir, { recursive: true, force: true });
+    }
+  }
+  return null;
+}
+
+async function reopenCloudWorkflowDocumentPdf(identity, redrawn, pdfVersion = 0) {
+  const { sourceHash } = documentDataAdapter.buildDocumentCloudRecord({ ...identity, payload: redrawn.payload, result: redrawn });
+  await createDocumentDataAdapter({ env: runtimeEnv }).save({
+    ...identity,
+    payload: { ...redrawn.payload, pdfVersion },
+    localSave: async () => redrawn,
+    expectedSourceHash: sourceHash,
+  });
+}
+
 async function handleWorkflowDocumentFile(fileRoute, response) {
   try {
-    if (fileRoute.section === "pdf") {
-      await ensureLocalCloudDocument({
-        documentKind: fileRoute.documentKind,
-        documentNo: fileRoute.documentNo,
-        localLoad: () => getWorkflowDocument(rootDir, fileRoute.documentKind, fileRoute.documentNo),
-      });
+    const redrawn = cloudRun && fileRoute.section === "pdf" ? await redrawCloudWorkflowDocumentPdf(fileRoute) : null;
+    if (redrawn) {
+      response.writeHead(200, pdfResponseHeaders({ fileName: fileRoute.fileName }));
+      response.end(redrawn);
+      return;
+    }
+    if (fileRoute.section === "pdf" && !cloudRun) {
       await refreshWorkflowDocumentCompanySettings({
         rootDir,
         documentKind: fileRoute.documentKind,
@@ -2523,26 +2596,56 @@ async function handleWorkflowTransactionComplete(transactionNo, request, respons
   }
 }
 
+async function saveCloudWorkflowCancellation(transactionNo, snapshot) {
+  const documentKind = "workflow_transaction";
+  const transaction = withWorkflowCancellationSnapshot(await getWorkflowTransaction(rootDir, transactionNo), snapshot);
+  await documentDataAdapter.save({
+    documentKind,
+    documentNo: transactionNo,
+    payload: transaction,
+    localSave: async () => transaction,
+    expectedSourceHash: takeCloudDocumentSourceHash(documentKind, transactionNo),
+  });
+  const { sourceHash } = documentDataAdapter.buildDocumentCloudRecord({ documentKind, documentNo: transactionNo, payload: transaction });
+  cloudDocumentMutationContext.getStore()?.set(`${documentKind}:${transactionNo}`, sourceHash);
+}
+
+// Every effect can be repeated, so after a version conflict the cancellation
+// simply continues from what the cloud holds now. The queue keeps a second click
+// from reloading the documents while the first one is changing them.
+function cancelCloudWorkflowTransaction(options) {
+  return inCloudWorkflowTransactionQueue(options.transactionNo, () => cancelCloudWorkflowTransactionNow(options));
+}
+
+async function cancelCloudWorkflowTransactionNow(options) {
+  const { transactionNo } = options;
+  for (let attempt = 0; ; attempt += 1) {
+    await ensureLocalCloudWorkflowTransaction(transactionNo, { forCancellation: true });
+    try {
+      const result = await cancelWorkflowTransaction({
+        ...options,
+        publishState: snapshot => saveCloudWorkflowCancellation(transactionNo, snapshot),
+        persistChild: ({ documentKind, documentNo, payload }) => persistCloudDocumentMutation({
+          documentKind, documentNo, result: payload, localLoad: async () => payload,
+        }),
+      });
+      await saveCloudWorkflowCancellation(transactionNo, result);
+      return result;
+    } catch (error) {
+      if (error?.code !== "DOCUMENT_WRITE_CONFLICT" || attempt >= 4) throw error;
+    }
+  }
+}
+
 async function handleWorkflowTransactionCancel(transactionNo, request, response) {
   try {
-    await ensureLocalCloudWorkflowTransaction(transactionNo);
     const body = await readJsonBody(request);
-    const result = await cancelWorkflowTransaction({
+    const result = await (cloudRun ? cancelCloudWorkflowTransaction : cancelWorkflowTransaction)({
       rootDir,
       inventoryCloudRepository,
       transactionNo,
       confirmed: body.confirmed,
       cancelledBy: actorForRequest(request, body.cancelledBy),
-    });
-    await persistCloudWorkflowTransactionMutation(transactionNo, {
-      snapshot: result,
-      retryMutation: () => cancelWorkflowTransaction({
-        rootDir,
-        inventoryCloudRepository,
-        transactionNo,
-        confirmed: body.confirmed,
-        cancelledBy: actorForRequest(request, body.cancelledBy),
-      }),
     });
     const statusCode = result.httpStatus || 200;
     sendJson(response, statusCode, { ...omitAbsolutePathsFromWorkflowTransactionResponse(result, request), ...(result.code ? { code: result.code } : {}) });

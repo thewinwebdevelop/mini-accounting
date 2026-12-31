@@ -51,15 +51,12 @@ function createFileAdapter({ rootDir, env = process.env, client, storageClient, 
     try {
       // The original local-file migration stores `file:<relative-path>`,
       // while runtime document uploads store `file:<relative-path>:<sha256>`
-      // so multiple content versions can coexist. Try the legacy exact key,
-      // then the versioned key prefix used by createDocumentFileSynchronizer.
-      const exactRoute = `/rest/v1/storage_migration_records?migration_name=eq.${encodeURIComponent(STORAGE_MIGRATION_NAME)}&source_key=eq.${encodeURIComponent(identity.sourceKey)}&limit=1`;
-      let rows = await supabaseRequest(adminClient, exactRoute);
-      if (!Array.isArray(rows) || rows.length === 0) {
-        const versionedSourceKey = `${identity.sourceKey}:*`;
-        const versionedRoute = `/rest/v1/storage_migration_records?migration_name=eq.${encodeURIComponent(STORAGE_MIGRATION_NAME)}&source_key=like.${encodeURIComponent(versionedSourceKey)}&order=migrated_at.desc&limit=1`;
-        rows = await supabaseRequest(adminClient, versionedRoute);
-      }
+      // so multiple content versions can coexist. A runtime upload is always
+      // newer than the migrated copy, so the newest one wins and the migrated
+      // copy answers only when the file was never written again.
+      const route = filter => `/rest/v1/storage_migration_records?migration_name=eq.${encodeURIComponent(STORAGE_MIGRATION_NAME)}&source_key=${filter}&limit=1`;
+      let rows = await supabaseRequest(adminClient, route(`like.${encodeURIComponent(`${identity.sourceKey}:*`)}&order=migrated_at.desc`));
+      if (!Array.isArray(rows) || rows.length === 0) rows = await supabaseRequest(adminClient, route(`eq.${encodeURIComponent(identity.sourceKey)}`));
       const record = Array.isArray(rows) ? rows[0] : null;
       if (!record) {
         if (fallbackOnCloudError) return localRead();

@@ -212,3 +212,40 @@ test('assistant PDF import persists evidence with the Supabase-supported media k
   assert.equal((await intakeStore.get(result.files[0].id)).mediaKind, 'pdf');
   assert.equal((await c.importAssistant({ body: input, actor })).batch.id, result.batch.id);
 });
+
+// Bytes after the PNG end marker keep the synthetic files distinct.
+const file = (n, evidenceType, evidenceSteps) => ({ name: `${n}.png`, evidenceType, evidenceSteps, dataBase64: Buffer.concat([Buffer.from(png, 'base64'), Buffer.from([n])]).toString('base64') });
+test('the main invoice is the tax invoice, else the receipt, else none', async t => {
+  for (const [types, expected] of [
+    [['vendorPaymentSlip', 'receipt', 'fullTaxInvoice'], '3.png'],
+    [['businessEvidence', 'receipt'], '2.png'],
+    [['vendorPaymentSlip', 'otherEvidence'], undefined],
+    // The web form asks for the invoice first and does not ask for a category.
+    [[undefined, undefined], '1.png']
+  ]) {
+    const { c } = fixture(t);
+    const { batch, files } = await c.importAssistant({ body: { ...body(), files: types.map((type, i) => file(i + 1, type)) }, actor });
+    assert.equal(files.find(f => f.id === batch.primaryEvidenceId)?.name, expected);
+  }
+});
+test('choosing the main invoice, or none, keeps what was read and reviewed', async t => {
+  const { c, scans } = fixture(t);
+  const { batch, files } = await c.importAssistant({ body: { ...body(), files: [file(1, 'vendorPaymentSlip'), file(2, 'otherEvidence')] }, actor });
+  assert.deepEqual(files.map(f => f.evidenceLabel), ['สลิปจ่ายเงินให้ผู้ขาย', 'หลักฐานประกอบอื่น']);
+  const id = batch.id;
+  const call = (action, data) => c.api({ id, action, method: 'POST', actor, body: data });
+  // Blank does not stop the review, with or without the field.
+  let b = (await call('review', { expectedRevision: batch.revision, edits: { vendorName: 'Edited' }, primaryEvidenceId: '' })).batch;
+  b = (await call('review', { expectedRevision: b.revision, edits: { vendorName: 'Edited' } })).batch;
+  assert.equal(b.state, 'ready');
+  for (const primaryEvidenceId of [files[1].id, '']) {
+    const m = await call('primary', { expectedRevision: b.revision, primaryEvidenceId });
+    assert.equal(m.batch.primaryEvidenceId, primaryEvidenceId);
+    assert.equal(m.batch.state, 'ready');
+    assert.equal(m.edits.vendorName, 'Edited');
+    assert.deepEqual(m.batch.extractedContext, batch.extractedContext);
+    b = m.batch;
+  }
+  await assert.rejects(() => call('primary', { expectedRevision: b.revision, primaryEvidenceId: 'other' }), { statusCode: 400 });
+  assert.equal(scans(), 0);
+});

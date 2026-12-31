@@ -10,6 +10,19 @@ const fail = (statusCode, message) => {
     code: 'LINE_WORKFLOW_STATE_ERROR'
   });
 };
+// The file the invoice data belongs to: a tax invoice, else a receipt. Files without
+// a category (LINE, web import) are sent invoice first. Empty when none can be one.
+function defaultPrimary({ evidenceIds, evidenceTypes = {} }) {
+  const first = type => evidenceIds.find(id => evidenceTypes[id] === type);
+  return first('fullTaxInvoice') || first('receipt') || first(undefined) || '';
+}
+// The default follows the files until someone chooses, or the data is confirmed.
+function primaryAfter(b, next) {
+  const current = b.primaryEvidenceId || '';
+  // Batches from before the choice was recorded: neither default means it was chosen.
+  const chosen = b.primaryChosen ?? ![b.evidenceIds[0] || '', defaultPrimary(b)].includes(current);
+  return chosen || b.confirmedRevision !== undefined ? current : defaultPrimary(next);
+}
 // Puts files on workflow steps and returns the changed fields. A file is known by
 // its content, so sending it again replaces its category and steps. Steps in
 // lockedStepIds already have a document: what is on them stays, nothing is added.
@@ -35,7 +48,7 @@ function placeEvidence(b, { files, lockedStepIds = [], maxFiles }) {
     evidenceTypes[id] = f.evidenceType;
     evidenceSteps[id] = all.filter(s => locked.includes(s) || f.stepIds.includes(s));
   }
-  return { evidenceIds, evidenceHashes, evidenceTypes, evidenceSteps };
+  return { evidenceIds, evidenceHashes, evidenceTypes, evidenceSteps, primaryEvidenceId: primaryAfter(b, { evidenceIds, evidenceTypes }) };
 }
 const key = s => JSON.stringify([s.channelId, s.conversationId, s.lineUserId]);
 function transition(state, method, a) {
@@ -135,7 +148,7 @@ function transition(state, method, a) {
         const b = get(a.id);
         if (b.revision !== a.expectedRevision) fail(409, 'ข้อมูลเปลี่ยนแล้ว กรุณาโหลดใหม่');
         if (b.confirmedRevision !== undefined) fail(409, 'ยืนยันรายการแล้ว');
-        const allowed = ['state', 'templateChoices', 'templateSnapshot', 'evidenceIds', 'primaryEvidenceId', 'extractedContext', 'reviewedContext', 'error'];
+        const allowed = ['state', 'templateChoices', 'templateSnapshot', 'evidenceIds', 'primaryEvidenceId', 'primaryChosen', 'extractedContext', 'reviewedContext', 'error'];
         if (Object.keys(a.patch).some(k => !allowed.includes(k))) fail(400, 'Invalid field');
         return update(b, a.patch);
       }
@@ -146,12 +159,14 @@ function transition(state, method, a) {
         b.evidenceHashes ||= [];
         if (b.evidenceHashes.includes(a.hash)) return b;
         if (b.evidenceIds.length >= a.maxFiles) fail(400, 'เกินจำนวนไฟล์ที่รับได้');
+        const evidenceIds = [...b.evidenceIds, a.evidenceId];
+        const evidenceTypes = a.evidenceType ? { ...b.evidenceTypes, [a.evidenceId]: a.evidenceType } : b.evidenceTypes;
         return update(b, {
-          evidenceIds: [...b.evidenceIds, a.evidenceId],
+          evidenceIds,
           evidenceHashes: [...b.evidenceHashes, a.hash],
-          ...(a.evidenceType ? { evidenceTypes: { ...b.evidenceTypes, [a.evidenceId]: a.evidenceType } } : {}),
+          ...(evidenceTypes ? { evidenceTypes } : {}),
           ...(a.stepIds ? { evidenceSteps: { ...b.evidenceSteps, [a.evidenceId]: a.stepIds } } : {}),
-          primaryEvidenceId: b.primaryEvidenceId || a.evidenceId
+          primaryEvidenceId: primaryAfter(b, { evidenceIds, evidenceTypes })
         });
       }
     case 'placeEvidence':

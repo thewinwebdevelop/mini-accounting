@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createLocalLineWorkflowStore } from '../forms/line-workflow-store.logic.js';
+import { placeEvidence } from '../forms/line-workflow-state.logic.js';
 function fixture(t) {
   const rootDir = mkdtempSync(join(tmpdir(), 'line-workflow-'));
   const store = createLocalLineWorkflowStore({
@@ -368,4 +369,20 @@ test('old scan result does not overwrite restarted collection', t => {
     }
   });
   assert.equal(store.get(b.id).state, 'collecting');
+});
+
+test('the default main invoice follows added files until it is chosen or confirmed', () => {
+  const base = { state: 'needs_review', templateSnapshot: { documentSteps: [{ stepId: 's' }] },
+    evidenceIds: ['slip', 'bill'], evidenceHashes: ['h1', 'h2'], evidenceTypes: { slip: 'vendorPaymentSlip', bill: 'receipt' }, primaryEvidenceId: 'bill' };
+  const add = (b, evidenceType = 'fullTaxInvoice', hash = 'h3') =>
+    placeEvidence({ ...base, ...b }, { files: [{ evidenceId: 'tax', hash, evidenceType, stepIds: ['s'] }], maxFiles: 9 }).primaryEvidenceId;
+  assert.equal(add({}), 'tax');
+  assert.equal(add({}, 'otherEvidence'), 'bill');
+  // Correcting a category counts too.
+  assert.equal(add({}, 'otherEvidence', 'h2'), '');
+  // Batches from before this rule always had the first file.
+  assert.equal(add({ primaryEvidenceId: 'slip' }), 'tax');
+  assert.equal(add({ primaryChosen: true }), 'bill');
+  assert.equal(add({ primaryChosen: true, primaryEvidenceId: '' }), '');
+  assert.equal(add({ confirmedRevision: 3 }), 'bill');
 });

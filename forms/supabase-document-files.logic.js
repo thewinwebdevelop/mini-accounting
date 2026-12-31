@@ -1,5 +1,5 @@
 const crypto = require("node:crypto");
-const { mkdir, readdir, readFile, stat, writeFile } = require("node:fs/promises");
+const { mkdir, readdir, readFile, rename, rm, stat, writeFile } = require("node:fs/promises");
 const path = require("node:path");
 const { supabaseRequest } = require("./supabase.logic.js");
 const { downloadStorageObject, storageObjectPath, uploadStorageObject } = require("./supabase-storage.logic.js");
@@ -140,6 +140,26 @@ function createDocumentFileSynchronizer({
     }
   }
 
+  // The cancellation plan says which effects are done, so a repeat on any server
+  // must continue from the cloud copy and not from a leftover local one. A plan
+  // older than an already cancelled row is ignored; the row is right by itself.
+  async function restoreCancellationPlan({ dataDir, folderPath, rows, status }) {
+    const target = path.join(dataDir, "workflow-cancellation.json");
+    const row = (Array.isArray(rows) ? rows : []).find(({ source_key: key }) => key === `document_file:${folderPath}/data/workflow-cancellation.json`);
+    const body = row && Buffer.from(await downloadObject(storageClient, String(row.object_path || "")));
+    if (!body || (status === "cancelled" && JSON.parse(body.toString("utf8")).status !== "cancelled")) {
+      await rm(target, { force: true });
+      return;
+    }
+    const temporary = `${target}.${crypto.randomUUID()}.tmp`;
+    try {
+      await writeFile(temporary, body);
+      await rename(temporary, target);
+    } finally {
+      await rm(temporary, { force: true });
+    }
+  }
+
   async function materialize({ rootDir: targetRootDir = rootDir, record = {} }) {
     const folderPath = String(record.folderPath || "");
     const { folder } = assertDocumentFolder(targetRootDir, folderPath);
@@ -167,6 +187,10 @@ function createDocumentFileSynchronizer({
         !["sourceKey", "sourceHash"].includes(key) && (key !== "ownerUserId" || value)
       )));
     await writeFile(path.join(dataDir, documentPayloadFileName(documentKind)), `${JSON.stringify(documentPayload, null, 2)}\n`, "utf8");
+
+    if (documentKind === "workflow_transaction") {
+      await restoreCancellationPlan({ dataDir, folderPath, rows, status: documentPayload.status });
+    }
 
     for (const row of Array.isArray(rows) ? rows : []) {
       const objectPath = String(row.object_path || "");

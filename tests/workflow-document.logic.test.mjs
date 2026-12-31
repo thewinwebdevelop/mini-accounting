@@ -18,8 +18,8 @@ test("lightweight workflow documents expose required standalone kinds", () => {
   ]);
 });
 
-test("workflow document PDF version advances after the VAT label renderer fix", () => {
-  assert.equal(docLogic.WORKFLOW_DOCUMENT_PDF_VERSION, 5);
+test("workflow document PDF version advances after the evidence type fix", () => {
+  assert.equal(docLogic.WORKFLOW_DOCUMENT_PDF_VERSION, 6);
 });
 
 test("buildWorkflowDocumentPayload preserves the server-bound owner user id", () => {
@@ -1019,6 +1019,19 @@ test("stock cost voucher preserves approved buyer details and checks that eviden
       ...identity, companySettingsResolver: async () => ({ ...company, address: "ที่อยู่ล่าสุด" }),
     });
     assert.equal(refreshed.payload.company.address, company.address);
+
+    // A PDF from an older renderer is redrawn, and only the PDF: what was approved stays.
+    const jsonPath = join(rootDir, refreshed.folderPath, "data", "workflow-document.json");
+    const pdfDir = join(rootDir, refreshed.folderPath, "pdf");
+    const pdfPath = join(pdfDir, (await readdir(pdfDir))[0]);
+    const finished = JSON.parse(await readFile(jsonPath, "utf8"));
+    await writeFile(jsonPath, JSON.stringify({ ...finished, pdfVersion: 5 }));
+    await writeFile(pdfPath, "old");
+    await serverLogic.refreshWorkflowDocumentCompanySettings({
+      ...identity, companySettingsResolver: async () => ({ ...company, address: "ที่อยู่ล่าสุด" }),
+    });
+    assert.deepEqual(JSON.parse(await readFile(jsonPath, "utf8")), finished);
+    assert.equal((await readFile(pdfPath)).subarray(0, 5).toString(), "%PDF-");
   } finally {
     await rm(rootDir, { recursive: true, force: true });
   }
