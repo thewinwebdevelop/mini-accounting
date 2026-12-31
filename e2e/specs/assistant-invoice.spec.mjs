@@ -1,8 +1,9 @@
 import { DatabaseSync } from 'node:sqlite';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createTestSession, sessionCookie } from '../fixtures/auth.fixture.mjs';
 import { test, expect } from '../fixtures/playwright.fixture.mjs';
+import { WorkflowTransactionPage } from '../pages/workflow.page.mjs';
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAIAAAADnC86AAAATElEQVR4nO3NsQHAMAzDMIf//+yu0QPMUOEBnN2dF3iyTmMRZnZrrMGrUmMNXpUaa/Cq1FiDV6XGGrwqNdbgVamxBq9KjTV41fw8/gCD6wNNCJl4CAAAAABJRU5ErkJggg==', 'base64');
 const extraction = {
   fields: {
@@ -367,4 +368,58 @@ test('each step on the web keeps only the files assigned to it', async ({ ownerP
   await page.goto(`/workflow-document?documentKind=payment_voucher&documentNo=${third.documentNo}`);
   await page.reload();
   await expect(page.locator('#existingEvidenceFiles a')).toHaveText(['reimbursementslip_001.png']);
+});
+
+test('expense MCP imports the same bill again only after its workflow is cancelled', async ({ ownerPage: page, localApp }) => {
+  test.setTimeout(120000);
+  const post = data => page.request.post('/api/expense-assistant', { headers: { 'x-expense-key': localApp.expenseKey }, data });
+  const ok = async data => {
+    const response = await post(data);
+    expect(response.status(), await response.text()).toBe(200);
+    return response.json();
+  };
+  const files = types => types.map((evidenceType, i) => ({ name: `bill-${i}.png`, evidenceType, dataBase64: Buffer.concat([png, Buffer.from([i])]).toString('base64') }));
+  const bill = types => ({ action: 'import', templateId: 'director_expense_transfer', files: files(types),
+    extraction: { ...extraction, fields: { ...extraction.fields, documentNo: 'MCP-AGAIN' } } });
+  const draft = r => ok({ action: 'draft', documentNo: r.documentNo, batchId: r.batchId, revision: r.revision, confirmManual: true });
+  const wrong = bill([undefined, undefined]);
+  const right = bill(['receipt', 'otherEvidence']);
+
+  const first = await ok(wrong);
+  const old = await draft(first);
+  // Still in use: other data is refused and the same data returns the same review.
+  expect((await post(right)).status()).toBe(409);
+  expect((await ok(wrong)).transactionNo).toBe(old.transactionNo);
+
+  const workflow = new WorkflowTransactionPage(page);
+  await workflow.open(old.transactionNo);
+  await workflow.cancelWithConfirmation();
+  // The first attempt can stay pending on the monthly sheet. Until it is finished nothing starts over.
+  if ((await ok({ action: 'status', batchId: first.batchId })).workflowStatus === 'cancellation_pending') {
+    expect((await post(right)).status()).toBe(409);
+    await mkdir(join(localApp.rootDir, 'config'), { recursive: true });
+    await writeFile(join(localApp.rootDir, 'config', 'google-drive-config.json'), JSON.stringify({ clientId: 'fixture-client', clientSecret: 'fixture-secret' }));
+    await writeFile(join(localApp.rootDir, 'config', 'google-drive-token.json'), JSON.stringify({ refresh_token: 'fixture-refresh', access_token: 'fixture-access', expiresAt: Date.now() + 3600000 }));
+    expect(await workflow.cancelViaRequest()).toMatchObject({ statusCode: 200, body: { status: 'cancelled' } });
+  }
+  expect(await ok({ action: 'status', batchId: first.batchId })).toMatchObject({ workflowStatus: 'cancelled' });
+
+  // Two requests at once still make one new review.
+  const [a, b] = await Promise.all([ok(right), ok(right)]);
+  expect(b.batchId).toBe(a.batchId);
+  expect(a.batchId).not.toBe(first.batchId);
+  expect(a).toMatchObject({ state: 'needs_review', restartedFrom: { batchId: first.batchId, transactionNo: old.transactionNo } });
+  expect(a.transactionNo).toBeUndefined();
+  expect(a.evidence.map(e => e.evidenceType)).toEqual(['receipt', 'otherEvidence']);
+  const next = await draft(a);
+  expect(next.transactionNo).not.toBe(old.transactionNo);
+  expect((await ok(right)).transactionNo).toBe(next.transactionNo);
+  expect((await post(wrong)).status()).toBe(409);
+
+  await page.goto(a.reviewUrl);
+  await page.reload();
+  await expect(page.locator('[name=documentNo]')).toHaveValue('MCP-AGAIN');
+  await expect(page.locator('#progress')).toContainText(next.steps[0].documentNo);
+  // The cancelled one keeps its own record.
+  expect(await ok({ action: 'status', batchId: first.batchId })).toMatchObject({ workflowStatus: 'cancelled', transactionNo: old.transactionNo });
 });

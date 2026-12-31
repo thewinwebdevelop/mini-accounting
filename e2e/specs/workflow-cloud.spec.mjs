@@ -652,3 +652,46 @@ test("automatic invoice workflow renders every PDF with the company saved in Sup
       expect(cloudState.documents.get(stableSourceKey("document",`${step.documentKind}:${step.documentNo}`)).payload).toMatchObject({status:"completed",company});
   } finally {await context.close()}
 });
+
+test("a cancelled bill can be imported again through MCP by a server that never saw it",async({browser,cloudRuntime})=>{
+  test.setTimeout(120000);
+  const token=createTestSession({...cloudRuntime.users.owner,secret:"e2e-test-session-secret-012345678901234567890123"});
+  const open=async app=>{
+    const ctx=await browser.newContext({baseURL:app.baseUrl});
+    await ctx.addCookies([{name:"sweet_house_session",value:token,url:app.baseUrl}]);
+    return ctx.newPage();
+  };
+  const raw=(p,app,data)=>p.request.post(`${app.baseUrl}api/expense-assistant`,{headers:{"x-expense-key":app.expenseKey},data});
+  const ok=async(...args)=>{const r=await raw(...args);expect(r.status(),await r.text()).toBe(200);return r.json()};
+  const bill=evidenceType=>({action:"import",templateId:"director_expense_transfer",extraction:{fields:{accountingMonth:"2026-12",expenseDate:"2026-12-01",
+    documentNo:"CLOUD-AGAIN-1",vendorName:"Shop",description:"Office paper",requesterName:"Owner",businessPurpose:"Office"},
+    lines:[{description:"Paper",quantity:"1",unitCost:"100",amountBeforeVat:"100",vatAmount:"7"}]},
+    files:[{name:"invoice.png",evidenceType,dataBase64:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}]});
+  const draft=r=>({action:"draft",batchId:r.batchId,revision:r.revision,documentNo:r.documentNo,confirmManual:true});
+  const page=await open(cloudRuntime);
+  let first,old;
+  try {
+    first=await ok(page,cloudRuntime,bill());
+    old=await ok(page,cloudRuntime,draft(first));
+    expect((await raw(page,cloudRuntime,bill("otherEvidence"))).status()).toBe(409);
+    const transaction=new WorkflowTransactionPage(page);
+    await transaction.open(old.transactionNo);
+    // With the monthly sheet reachable the cancellation finishes at once.
+    cloudRuntime.cloudState.driveCredentials={"google-drive-config":{clientId:"fixture",clientSecret:"fixture",driveBasePath:"workflow"},
+      "google-drive-token":{access_token:"fixture",refresh_token:"fixture",expiresAt:Date.now()+3600000}};
+    expect(await transaction.cancelWithConfirmation()).toMatchObject({status:"cancelled"});
+  } finally {await page.context().close()}
+  const restarted=await cloudRuntime.restartApp();
+  const next=await open(restarted);
+  try {
+    const again=await ok(next,restarted,bill("otherEvidence"));
+    expect(again).toMatchObject({state:"needs_review",restartedFrom:{batchId:first.batchId,transactionNo:old.transactionNo}});
+    const fresh=await ok(next,restarted,draft(again));
+    expect(fresh.transactionNo).not.toBe(old.transactionNo);
+    expect((await ok(next,restarted,bill("otherEvidence"))).transactionNo).toBe(fresh.transactionNo);
+    await next.goto(again.reviewUrl);
+    await next.reload();
+    await expect(next.locator("[name=documentNo]")).toHaveValue("CLOUD-AGAIN-1");
+    await expect(next.locator("#progress")).toContainText(fresh.steps[0].documentNo);
+  } finally {await next.context().close();await restarted.stop()}
+});

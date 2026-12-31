@@ -148,6 +148,17 @@ async function stepAction({actor,approver,body,view,workflow}) {
   return answer({sync:await owner.syncWorkflow({batch,target:action === "sync_drive" ? "drive" : "sheet"})});
 }
 
+function importId(actor,parts) {
+  const hex = createHash("sha256").update(JSON.stringify(["expense-mcp",actor.userId,...parts])).digest("hex");
+  return [hex.slice(0,8),hex.slice(8,12),"4"+hex.slice(13,16),"8"+hex.slice(17,20),hex.slice(20,32)].join("-");
+}
+
+// Cancelling a workflow changes its transaction, not the batch that started it.
+async function batchStatus({workflow,actor,batch}) {
+  if (batch.state === "cancelled" || !batch.transactionNo) return batch.state;
+  return (await workflow.native(actor).workflowStatus({batch})).workflowStatus;
+}
+
 async function expenseAssistant({actor,body,workflow,templates,profile,approver}) {
   const {action,batchId:id} = body;
   const active = async () => (await templates()).filter(t=>t.active!==false);
@@ -171,18 +182,30 @@ async function expenseAssistant({actor,body,workflow,templates,profile,approver}
         extraction.lines.some(l=>l.stockSkuId)) reject(400,"ระบุเลขบิล ผู้ขาย และรายการรายจ่ายที่ไม่รับสต๊อก");
     const identity = [fields.taxId?.trim() || fields.vendorName.trim(),fields.documentNo.trim()].map(s=>s.normalize().toUpperCase());
     // Stable per owner and invoice, independent of filenames, retries and transport sessions.
-    const hex = createHash("sha256").update(JSON.stringify(["expense-mcp",actor.userId,...identity])).digest("hex");
-    const requestId = [hex.slice(0,8),hex.slice(8,12),"4"+hex.slice(13,16),"8"+hex.slice(17,20),hex.slice(20,32)].join("-");
-    const existing = await workflow.store.findExpenseInvoice({actor,documentNo:identity[1]});
-    if (existing && existing.importRequestId !== requestId) {
-      return {existing:true,batchId:existing.id,state:existing.state,transactionNo:existing.transactionNo,
-        reviewUrl:"/line-workflow-review?batchId="+existing.id,warning:"เลขบิลซ้ำ ตรวจผู้ขายและชุดเดิมก่อนดำเนินการ"};
+    // Once a workflow is cancelled the next id follows from its batch, so repeats and
+    // simultaneous requests still meet in the same new batch.
+    const {store} = workflow;
+    let requestId = importId(actor,identity);
+    let own = await store.findAssistantImport({actor,requestId});
+    let restartedFrom;
+    while (own) {
+      const status = await batchStatus({workflow,actor,batch:own});
+      if (status === "cancellation_pending") reject(409,"รายการเดิมยังยกเลิกไม่เสร็จ ยกเลิกให้สำเร็จบนหน้าเว็บก่อนนำเข้าใหม่");
+      if (status !== "cancelled") break;
+      restartedFrom = {batchId:own.id,transactionNo:own.transactionNo};
+      requestId = importId(actor,[...identity,own.id]);
+      own = await store.findAssistantImport({actor,requestId});
+    }
+    if (!own) for (const other of await store.findExpenseInvoices({actor,documentNo:identity[1]})) {
+      if (await batchStatus({workflow,actor,batch:other}) === "cancelled") continue;
+      return {existing:true,batchId:other.id,state:other.state,transactionNo:other.transactionNo,
+        reviewUrl:"/line-workflow-review?batchId="+other.id,warning:"เลขบิลซ้ำ ตรวจผู้ขายและชุดเดิมก่อนดำเนินการ"};
     }
     const view = await workflow.importAssistant({actor,body:{requestId,templateId,extraction,files}}).catch(error=>{
-      if (error.statusCode !== 409 || !existing || existing.state === "collecting") throw error;
-      reject(409,`บิลนี้นำเข้าแล้วด้วยข้อมูลหรือไฟล์ที่ไม่ตรงกับครั้งนี้ ชุดเดิมคือ batchId ${existing.id} ตรวจด้วย expense_status หากต้องเพิ่มไฟล์หรือเปลี่ยนขั้นของไฟล์ให้ใช้ expense_add_evidence`);
+      if (error.statusCode !== 409 || !own || own.state === "collecting") throw error;
+      reject(409,`บิลนี้นำเข้าแล้วด้วยข้อมูลหรือไฟล์ที่ไม่ตรงกับครั้งนี้ ชุดเดิมคือ batchId ${own.id} ตรวจด้วย expense_status หากต้องเพิ่มไฟล์หรือเปลี่ยนขั้นของไฟล์ให้ใช้ expense_add_evidence`);
     });
-    return summary(view);
+    return {...summary(view),...(restartedFrom && {restartedFrom})};
   }
   const deciding = OWNER_ACTIONS.includes(action);
   if (!["status","draft","evidence",...STEP_ACTIONS].includes(action) && !deciding || !/^[a-f0-9-]{36}$/.test(id)) reject(400,"คำสั่งไม่ถูกต้อง");
