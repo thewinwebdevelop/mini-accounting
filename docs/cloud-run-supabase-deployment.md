@@ -44,62 +44,19 @@ Supabase secret/service key ใช้เฉพาะ backend เท่านั�
 ส่งไปใน LINE Mini App; Supabase เองจัดประเภท key นี้สำหรับ server-side code:
 <https://supabase.com/docs/guides/getting-started/api-keys>
 
-## 3. Deploy จาก repository
+## 3. อัปเดต production
 
-```bash
-gcloud run deploy sweet-house \
-  --source . \
-  --region asia-southeast1 \
-  --allow-unauthenticated \
-  --set-env-vars CLOUD_RUN=1,NODE_ENV=production,SWEET_HOUSE_AUTH_MODE=line,SUPABASE_URL=https://YOUR_PROJECT.supabase.co,SUPABASE_STORAGE_BUCKET=sweet-house-files,LINE_INTAKE_BACKEND=supabase,DATA_BACKEND=supabase-read,DATA_BACKEND_DOCUMENTS=supabase-read,DATA_BACKEND_INVENTORY=supabase-read,DATA_BACKEND_FILES=supabase-read \
-  --set-secrets SUPABASE_SERVICE_ROLE_KEY=sweet-house-supabase-secret:latest,SWEET_HOUSE_SESSION_SECRET=sweet-house-session-secret:latest
-```
+หลัง merge ให้ใช้ worktree ของ commit ล่าสุดใน origin/v.2.0.0 แล้วรัน
+`./scripts/release-production.sh` เมื่อได้รับอนุญาต deploy เท่านั้น
+สคริปต์จะตรวจ HEAD และสาขาบนเซิร์ฟเวอร์ สร้าง image จาก git archive
+และปัก startup probe ตาม commit ก่อนทดสอบรุ่นที่ยังไม่รับ traffic
+หากสาขาหรือรุ่นที่รับ traffic เปลี่ยนระหว่างทางให้ตรวจใหม่ก่อนรันอีกครั้ง
+หากตรวจหลังสลับไม่ผ่าน สคริปต์จะย้อน traffic เฉพาะเมื่อรุ่นที่เพิ่งปล่อยยังรับ 100%
 
-ถ้า project ใช้ Artifact Registry อยู่แล้ว สามารถ build image เองจาก
-`Dockerfile` แล้ว deploy ด้วย `gcloud run deploy --image ...` ได้เช่นกัน
-
-หลัง deploy ให้ดึง URL:
-
-```bash
-SERVICE_URL="$(gcloud run services describe sweet-house --region asia-southeast1 --format='value(status.url)')"
-curl -fsS "$SERVICE_URL/api/healthz"
-```
-
-ตั้งค่า origin ให้ตรงกับ URL จริง แล้ว deploy/update service อีกครั้ง:
-
-```bash
-gcloud run services update sweet-house \
-  --region asia-southeast1 \
-  --update-env-vars APP_PUBLIC_ORIGIN="$SERVICE_URL",LINE_INTAKE_MINI_APP_URL="$SERVICE_URL/line-intake",GOOGLE_OAUTH_REDIRECT_URI="$SERVICE_URL/api/google-drive/oauth2callback",SWEET_HOUSE_COOKIE_SECURE=1
-```
-
-Google Drive OAuth config/token ที่บันทึกหรือ refresh ผ่านแอปจะเก็บในตาราง
-`integration_credentials` ของ Supabase ซึ่งให้เฉพาะ service role เข้าถึงได้
-`GOOGLE_DRIVE_CONFIG_JSON` และ `GOOGLE_DRIVE_TOKEN_JSON` จาก Secret Manager
-ยังใช้เป็นค่าเริ่มต้นได้เมื่อยังไม่มีข้อมูลในตาราง โดยไม่เขียนลง filesystem ของ Cloud Run
-
-`/api/healthz` จะตอบโดยไม่ต้อง login เพื่อใช้เป็น startup/readiness probe; Cloud
-Run รองรับ HTTP health check endpoint โดยตรง:
-<https://cloud.google.com/run/docs/configuring/healthchecks>
-
-## 3.1 ทางเลือก: build image ด้วย Cloud Build
-
-ถ้าเครื่อง local ไม่มี Docker daemon ให้ใช้ Cloud Build แทน:
-
-```bash
-IMAGE="asia-southeast1-docker.pkg.dev/YOUR_GCP_PROJECT/sweet-house/sweet-house:$(date +%Y%m%d%H%M%S)"
-gcloud builds submit . \
-  --config cloudbuild.yaml \
-  --substitutions="_IMAGE=$IMAGE"
-gcloud run deploy sweet-house \
-  --image "$IMAGE" \
-  --region asia-southeast1 \
-  --allow-unauthenticated
-```
-
-ไฟล์ `deploy/cloud-run.service.yaml` เป็น template สำหรับ deploy แบบ YAML
-พร้อม startup probe และ Secret Manager references; ให้แทนค่าที่ขึ้นต้นด้วย
-`REPLACE_` ก่อนใช้ `gcloud run services replace`.
+ห้าม deploy production จากไดเรกทอรีในเครื่องหรือใช้ latest เป็นเป้าของ traffic
+การเปลี่ยน probe หรือใช้ YAML ทับทั้งบริการอาจทำให้การป้องกันรุ่นเก่าหายไป
+รักษาค่า GOOGLE_EXPENSE_FOLDER_YYYY และการเชื่อม Secret Manager เดิม
+ใช้ /api/healthz ดูรุ่นที่รับ request และ /api/healthz/release/<commit> ตรวจ build ที่อนุมัติ
 
 ## 4. ตั้งค่า LINE
 
