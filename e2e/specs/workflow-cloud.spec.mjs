@@ -5,6 +5,7 @@ import { WorkflowDocumentPage } from "../pages/workflow-document.page.mjs";
 import { ExpenseRequestPage } from "../pages/expense-request.page.mjs";
 import { checkCompletedStockCostVoucher, checkStockCostPaymentVoucher } from "../pages/stock-cost-payment-voucher.flow.mjs";
 import { createTestSession } from "../fixtures/auth.fixture.mjs";
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
@@ -595,10 +596,49 @@ test("expense MCP runs the whole loop, approves only the reviewed version and su
     expect(storedFiles(voucher.document)).toEqual(["refund-slip.png"]);
     await isPdf(voucher.document,restarted,next);
     expect(voucher.document).toMatchObject({documentKind:"payment_voucher",status:"pending_approval",payeeName:"Owner",expenseVendorName:"Real Shop"});
-    const end=await on(approveBody(voucher.document));
+
+    // Pretend an older release drew the voucher: old bytes, old version number.
+    const voucherKey=stableSourceKey("document",`payment_voucher:${voucher.document.documentNo}`);
+    const row=()=>cloudState.documents.get(voucherKey);
+    const makeOutdated=()=>{
+      const payload={...row().payload,pdfVersion:5};
+      cloudState.documents.set(voucherKey,{...row(),payload,source_hash:canonicalHash(payload)});
+      const name=voucher.document.pdfFiles[0].fileName;
+      for(const file of [...cloudState.documentFiles.values(),...cloudState.storageMigrationRecords.values()].filter(x=>x.object_path?.endsWith(name)||x.source_key.includes(`/${name}`))){
+        const entry=[...cloudState.storageObjects].find(([path])=>decodeURIComponent(path).endsWith(file.object_path));
+        const old=Buffer.from("%PDF-old drawing");
+        entry[1].body=old;
+        for(const field of ["sha256","source_sha256"]) if(field in file) file[field]=createHash("sha256").update(old).digest("hex");
+        if("byte_size" in file) file.byte_size=old.length;
+      }
+    };
+    const pdfOnWeb=()=>new WorkflowDocumentPage(next,"payment_voucher",voucher.document.documentNo).pdfBody();
+    const facts=({pdfVersion,...payload})=>payload;
+    makeOutdated();
+    const stale=(await on({action:"review"})).document;
+    const waitingPayload=structuredClone(facts(row().payload));
+    const redrawn=await pdfOnWeb();
+    expect(redrawn.subarray(0,16).toString()).not.toBe("%PDF-old drawing");
+    expect(row().payload.pdfVersion).toBeGreaterThan(5);
+    expect(facts(row().payload)).toEqual(waitingPayload);
+    expect((await pdfOnWeb()).equals(redrawn)).toBe(true);
+    // The owner reviewed another PDF, so that review no longer approves anything.
+    expect((await raw(next,restarted,approveBody(stale))).status()).toBe(409);
+    expect(row().payload.status).toBe("pending_approval");
+    const current=(await on({action:"review"})).document;
+    expect(current.reviewToken).not.toBe(stale.reviewToken);
+    await isPdf(current,restarted,next);
+    const end=await on(approveBody(current));
     expect(end.continueError).toBeUndefined();
     expect(end).toMatchObject({workflowStatus:"completed",completedSteps:3,nextAction:"ask_sync",googleSheet:"not_synced",googleDrive:"not_synced"});
     expect(googleCalls(restarted)).toHaveLength(0);
+    // A finished voucher gets its new PDF without any change to what was approved.
+    const finished=structuredClone(facts(row().payload));
+    expect(finished.status).toBe("completed");
+    makeOutdated();
+    expect((await pdfOnWeb()).subarray(0,16).toString()).not.toBe("%PDF-old drawing");
+    expect(row().payload.pdfVersion).toBeGreaterThan(5);
+    expect(facts(row().payload)).toEqual(finished);
     const parent=()=>cloudState.documents.get(stableSourceKey("document",`workflow_transaction:${transactionNo}`));
     expect(parent()).toMatchObject({status:"completed"});
 

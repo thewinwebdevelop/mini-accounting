@@ -429,11 +429,32 @@ def evidence_rows(payload):
     return rows
 
 
+# Evidence categories of the lightweight workflow documents, which store their
+# files by category without a label. The A-codes are the expense request's
+# (EVIDENCE_LABELS in forms/expense-request.logic.js); the last three belong to
+# the stock-cost voucher and late transfer slips. The web form's single upload
+# field has no category, so its files stay "-".
+WORKFLOW_EVIDENCE_LABELS = {
+    "receipt": "A1: ใบเสร็จรับเงิน",
+    "fullTaxInvoice": "A2: ใบกำกับภาษีเต็มรูป",
+    "vendorPaymentSlip": "A3: สลิปจ่ายเงินให้ผู้ขาย",
+    "reimbursementSlip": "A4: สลิปโอนคืนพนักงาน / หลักฐานบริษัทจ่ายตรง",
+    "businessEvidence": "A5: รูปสินค้า / หลักฐานการใช้งานจริง",
+    "otherEvidence": "A6: หลักฐานประกอบอื่น",
+    "costSummary": "ใบสรุปค่าสินค้าประจำรอบ",
+    "transferSlip": "สลิปโอนเงิน",
+    "signedVoucher": "ใบสำคัญจ่ายฉบับลงชื่อ",
+}
+
+
 def raw_file_ref(payload, file_name):
     evidence = payload.get("evidence") or {}
     for item in evidence.values():
         if file_name in (item.get("files") or []):
             return f"{item.get('ref', '-')}: {item.get('label', '-')}"
+    for key, files in (payload.get("evidenceFiles") or {}).items():
+        if any(isinstance(item, dict) and item.get("storedName") == file_name for item in files or []):
+            return WORKFLOW_EVIDENCE_LABELS.get(key, "-")
     return "-"
 
 

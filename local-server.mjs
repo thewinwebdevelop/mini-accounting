@@ -2,6 +2,7 @@ import { accountingPage, accountingRoutes, withAccountingMenu } from "./accounti
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -62,6 +63,7 @@ const {
   parseMultipartForm,
   refreshWorkflowTransaction,
   refreshWorkflowDocumentCompanySettings,
+  workflowDocumentPdfRefresh,
   saveExpenseDraft,
   saveExpenseSubmission,
   saveSubstituteReceiptDraft,
@@ -301,13 +303,12 @@ const inventoryDataAdapter = createInventoryDataAdapter({
   env: runtimeEnv,
   logger: event => console.warn(`[data-adapter] ${JSON.stringify(event)}`),
 });
-const documentFileSynchronizer = cloudRun
-  ? createDocumentFileSynchronizer({
-    rootDir,
-    client: createSupabaseAdminClient({ url: runtimeEnv.SUPABASE_URL, serviceRoleKey: runtimeEnv.SUPABASE_SERVICE_ROLE_KEY }),
-    storageClient: createSupabaseStorageClient({ url: runtimeEnv.SUPABASE_URL, serviceRoleKey: runtimeEnv.SUPABASE_SERVICE_ROLE_KEY, bucket: runtimeEnv.SUPABASE_STORAGE_BUCKET }),
-  })
-  : null;
+const createCloudDocumentFileSynchronizer = filesRoot => createDocumentFileSynchronizer({
+  rootDir: filesRoot,
+  client: createSupabaseAdminClient({ url: runtimeEnv.SUPABASE_URL, serviceRoleKey: runtimeEnv.SUPABASE_SERVICE_ROLE_KEY }),
+  storageClient: createSupabaseStorageClient({ url: runtimeEnv.SUPABASE_URL, serviceRoleKey: runtimeEnv.SUPABASE_SERVICE_ROLE_KEY, bucket: runtimeEnv.SUPABASE_STORAGE_BUCKET }),
+});
+const documentFileSynchronizer = cloudRun ? createCloudDocumentFileSynchronizer(rootDir) : null;
 const customLabelStorageClient = cloudRun
   ? createSupabaseStorageClient({
     url: runtimeEnv.SUPABASE_URL,
@@ -1932,14 +1933,75 @@ async function handleSubstituteReceiptFile(fileRoute, response) {
   }
 }
 
+// On Cloud Run the documents live in Supabase, so an outdated PDF is redrawn
+// from the stored version in a folder of its own and published only when that
+// version is still the current one. Nothing on this server is touched: a save or
+// an approval may be using the shared copy right now. Returns the new bytes, or
+// null when the stored PDF is current. The form and the packet are often opened
+// together, so the queue lets the second one wait for the files of the first.
+function redrawCloudWorkflowDocumentPdf(fileRoute) {
+  return inCloudWorkflowTransactionQueue(`${fileRoute.documentKind}:${fileRoute.documentNo}`, () => redrawCloudWorkflowDocumentPdfNow(fileRoute));
+}
+
+async function redrawCloudWorkflowDocumentPdfNow({ documentKind, documentNo, fileName }) {
+  const identity = { documentKind, documentNo };
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    // Read the version before the content: a write in between must fail the compare-and-swap.
+    const expectedSourceHash = await documentDataAdapter.getSourceHash(identity);
+    const record = await documentDataAdapter.get({ localResult: null, ...identity });
+    if (!record || !await workflowDocumentPdfRefresh(rootDir, record, resolveCompanySettings)) return null;
+    const workDir = await mkdtemp(path.join(tmpdir(), "sweet-house-redraw-"));
+    let redrawn;
+    try {
+      const files = createCloudDocumentFileSynchronizer(workDir);
+      await files.materialize({ record });
+      const missing = (record.rawFiles || []).filter((name) => !existsSync(path.join(workDir, record.folderPath, "raw", name)));
+      if (missing.length) {
+        console.error(`ไม่สร้าง PDF ของ ${documentNo} ใหม่ เพราะไม่พบไฟล์หลักฐาน ${missing.length} ไฟล์`);
+        return null;
+      }
+      await rebuildDocumentIndex(workDir);
+      redrawn = await refreshWorkflowDocumentCompanySettings({ rootDir: workDir, ...identity, companySettingsResolver: resolveCompanySettings });
+      const file = await getWorkflowDocumentFile({ rootDir: workDir, ...identity, section: "pdf", fileName });
+      const bytes = await readFile(file.absolutePath);
+      await createDocumentDataAdapter({
+        env: runtimeEnv,
+        persistFiles: ({ folderPath, sourceHash }) => files.sync({ ...identity, folderPath, sourceHash }),
+      }).save({ ...identity, payload: redrawn.payload, localSave: async () => redrawn, expectedSourceHash });
+      return bytes;
+    } catch (error) {
+      if (error?.code === "DOCUMENT_WRITE_CONFLICT") continue;
+      // The row may be written without its files. Mark it outdated again, or
+      // the old PDF would pass for the new one from now on.
+      if (redrawn) await reopenCloudWorkflowDocumentPdf(identity, redrawn, record.pdfVersion).catch(() => {});
+      console.error(`ไม่สามารถสร้าง PDF ของ ${documentNo} ใหม่ได้: ${error.message}`);
+      return null;
+    } finally {
+      await rm(workDir, { recursive: true, force: true });
+    }
+  }
+  return null;
+}
+
+async function reopenCloudWorkflowDocumentPdf(identity, redrawn, pdfVersion = 0) {
+  const { sourceHash } = documentDataAdapter.buildDocumentCloudRecord({ ...identity, payload: redrawn.payload, result: redrawn });
+  await createDocumentDataAdapter({ env: runtimeEnv }).save({
+    ...identity,
+    payload: { ...redrawn.payload, pdfVersion },
+    localSave: async () => redrawn,
+    expectedSourceHash: sourceHash,
+  });
+}
+
 async function handleWorkflowDocumentFile(fileRoute, response) {
   try {
-    if (fileRoute.section === "pdf") {
-      await ensureLocalCloudDocument({
-        documentKind: fileRoute.documentKind,
-        documentNo: fileRoute.documentNo,
-        localLoad: () => getWorkflowDocument(rootDir, fileRoute.documentKind, fileRoute.documentNo),
-      });
+    const redrawn = cloudRun && fileRoute.section === "pdf" ? await redrawCloudWorkflowDocumentPdf(fileRoute) : null;
+    if (redrawn) {
+      response.writeHead(200, pdfResponseHeaders({ fileName: fileRoute.fileName }));
+      response.end(redrawn);
+      return;
+    }
+    if (fileRoute.section === "pdf" && !cloudRun) {
       await refreshWorkflowDocumentCompanySettings({
         rootDir,
         documentKind: fileRoute.documentKind,

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeInvoiceExtraction, buildReviewedWorkflowContext, validateReviewedWorkflowContext } from '../forms/line-workflow-review.logic.js';
+import { normalizeInvoiceExtraction, buildReviewedWorkflowContext, validateReviewedWorkflowContext, evidenceKeyForStep, evidenceHeading } from '../forms/line-workflow-review.logic.js';
 test('scalar OCR is backward compatible and zero differs from missing', () => {
   const a = normalizeInvoiceExtraction({
     fields: {
@@ -89,4 +89,15 @@ test('inconsistent reviewed quantity/unit price and base amount is rejected befo
     },
     mode: 'automatic'
   }).errors.some(x => x.includes('คูณ')));
+});
+
+test('a file is filed under its real category, and one without a category claims none', () => {
+  const batch = { evidenceTypes: { slip: 'reimbursementSlip', tax: 'fullTaxInvoice' } };
+  assert.equal(evidenceKeyForStep(batch, 'slip', 'payment_voucher'), 'reimbursementSlip');
+  assert.equal(evidenceHeading('payment_voucher', 'fullTaxInvoice'), 'A2 ใบกำกับภาษีเต็มรูป');
+  assert.equal(evidenceKeyForStep(batch, 'plain', 'payment_voucher'), 'evidence');
+  assert.equal(evidenceHeading('payment_voucher', 'evidence'), '-');
+  // An expense request cannot be submitted without a receipt.
+  assert.equal(evidenceKeyForStep(batch, 'plain', 'expense_request'), 'receipt');
+  assert.equal(evidenceHeading('payment_voucher', 'transferSlip'), 'สลิปโอนเงิน');
 });

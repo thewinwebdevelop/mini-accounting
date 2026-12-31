@@ -2970,16 +2970,14 @@ function stockCostCompanyIsLocked(payload) {
 // ID text. Refresh the artifact lazily when its PDF is opened; this also makes
 // a company-settings change take effect for existing documents without asking
 // the user to edit and resave every document one by one.
+// An approved stock-cost voucher keeps the buyer details it was approved with.
 async function refreshWorkflowDocumentCompanySettings({ rootDir, documentKind, documentNo, companySettingsResolver }) {
   return withWorkflowDocumentMutation(rootDir, documentKind, documentNo, async () => {
     const record = await getWorkflowDocument(rootDir, documentKind, documentNo);
     if (!record) throw new Error("ไม่พบเอกสาร");
-    if (stockCostCompanyIsLocked(record.payload)) return record;
 
-    const company = normalizeWorkflowCompanySettings(typeof companySettingsResolver === "function" ? await companySettingsResolver() : await getCompanySettings(rootDir));
-    const currentCompany = normalizeWorkflowCompanySettings(record.payload?.company);
-    if (JSON.stringify(currentCompany) === JSON.stringify(company)
-      && record.payload?.pdfVersion === WORKFLOW_DOCUMENT_PDF_VERSION) return record;
+    const company = await workflowDocumentPdfRefresh(rootDir, record.payload, companySettingsResolver);
+    if (!company) return record;
 
     const payload = {
       ...record.payload,
@@ -2990,6 +2988,14 @@ async function refreshWorkflowDocumentCompanySettings({ rootDir, documentKind, d
     await withWorkflowMutationGate(rootDir, payload.transactionNo, () => writeWorkflowDocumentFiles(rootDir, payload));
     return getWorkflowDocument(rootDir, documentKind, documentNo);
   });
+}
+
+// The company to draw a stored document's PDF with, or null when its PDF is current.
+async function workflowDocumentPdfRefresh(rootDir, payload = {}, companySettingsResolver) {
+  const currentVersion = payload.pdfVersion === WORKFLOW_DOCUMENT_PDF_VERSION;
+  if (stockCostCompanyIsLocked(payload)) return currentVersion ? null : payload.company || {};
+  const company = normalizeWorkflowCompanySettings(typeof companySettingsResolver === "function" ? await companySettingsResolver() : await getCompanySettings(rootDir));
+  return currentVersion && JSON.stringify(normalizeWorkflowCompanySettings(payload.company)) === JSON.stringify(company) ? null : company;
 }
 
 async function buildWorkflowDocumentRecord(rootDir, folderPath) {
@@ -4949,6 +4955,19 @@ async function generatePacketPdfSafely(packetGenerator, { transaction, childDocu
   }
 }
 
+// The packet repeats each child's own audit PDF, so a child still drawn by an
+// older renderer is redrawn first, with the company it already carries.
+async function refreshOutdatedChildPdfs(rootDir, childDocuments) {
+  for (const { documentKind, documentNo, pdfVersion, company } of childDocuments) {
+    if (!LIGHTWEIGHT_DOCUMENT_KINDS.includes(documentKind) || pdfVersion === WORKFLOW_DOCUMENT_PDF_VERSION) continue;
+    try {
+      await refreshWorkflowDocumentCompanySettings({ rootDir, documentKind, documentNo, companySettingsResolver: async () => company });
+    } catch (error) {
+      console.error(`ไม่สามารถสร้าง PDF ของ ${documentNo} ใหม่ได้: ${error.message}`);
+    }
+  }
+}
+
 // regeneratePacket defaults to true so every existing direct caller (tests,
 // and any future caller that doesn't pass it) keeps today's behavior
 // unchanged: refresh derives+persists progress *and* regenerates the packet.
@@ -5012,6 +5031,7 @@ async function refreshWorkflowTransaction({
   // pdfFiles.
   let packetResult = { ok: true };
   if (regeneratePacket) {
+    await refreshOutdatedChildPdfs(rootDir, childDocuments);
     const absoluteFolderPath = path.join(rootDir, updated.folderPath);
     packetResult = await generatePacketPdfSafely(packetGenerator, {
       transaction: updated,
@@ -5158,6 +5178,7 @@ async function completeWorkflowTransaction({
 
   const formattedChildDocuments = childDocuments.map(formatWorkflowChildDocumentForResponse);
   const absoluteFolderPath = path.join(rootDir, updated.folderPath);
+  await refreshOutdatedChildPdfs(rootDir, childDocuments);
   const packetResult = await generatePacketPdfSafely(packetGenerator, {
     transaction: updated,
     childDocuments: formattedChildDocuments,
@@ -5680,5 +5701,6 @@ module.exports = {
   syncWorkflowTransactionToDrive,
   syncWorkflowTransactionToSheets,
   refreshWorkflowDocumentCompanySettings,
+  workflowDocumentPdfRefresh,
   writeWorkflowDocumentFiles,
 };
