@@ -107,7 +107,7 @@ export async function createSupabaseRuntime({ configPath = process.env.E2E_SUPAB
       LINE_VERIFY_URL: `${mock.baseUrls.line}/oauth2/v2.1/verify`, LINE_CONTENT_BASE_URL: mock.baseUrls.line,
       SWEET_HOUSE_E2E_MOVEMENT_DATE: movementDate || '',
       LINE_REPLY_URL: `${mock.baseUrls.line}/v2/bot/message/reply`, LINE_OCR_PROVIDER: 'http', LINE_OCR_API_KEY: 'e2e-key', LINE_OCR_API_URL: mock.baseUrls.ocr,
-      GOOGLE_API_BASE_URL: mock.baseUrls.google, GOOGLE_OAUTH_TOKEN_URL: `${mock.baseUrls.google}/token` };
+      GOOGLE_API_BASE_URL: mock.baseUrls.google, GOOGLE_SHEETS_API_BASE_URL: mock.baseUrls.google, GOOGLE_OAUTH_TOKEN_URL: `${mock.baseUrls.google}/token` };
     const app = await createAppServer({ env, rootDir, mockBaseUrl: mock.baseUrls.supabase, supabase: { url: proxyUrl, serviceRoleKey } });
     apps.push(app);
     return { ...app, cookie: `${SESSION_NAME}=${token}`, request: async (route, { method = 'GET', body, headers = {} } = {}) => {
