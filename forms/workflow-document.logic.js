@@ -258,14 +258,51 @@ function validateStockCostPayee(data) {
 function validateStockCostCompletion(data) {
   if (!isStockCostSettlement(data)) return [];
   const errors = validateStockCostPayee(data);
-  const date = cleanText(data.paymentDate);
-  const parsedDate = new Date(date);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== date) {
-    errors.push("ระบุวันที่โอนเงินจริง");
-  }
+  if (!isCalendarDate(cleanText(data.paymentDate))) errors.push("ระบุวันที่โอนเงินจริง");
   for (const [key, label] of Object.entries(STOCK_COST_EVIDENCE)) {
     if (!data.evidenceFiles?.[key]?.some((file) => file.storedName && file.size > 0)) errors.push(`แนบ${label}`);
   }
+  return errors;
+}
+
+function isCalendarDate(date) {
+  const parsed = new Date(date);
+  return /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date;
+}
+
+function bangkokToday(now = Date.now()) {
+  return new Date(now + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+// What a goods receipt adds to stock. The company is not VAT registered, so it
+// cannot claim input VAT back: the cost of the goods is the full amount paid
+// for the line, VAT included, before any withholding tax.
+function goodsReceiptStockLines(payload = {}) {
+  return (Array.isArray(payload.lines) ? payload.lines : []).map((rawLine) => {
+    const line = normalizeLine(rawLine);
+    return {
+      stockSkuId: line.stockSkuId,
+      quantity: line.quantity,
+      unitCost: line.quantity ? money(Math.round(toCents(line.lineTotal) / line.quantity)) : "0.00",
+      note: line.description,
+    };
+  });
+}
+
+// Only for a goods receipt that adds stock (see WorkflowLogic.stockReceivingStep).
+function validateGoodsReceiptStock(payload = {}, today = bangkokToday()) {
+  const errors = [];
+  const receivedDate = cleanText(payload.receivedDate);
+  if (!isCalendarDate(receivedDate)) errors.push("ระบุวันที่รับสินค้าจริง");
+  else if (receivedDate > today) errors.push("วันที่รับสินค้าจริงต้องไม่เป็นวันในอนาคต");
+  const lines = goodsReceiptStockLines(payload);
+  if (!lines.length) errors.push("เพิ่มรายการที่รับอย่างน้อย 1 รายการ");
+  lines.forEach((line, index) => {
+    const prefix = `รายการ ${index + 1}: `;
+    if (!/^[1-9]\d*$/.test(line.stockSkuId)) errors.push(prefix + "เลือก Stock SKU ที่รับเข้าคลัง");
+    if (line.quantity <= 0) errors.push(prefix + "ระบุจำนวนที่รับจริงมากกว่า 0");
+    if (toCents(line.unitCost) <= 0) errors.push(prefix + "ระบุราคาต่อหน่วยมากกว่า 0 เพื่อใช้เป็นต้นทุนสต๊อก");
+  });
   return errors;
 }
 
@@ -339,6 +376,7 @@ function buildWorkflowDocumentPayload(data = {}, options = {}) {
       stockCostSettlement: true,
       paymentDate: cleanText(data.paymentDate),
     } : {}),
+    ...(documentKind === "goods_receipt" ? { receivedDate: cleanText(data.receivedDate) } : {}),
     businessPurpose: cleanText(data.businessPurpose),
     transactionNo: cleanText(data.transactionNo),
     workflowTemplateId: cleanText(data.workflowTemplateId),
@@ -380,7 +418,7 @@ function formatWorkflowDocumentMarkdown(payload = {}) {
 ชื่อนิติบุคคล: ${company.legalName || ""}
 เลขประจำตัวผู้เสียภาษี: ${company.taxId || ""}
 สำนักงานใหญ่/สาขา: ${company.branch || ""}
-วันที่เอกสาร: ${payload.documentDate || ""}
+วันที่เอกสาร: ${payload.documentDate || ""}${payload.receivedDate ? "\nวันที่รับสินค้าจริง: " + payload.receivedDate : ""}
 ชื่อเอกสาร: ${payload.title || ""}
 เลขที่ธุรกรรม (Transaction): ${payload.transactionNo || ""}
 ผู้ขอ/ผู้จัดทำ: ${payload.requesterName || ""}
@@ -423,7 +461,9 @@ const WorkflowDocumentLogic = {
   buildVendorSnapshot,
   buildWorkflowDocumentRawFileName,
   formatWorkflowDocumentMarkdown,
+  goodsReceiptStockLines,
   sanitizeEvidenceKey,
+  validateGoodsReceiptStock,
   validateWorkflowDocumentPayload,
   validateStockCostCompletion,
 };

@@ -7,7 +7,7 @@ import { SubstituteReceiptPage } from "../pages/substitute-receipt.page.mjs";
 import { WorkflowTemplatePage, WorkflowTransactionPage, WorkflowTransactionsPage } from "../pages/workflow.page.mjs";
 
 test.describe("inventory journeys", () => {
-  test("persists category, product, parent/child SKU and images while enforcing duplicate and inactive rules", async ({ authenticatedPage, localApp }, testInfo) => {
+  test("persists category, product, parent/child SKU and images while enforcing duplicate and inactive rules", async ({ ownerPage: authenticatedPage, localApp }, testInfo) => {
     const inventory = new InventoryPage(authenticatedPage, localApp);
     const master = await inventory.createMaster({ suffix: `${testInfo.workerIndex}-${Date.now()}`, childCount: 2 });
 
@@ -112,7 +112,7 @@ test.describe("inventory journeys", () => {
     expect(reversedCard.movements.map((movement) => movement.movementType)).toEqual(["purchase_in", "adjustment_out"]);
   });
 
-  test("supports search/category/status filters and parent/all-SKU grouped views", async ({ authenticatedPage, localApp }, testInfo) => {
+  test("supports search/category/status filters and parent/all-SKU grouped views", async ({ ownerPage: authenticatedPage, localApp }, testInfo) => {
     const inventory = new InventoryPage(authenticatedPage, localApp);
     const master = await inventory.createMaster({ suffix: `${testInfo.workerIndex}-${Date.now()}`, childCount: 2 });
     await inventory.receivePurchaseIn({ stockSkuId: master.children[0].id, quantity: "2", unitCost: "100", referenceType: "manual", referenceNo: `FILTER-${Date.now()}` });

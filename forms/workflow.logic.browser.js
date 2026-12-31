@@ -651,6 +651,12 @@ function renderWorkflowPacketLink(link, transaction) {
   }
 }
 
+// Every step before the goods receipt is done, so only the delivery is missing.
+function isWaitingForGoods(transaction) {
+  const step = window.WorkflowLogic?.stockReceivingStep?.(transaction);
+  return !!step && transaction.status === "in_progress" && transaction.currentStepId === step.stepId;
+}
+
 function renderWorkflowProgress(container, transaction) {
   if (!container) return;
   const steps = transaction.steps || [];
@@ -659,7 +665,7 @@ function renderWorkflowProgress(container, transaction) {
     return;
   }
   const completedCount = steps.filter((step) => step.workflowStatus === "completed").length;
-  container.textContent = `${transactionStatusLabel(transaction.status)} — เสร็จสิ้นแล้ว ${completedCount} จาก ${steps.length} ขั้นตอน`;
+  container.textContent = `${transactionStatusLabel(transaction.status)} — เสร็จสิ้นแล้ว ${completedCount} จาก ${steps.length} ขั้นตอน${isWaitingForGoods(transaction) ? " · จ่ายแล้ว รอรับของเข้าคลัง" : ""}`;
 }
 
 function renderChecklist(list, template, transaction, childDocuments) {
@@ -671,7 +677,8 @@ function renderChecklist(list, template, transaction, childDocuments) {
     const fragment = template.content.cloneNode(true);
     const row = fragment.querySelector(".checklist-item");
     row.querySelector(".step-order").textContent = String(index + 1);
-    row.querySelector(".step-label").textContent = documentKindLabelFor(step.documentKind);
+    row.querySelector(".step-label").textContent = documentKindLabelFor(step.documentKind)
+      + (window.WorkflowLogic?.stockReceivingStep?.(transaction)?.stepId === step.stepId ? " (เพิ่มสต๊อกเมื่ออนุมัติ)" : "");
 
     const workflowStatusEl = row.querySelector(".workflow-status");
     workflowStatusEl.className = `status workflow-status ${step.workflowStatus || ""}`.trim();

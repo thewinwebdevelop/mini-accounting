@@ -90,3 +90,23 @@ test('inconsistent reviewed quantity/unit price and base amount is rejected befo
     mode: 'automatic'
   }).errors.some(x => x.includes('คูณ')));
 });
+
+test('automatic stock workflow with a goods receipt adds stock there and rejects a future date', () => {
+  const template = { documentSteps: [
+    { stepId: 'a', documentKind: 'substitute_receipt', receiptType: 'stock_purchase' },
+    { stepId: 'b', documentKind: 'goods_receipt' }
+  ] };
+  const review = receivedDate => validateReviewedWorkflowContext({
+    context: buildReviewedWorkflowContext({ edits: {
+      vendorName: 'Vendor', requesterName: 'Owner', businessPurpose: 'Purchase', documentNo: 'I',
+      accountingMonth: '2026-11', expenseDate: '2026-11-19', receivedDate,
+      lines: [{ stockSkuId: '1', sku: 'A', description: 'Product', quantity: '2', unitCost: '50', amountBeforeVat: '100', vatAmount: '0', withholdingTax: '0' }]
+    } }),
+    template,
+    mode: 'automatic'
+  });
+  assert.deepEqual(review('2026-11-20').errors, []);
+  assert.deepEqual(review('2026-11-20').effects, ['substitute_receipt', 'goods_receipt (รับสินค้าเข้าคลัง)']);
+  assert.match(review('').errors.join(), /วันที่รับสินค้าจริง/);
+  assert.match(review('2999-01-01').errors.join(), /อนาคต/);
+});

@@ -195,6 +195,31 @@ test('inventory movements, reservations, bundles, image metadata and reports per
       runtime.track('inventory_stock_movement_reversals', 'original_movement_source_id', row.originalMovementId);
     }
 
+    const goodsReceiptNo = 'GR-2199-12-9876';
+    const goodsReceiptInput = {
+      stockSkuId: stockSku.id, movementType: 'purchase_in', quantity: 2, unitCost: 2,
+      movementDate, referenceType: 'goods_receipt', referenceNo: goodsReceiptNo,
+      idempotencyKey: `goods_receipt:${runtime.runId}:step-004:0`,
+    };
+    const [goodsMovement] = await inventory.applyStockMovements([goodsReceiptInput]);
+    movementIds.add(goodsMovement.id);
+    runtime.track('inventory_stock_movements', 'source_id', goodsMovement.id);
+    await assert.rejects(inventory.applyStockMovements([{ ...goodsReceiptInput, referenceNo: 'GR-2199-12-9877' }]),
+      error => error.code === 'IDEMPOTENCY_CONFLICT', 'a second goods receipt of the same step cannot add stock');
+    const goodsReversalRequest = {
+      referenceType: 'goods_receipt', referenceNo: goodsReceiptNo,
+      cancellationReference: 'workflow_transaction:TXN-2199-12-9877',
+      reversalDate: movementDate, expectedOriginalMovementIds: [Number(goodsMovement.id)],
+    };
+    const goodsReversal = await inventory.reversePurchaseInMovementsByReference(goodsReversalRequest);
+    assert.equal(goodsReversal.status, 'reversed');
+    for (const row of goodsReversal.reversals) {
+      movementIds.add(row.reversalMovementId);
+      runtime.track('inventory_stock_movements', 'source_id', row.reversalMovementId);
+      runtime.track('inventory_stock_movement_reversals', 'original_movement_source_id', row.originalMovementId);
+    }
+    assert.equal((await inventory.reversePurchaseInMovementsByReference(goodsReversalRequest)).status, 'already_reversed');
+
     const detail = await app.request(`/api/inventory/products/${product.id}/detail`);
     assert.equal(detail.product.imagePath, imagePath);
     assert.equal(detail.children.some(row => String(row.id) === String(stockSku.id)), true);

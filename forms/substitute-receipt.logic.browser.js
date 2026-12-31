@@ -29,6 +29,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     mutationInFlight: false,
     modalOpen: false,
     legacyReadOnly: false,
+    receivesStockAtGoodsReceipt: false,
   };
 
   const queryDraftId = new URLSearchParams(location.search).get("draftId");
@@ -394,6 +395,9 @@ window.addEventListener("DOMContentLoaded", async () => {
   function applyReceiptTypeState() {
     const isStockPurchase = form.elements.receiptType.value === "stock_purchase";
     stockReceiptNotice.style.display = isStockPurchase ? "block" : "none";
+    if (state.receivesStockAtGoodsReceipt) {
+      stockReceiptNotice.textContent = "ใบนี้บันทึกการซื้อเท่านั้น สต๊อกจะเพิ่มเมื่อได้รับของจริงและอนุมัติใบรับของในขั้นตอนสุดท้ายของ Workflow";
+    }
     lineItems.querySelectorAll(".stock-line").forEach((row) => {
       const stockField = row.querySelector("[data-stock-only-field]");
       const select = row.querySelector('select[name="stockSkuId"]');
@@ -416,7 +420,21 @@ window.addEventListener("DOMContentLoaded", async () => {
   function availableActions() {
     return lifecycleLogic.availableDocumentActions("substitute_receipt", state.status, {
       receiptType: form.elements.receiptType.value,
+      receivesStockAtGoodsReceipt: state.receivesStockAtGoodsReceipt,
     });
+  }
+
+  // Which document adds the stock is written on the workflow transaction. On a
+  // failed read the page keeps the earlier buttons; the server decides anyway.
+  async function loadStockReceivingRule(transactionNo) {
+    if (!transactionNo || !window.WorkflowLogic?.stockReceivingStep) return;
+    try {
+      const transaction = await api(`/api/workflow-transactions/${encodeURIComponent(transactionNo)}`);
+      state.receivesStockAtGoodsReceipt = !!window.WorkflowLogic.stockReceivingStep(transaction);
+    } catch {
+      return;
+    }
+    setReceiptState(state.status);
   }
 
   function setReceiptState(status) {
@@ -767,6 +785,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     await companyPositionLoader?.loadInto(form.elements.requesterRole, { selectedValue: payloadWithState.requesterRole || payloadWithState.preparedByRole });
     fillForm(payloadWithState);
     renderLegacyEvidence(payload.evidenceFiles || receipt.evidenceFiles || {}, receipt.rawFiles || []);
+    if (payload.transactionNo !== workflowContext.transactionNo) await loadStockReceivingRule(payload.transactionNo);
     setStatus(`โหลดเอกสาร ${escapeHtml(state.receiptNo)} แล้ว`, "success");
   }
 
@@ -990,7 +1009,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   approveReceiptButton.addEventListener("click", () => openReview("approve"));
   receiveStockButton.addEventListener("click", () => openStockBeforeCompleteDialog({ beforeComplete: false }));
   completeReceiptButton.addEventListener("click", () => {
-    if (state.status === "approved" && form.elements.receiptType.value === "stock_purchase") {
+    if (availableActions().includes("receive_stock")) {
       openStockBeforeCompleteDialog();
       return;
     }
@@ -1062,7 +1081,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   applyWorkflowReturnLink();
 
   fillForm();
-  Promise.all([refreshStockSkus(), refreshVendors(), refreshNextReceipt(), companyPositionLoader?.loadInto(form.elements.requesterRole)])
+  Promise.all([refreshStockSkus(), refreshVendors(), refreshNextReceipt(), companyPositionLoader?.loadInto(form.elements.requesterRole), loadStockReceivingRule(workflowContext.transactionNo)])
     .then(async () => {
       if (queryDraftId) {
         await loadDraft(queryDraftId);

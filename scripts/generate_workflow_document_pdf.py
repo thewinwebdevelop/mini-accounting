@@ -133,6 +133,8 @@ def build_document_story(payload):
             ("ที่อยู่ผู้รับเงิน", (payload.get("vendorSnapshot") or {}).get("address")),
             ("วันที่โอนเงินจริง", payload.get("paymentDate") or "........../........../.........."),
         ])
+    if document_kind == "goods_receipt" and text(payload.get("receivedDate"), ""):
+        header_rows.append(("วันที่รับสินค้าจริง", payload.get("receivedDate")))
     header_rows.extend([
         ("ผู้ขอ/ผู้จัดทำ", payload.get("requesterName")),
         ("ชื่อเอกสาร", payload.get("title")),

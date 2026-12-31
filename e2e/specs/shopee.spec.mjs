@@ -5,7 +5,7 @@ import { saveShopeeConnection } from "../../forms/shopee-auth.logic.js";
 import { upsertShopeeOrder } from "../../forms/platform-orders.logic.js";
 import { InventoryPage } from "../pages/inventory.page.mjs";
 
-test("Shopee connection, sync/upsert, mapping clear, shipment grouping, tracking and labels use mock providers", async ({ authenticatedPage, localApp, mock }) => {
+test("Shopee connection, sync/upsert, mapping clear, shipment grouping, tracking and labels use mock providers", async ({ ownerPage: authenticatedPage, localApp, mock }) => {
   const shopId = `shop-${Date.now()}`;
   const validLabelPdf = (await readFile(new URL("../../output/pdf/vat-samples-2026-09-24/01_purchase_order.pdf", import.meta.url))).toString("base64");
   const inventory = new InventoryPage(authenticatedPage, localApp);

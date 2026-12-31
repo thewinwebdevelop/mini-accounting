@@ -31,7 +31,9 @@ const {
   STOCK_COST_EVIDENCE,
   buildWorkflowDocumentRawFileName,
   formatWorkflowDocumentMarkdown,
+  goodsReceiptStockLines,
   sanitizeEvidenceKey,
+  validateGoodsReceiptStock,
   validateStockCostCompletion,
 } = require("./workflow-document.logic.js");
 const { assertDocumentTransition } = require("./document-lifecycle.logic.js");
@@ -45,6 +47,7 @@ const {
   getDocumentTypeDefinition,
   normalizeDocumentWorkflowStatus,
   normalizeWorkflowTemplate,
+  stockReceivingStep,
   validateWorkflowTemplate,
 } = require("./workflow.logic.js");
 const {
@@ -56,6 +59,7 @@ const { uploadFilesToGoogleDrive } = require("./google-drive.logic.js");
 const { recordMonthlyExpense, findMonthlyExpenseSourceKeyConflicts, deleteMonthlyExpenseRowsBySourceKey } = require("./google-sheets.logic.js");
 const {
   createPurchaseInMovement,
+  createPurchaseInMovementsForReference,
   listStockMovementsByReference,
   listInventoryBalances,
   reversePurchaseInMovementsByReference,
@@ -2685,6 +2689,10 @@ async function rejectSubstituteReceipt({
   };
 }
 
+async function workflowReceivesStockAtGoodsReceipt(rootDir, transactionNo) {
+  return !!transactionNo && !!stockReceivingStep(await getWorkflowTransaction(rootDir, transactionNo));
+}
+
 async function receiveSubstituteReceiptStock({
   rootDir,
   receiptNo,
@@ -2705,6 +2713,9 @@ async function receiveSubstituteReceiptStock({
   }
   if (payload.receiptType !== "stock_purchase") {
     throw new Error("Only stock purchase receipts can be received into inventory");
+  }
+  if (await workflowReceivesStockAtGoodsReceipt(rootDir, payload.transactionNo)) {
+    throw new Error("Workflow นี้เพิ่มสต๊อกเมื่อปิดใบรับของ ไม่ต้องรับสินค้าที่ใบรับรองแทนใบเสร็จ");
   }
   if (!receivedDate) throw new Error("ระบุวันที่รับสินค้า");
 
@@ -2862,7 +2873,8 @@ async function completeSubstituteReceipt({
     };
   }
 
-  if ((payload.receiptType || "stock_purchase") === "stock_purchase" && currentStatus === "approved") {
+  if ((payload.receiptType || "stock_purchase") === "stock_purchase" && currentStatus === "approved"
+    && !await workflowReceivesStockAtGoodsReceipt(rootDir, payload.transactionNo)) {
     throw new Error("ซื้อสต๊อกต้องรับสินค้าเข้าคลังก่อนเสร็จสิ้นเอกสาร");
   }
 
@@ -3405,7 +3417,65 @@ async function saveWorkflowDocument({ rootDir, payload, uploads = [], vendorReso
   });
 }
 
-async function transitionWorkflowDocument({ rootDir, documentKind, documentNo, targetStatus, stampAt, stampBy, actor = "", historyNote, reason = "", audit = {}, now }) {
+// True when completing this goods receipt adds stock. Throws rather than answer
+// "no" on doubt: closing it without adding the goods would lose them silently.
+async function goodsReceiptReceivesStock(rootDir, payload) {
+  if (payload.documentKind !== "goods_receipt" || !payload.transactionNo) return false;
+  const transaction = await getWorkflowTransaction(rootDir, payload.transactionNo);
+  if (!transaction) throw new Error("ไม่พบธุรกรรมของใบรับของ กรุณาเปิดจากหน้า Workflow แล้วลองใหม่");
+  const step = stockReceivingStep(transaction);
+  if (!step) return false;
+  if (payload.workflowStepId !== step.stepId) {
+    throw new Error("ใบรับของนี้ไม่ได้ผูกกับขั้นตอนรับสินค้าของ Workflow กรุณาเปิดจากหน้า Workflow");
+  }
+  return true;
+}
+
+// The caller holds the workflow mutation gate, so a cancellation or another
+// goods receipt of the same workflow cannot run between these checks and the
+// stock posting.
+async function receiveGoodsReceiptStock({ rootDir, payload, inventoryCloudRepository = null }) {
+  const { documentNo, transactionNo, workflowStepId, receivedDate } = payload;
+  const listMovements = async (referenceNo) => (inventoryCloudRepository
+    ? await inventoryCloudRepository.listStockMovementsByReference("goods_receipt", referenceNo)
+    : listStockMovementsByReference(rootDir, "goods_receipt", referenceNo))
+    .filter((movement) => movement.movementType === "purchase_in");
+
+  const siblings = (await findWorkflowChildDocuments(rootDir, transactionNo))
+    .filter((child) => child.documentKind === "goods_receipt" && child.documentNo !== documentNo);
+  for (const sibling of siblings) {
+    if (sibling.status === "completed" || (await listMovements(sibling.documentNo)).length) {
+      throw new Error(`Workflow นี้รับสินค้าเข้าคลังด้วยใบรับของ ${sibling.documentNo} แล้ว`);
+    }
+  }
+
+  const lines = goodsReceiptStockLines(payload).map((line) => ({ ...line, movementDate: receivedDate }));
+  const signature = (items) => JSON.stringify(items.map((item) => [
+    Number(item.stockSkuId), Number(item.quantity), Math.round(Number(item.unitCost) * 100), item.movementDate,
+  ].join("|")).sort());
+  // An earlier attempt can have added the stock and then failed to save the
+  // document. Adopt those movements only when they are exactly these goods.
+  let movements = await listMovements(documentNo);
+  if (!movements.length) {
+    movements = inventoryCloudRepository
+      ? await inventoryCloudRepository.applyStockMovements(lines.map((line, index) => ({
+        ...line,
+        movementType: "purchase_in",
+        referenceType: "goods_receipt",
+        referenceNo: documentNo,
+        // Keyed by the workflow step, not the document, so that two instances
+        // completing two goods receipts of one step cannot both add stock.
+        idempotencyKey: `goods_receipt:${transactionNo}:${workflowStepId}:${index}`,
+      })))
+      : createPurchaseInMovementsForReference(rootDir, { referenceType: "goods_receipt", referenceNo: documentNo, lines });
+  }
+  if (signature(movements) !== signature(lines)) {
+    throw new Error("สต๊อกที่เคยรับด้วยใบรับของนี้ไม่ตรงกับรายการปัจจุบัน ระบบยังไม่ปิดเอกสารและไม่เพิ่มสต๊อกซ้ำ กรุณาแก้รายการให้ตรงกับที่รับไว้ หรือยกเลิก Workflow");
+  }
+  return movements;
+}
+
+async function transitionWorkflowDocument({ rootDir, documentKind, documentNo, targetStatus, stampAt, stampBy, actor = "", historyNote, reason = "", audit = {}, now, inventoryCloudRepository = null }) {
   return withWorkflowDocumentMutation(rootDir, documentKind, documentNo, async () => {
     const record = await getWorkflowDocument(rootDir, documentKind, documentNo);
     if (!record) throw new Error("ไม่พบเอกสาร");
@@ -3425,6 +3495,11 @@ async function transitionWorkflowDocument({ rootDir, documentKind, documentNo, t
         }
         await assertStockCostEvidenceAvailable(rootDir, payload);
       }
+    }
+    const receivesStock = targetStatus !== "draft" && await goodsReceiptReceivesStock(rootDir, payload);
+    if (receivesStock) {
+      const errors = validateGoodsReceiptStock(payload);
+      if (errors.length) throw new Error(errors.join("\n"));
     }
     const changedAt = now();
     payload.status = targetStatus;
@@ -3446,11 +3521,22 @@ async function transitionWorkflowDocument({ rootDir, documentKind, documentNo, t
       const current = await getWorkflowDocument(rootDir, documentKind, documentNo);
       if (!current || (current.payload.status || "draft") !== sourceStatus) throw new Error(WORKFLOW_DOCUMENT_STALE_GUARD_MESSAGE);
     };
+    let stockMovements;
     const { pdfFiles } = await withWorkflowMutationGate(rootDir, payload.transactionNo, async () => {
       await assertWorkflowMutationAllowed(rootDir, payload.transactionNo);
+      if (receivesStock && targetStatus === "completed") {
+        await beforeCommit();
+        stockMovements = await receiveGoodsReceiptStock({ rootDir, payload, inventoryCloudRepository });
+        payload.stockReceipt = {
+          receivedAt: changedAt,
+          receivedDate: payload.receivedDate,
+          receivedBy: actor || "",
+          movementIds: stockMovements.map((movement) => movement.id),
+        };
+      }
       return writeWorkflowDocumentFiles(rootDir, payload, { beforeCommit });
     });
-    return workflowDocumentTransitionResult(payload, pdfFiles);
+    return { ...workflowDocumentTransitionResult(payload, pdfFiles), ...(stockMovements ? { stockMovements } : {}) };
   });
 }
 
@@ -3464,6 +3550,7 @@ function workflowDocumentTransitionResult(payload, pdfFiles) {
     completedAt: payload.completedAt || "", completedBy: payload.completedBy || "",
     vendorId: payload.vendorId || "",
     vendorSnapshot: payload.vendorSnapshot || {},
+    ...(payload.stockReceipt ? { stockReceipt: payload.stockReceipt } : {}),
     folderPath: payload.folderPath, pdfFiles,
   };
 }
@@ -3485,8 +3572,8 @@ async function rejectWorkflowDocument({ rootDir, documentKind, documentNo, rejec
   });
 }
 
-async function completeWorkflowDocument({ rootDir, documentKind, documentNo, completedBy = "", now = () => new Date().toISOString() }) {
-  return transitionWorkflowDocument({ rootDir, documentKind, documentNo, targetStatus: "completed", stampAt: "completedAt", stampBy: "completedBy", actor: completedBy, historyNote: "completed", now });
+async function completeWorkflowDocument({ rootDir, documentKind, documentNo, completedBy = "", inventoryCloudRepository = null, now = () => new Date().toISOString() }) {
+  return transitionWorkflowDocument({ rootDir, documentKind, documentNo, targetStatus: "completed", stampAt: "completedAt", stampBy: "completedBy", actor: completedBy, historyNote: "completed", inventoryCloudRepository, now });
 }
 
 async function getWorkflowDocumentFile({ rootDir, documentKind, documentNo, section, fileName }) {
@@ -3687,13 +3774,14 @@ function normalizeCancellationSidecar(value, transactionNo) {
     return { documentKind: effect.documentKind, documentNo: effect.documentNo, workflowStepId: effect.workflowStepId, originalStatus: effect.originalStatus, target: effect.target, status: effect.status, errorCode: effect.errorCode || "" };
   });
   const stockEffects = value.stockEffects.map((effect) => {
-    if (!effect || typeof effect !== "object" || !SUBSTITUTE_RECEIPT_NUMBER_PATTERN.test(String(effect.receiptNo || ""))
+    if (!effect || typeof effect !== "object" || ![undefined, "goods_receipt"].includes(effect.referenceType)
+      || !cancellationChildNumberPattern(cancellationStockReference(effect)).test(String(effect.receiptNo || ""))
       || !Array.isArray(effect.expectedOriginalMovementIds) || effect.expectedOriginalMovementIds.some((id) => !Number.isInteger(id) || id <= 0)
       || !["pending", "completed"].includes(effect.status) || !safeCode(effect.errorCode)
       || (effect.reversals !== undefined && (!Array.isArray(effect.reversals) || effect.reversals.some((item) => !item || !Number.isInteger(item.originalMovementId) || !Number.isInteger(item.reversalMovementId)))) ) {
       throw workflowCancellationError("CANCELLATION_SOURCE_INVALID", "ข้อมูลการยกเลิก Workflow ไม่ถูกต้อง");
     }
-    return { receiptNo: effect.receiptNo, expectedOriginalMovementIds: [...new Set(effect.expectedOriginalMovementIds)], status: effect.status, errorCode: effect.errorCode || "", ...(effect.reversals ? { reversals: effect.reversals.map(({ originalMovementId, reversalMovementId, movementNo, movementDate, stockSkuId, quantity }) => ({ originalMovementId, reversalMovementId, movementNo, movementDate, stockSkuId, quantity })) } : {}) };
+    return { ...cancellationStockEffectPlan(effect), expectedOriginalMovementIds: [...new Set(effect.expectedOriginalMovementIds)], status: effect.status, errorCode: effect.errorCode || "", ...(effect.reversals ? { reversals: effect.reversals.map(({ originalMovementId, reversalMovementId, movementNo, movementDate, stockSkuId, quantity }) => ({ originalMovementId, reversalMovementId, movementNo, movementDate, stockSkuId, quantity })) } : {}) };
   });
   const sheetEffects = value.sheetEffects.map((effect) => {
     if (!effect || typeof effect !== "object" || typeof effect.sourceKey !== "string"
@@ -3854,26 +3942,49 @@ function cancellationPlanHash(plan) {
   return createHash("sha256").update(JSON.stringify(plan)).digest("hex");
 }
 
-async function cancellationStockEffects(children, inventoryCloudRepository = null) {
+// An effect without referenceType is a substitute receipt: sidecars written
+// before goods receipts could add stock have none, and new ones keep that shape
+// so that their plan hash stays the same.
+function cancellationStockReference(effect) {
+  return effect.referenceType || "substitute_receipt";
+}
+
+function cancellationStockEffectPlan({ referenceType, receiptNo, expectedOriginalMovementIds }) {
+  return { ...(referenceType ? { referenceType } : {}), receiptNo, expectedOriginalMovementIds };
+}
+
+async function listCancellationStockMovements(rootDir, effect, inventoryCloudRepository) {
+  return inventoryCloudRepository
+    ? inventoryCloudRepository.listStockMovementsByReference(cancellationStockReference(effect), effect.receiptNo)
+    : listStockMovementsByReference(rootDir, cancellationStockReference(effect), effect.receiptNo);
+}
+
+async function cancellationStockEffects(children, transaction, inventoryCloudRepository = null) {
   const effects = [];
-  for (const child of children.filter((item) => item.documentKind === "substitute_receipt")) {
-      const persistedMovements = inventoryCloudRepository
-        ? await inventoryCloudRepository.listStockMovementsByReference("substitute_receipt", child.receiptNo)
-        : listStockMovementsByReference(child._rootDir, "substitute_receipt", child.receiptNo);
+  const receivingStep = stockReceivingStep(transaction);
+  for (const child of children.filter((item) => ["substitute_receipt", "goods_receipt"].includes(item.documentKind))) {
+      const isGoodsReceipt = child.documentKind === "goods_receipt";
+      const reference = { ...(isGoodsReceipt ? { referenceType: "goods_receipt" } : {}), receiptNo: child.documentNo };
+      const persistedMovements = await listCancellationStockMovements(child._rootDir, reference, inventoryCloudRepository);
       const movements = persistedMovements.filter((movement) => movement.movementType === "purchase_in");
       const persisted = child.stockReceipt?.movementIds;
       const stockStatus = cancellationNativeStatus(child.documentKind, child);
-      const stockEvidenceRequired = child.receiptType === "stock_purchase" && ["received", "completed"].includes(stockStatus);
+      const stockEvidenceRequired = isGoodsReceipt
+        ? child.workflowStepId === receivingStep?.stepId && stockStatus === "completed"
+        : !receivingStep && child.receiptType === "stock_purchase" && ["received", "completed"].includes(stockStatus);
       if (stockEvidenceRequired && (!movements.length || !Array.isArray(persisted) || !persisted.length)) {
         throw workflowCancellationError("CANCELLATION_SOURCE_INVALID", "หลักฐานการรับสินค้าในเอกสารย่อยไม่ครบถ้วน");
       }
-      if ((movements.length || persisted) && (!Array.isArray(persisted) || persisted.length !== movements.length
+      // Stock can have been added just before saving the goods receipt failed.
+      // It must still be reversible, although the document has no record of it.
+      const unrecordedReceipt = isGoodsReceipt && stockStatus !== "completed" && !persisted;
+      if (!unrecordedReceipt && (movements.length || persisted) && (!Array.isArray(persisted) || persisted.length !== movements.length
         || new Set(persisted).size !== persisted.length
         || persisted.some((id) => !movements.some((movement) => movement.id === id)))) {
         throw workflowCancellationError("CANCELLATION_SOURCE_INVALID", "หลักฐานการรับสินค้าในเอกสารย่อยไม่ถูกต้อง");
       }
       if (movements.length) effects.push({
-        receiptNo: child.receiptNo,
+        ...reference,
         expectedOriginalMovementIds: movements.map((movement) => movement.id),
         status: "pending",
         reversals: [],
@@ -3885,9 +3996,7 @@ async function cancellationStockEffects(children, inventoryCloudRepository = nul
 async function assertCancellationStockPreflight(rootDir, stockEffects, inventoryCloudRepository = null) {
   const required = new Map();
   for (const effect of stockEffects) {
-    const persistedMovements = inventoryCloudRepository
-      ? await inventoryCloudRepository.listStockMovementsByReference("substitute_receipt", effect.receiptNo)
-      : listStockMovementsByReference(rootDir, "substitute_receipt", effect.receiptNo);
+    const persistedMovements = await listCancellationStockMovements(rootDir, effect, inventoryCloudRepository);
     const movements = persistedMovements
       .filter((movement) => effect.expectedOriginalMovementIds.includes(movement.id));
     for (const movement of movements) required.set(movement.stockSkuId, (required.get(movement.stockSkuId) || 0) + movement.quantity);
@@ -3966,9 +4075,7 @@ async function validateFrozenCancellationPlan(rootDir, transaction, sidecar, inv
     if (effect.target === "already_satisfied" && !hasParentAudit(child)) throw workflowCancellationError("CANCELLATION_SOURCE_INVALID", "ประวัติการยกเลิกเอกสารย่อยของ Workflow ไม่ถูกต้อง");
   }
   for (const effect of sidecar.stockEffects) {
-    const persistedMovements = inventoryCloudRepository
-      ? await inventoryCloudRepository.listStockMovementsByReference("substitute_receipt", effect.receiptNo)
-      : listStockMovementsByReference(rootDir, "substitute_receipt", effect.receiptNo);
+    const persistedMovements = await listCancellationStockMovements(rootDir, effect, inventoryCloudRepository);
     const movements = persistedMovements
       .filter((movement) => movement.movementType === "purchase_in").map((movement) => movement.id).sort((a, b) => a - b);
     const expected = [...effect.expectedOriginalMovementIds].sort((a, b) => a - b);
@@ -3996,7 +4103,7 @@ async function validateFrozenCancellationPlan(rootDir, transaction, sidecar, inv
     baseStatus: sidecar.baseStatus,
     baseCompletedAt: sidecar.baseCompletedAt,
     children: sidecar.children.map(({ documentKind, documentNo, workflowStepId, originalStatus, target }) => ({ documentKind, documentNo, workflowStepId, originalStatus, target })),
-    stockEffects: sidecar.stockEffects.map(({ receiptNo, expectedOriginalMovementIds }) => ({ receiptNo, expectedOriginalMovementIds })),
+    stockEffects: sidecar.stockEffects.map(cancellationStockEffectPlan),
     sheetEffects: sidecar.sheetEffects.map(({ sourceKey, knownLocations }) => ({ sourceKey, knownLocations })),
   };
   if (cancellationPlanHash(plan) !== sidecar.planHash) throw workflowCancellationError("CANCELLATION_SOURCE_INVALID", "แผนการยกเลิก Workflow ไม่ตรงกับข้อมูลที่บันทึกไว้");
@@ -4101,7 +4208,7 @@ async function createCancellationSidecarIfAbsent(rootDir, transaction, actor, re
     const children = await collectCancellationChildrenStrict(rootDir, latest);
     const childEffects = children.map((child) => ({ documentKind: child.documentKind, documentNo: child.documentNo, workflowStepId: child.workflowStepId, originalStatus: cancellationNativeStatus(child.documentKind, child), target: cancellationTargetForChild(child), status: "pending", errorCode: "" }));
     const stockInput = children.map((child) => ({ ...child, _rootDir: rootDir }));
-    const stockEffects = await cancellationStockEffects(stockInput, inventoryCloudRepository);
+    const stockEffects = await cancellationStockEffects(stockInput, latest, inventoryCloudRepository);
     await assertCancellationStockPreflight(rootDir, stockEffects, inventoryCloudRepository);
     const parentSheetSync = await readWorkflowSheetSyncMetadata(rootDir, latest);
     const sheetEffects = [
@@ -4112,7 +4219,7 @@ async function createCancellationSidecarIfAbsent(rootDir, transaction, actor, re
     ];
     const eventTime = typeof requestedAt === "function" ? requestedAt() : requestedAt;
     if (typeof eventTime !== "string" || !/^\d{4}-\d{2}-\d{2}T/.test(eventTime)) throw workflowCancellationError("INVALID_CANCELLATION_REQUEST", "วันที่ยกเลิกไม่ถูกต้อง", 400);
-    const plan = { transactionNo: latest.transactionNo, baseStatus: latest.completedAt ? "completed" : "in_progress", baseCompletedAt: latest.completedAt || "", children: childEffects.map(({ documentKind, documentNo, workflowStepId, originalStatus, target }) => ({ documentKind, documentNo, workflowStepId, originalStatus, target })), stockEffects: stockEffects.map(({ receiptNo, expectedOriginalMovementIds }) => ({ receiptNo, expectedOriginalMovementIds })), sheetEffects: sheetEffects.map(({ sourceKey, knownLocations }) => ({ sourceKey, knownLocations })) };
+    const plan = { transactionNo: latest.transactionNo, baseStatus: latest.completedAt ? "completed" : "in_progress", baseCompletedAt: latest.completedAt || "", children: childEffects.map(({ documentKind, documentNo, workflowStepId, originalStatus, target }) => ({ documentKind, documentNo, workflowStepId, originalStatus, target })), stockEffects: stockEffects.map(cancellationStockEffectPlan), sheetEffects: sheetEffects.map(({ sourceKey, knownLocations }) => ({ sourceKey, knownLocations })) };
     const sidecar = {
       schemaVersion: WORKFLOW_CANCELLATION_SCHEMA_VERSION, transactionNo: latest.transactionNo, accountingMonth: latest.accountingMonth,
       status: "cancellation_pending", requestedAt: eventTime, requestedBy: actor, cancellationDate: eventTime.slice(0, 10),
@@ -4165,7 +4272,7 @@ async function cancelWorkflowTransaction({ rootDir, transactionNo, confirmed = f
     for (const effect of sidecar.stockEffects) {
       if (effect.status === "completed") continue;
       try {
-        const reversalRequest = { referenceType: "substitute_receipt", referenceNo: effect.receiptNo, expectedOriginalMovementIds: effect.expectedOriginalMovementIds, reversalDate: sidecar.cancellationDate, cancellationReference: `workflow_transaction:${transactionNo}`, now: () => sidecar.requestedAt };
+        const reversalRequest = { referenceType: cancellationStockReference(effect), referenceNo: effect.receiptNo, expectedOriginalMovementIds: effect.expectedOriginalMovementIds, reversalDate: sidecar.cancellationDate, cancellationReference: `workflow_transaction:${transactionNo}`, now: () => sidecar.requestedAt };
         const reversed = await withWorkflowMutationGate(rootDir, transactionNo, async () => inventoryCloudRepository
           ? inventoryCloudRepository.reversePurchaseInMovementsByReference(reversalRequest)
           : reversePurchaseInMovementsByReference({ rootDir, ...reversalRequest }));

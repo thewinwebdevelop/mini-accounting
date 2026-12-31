@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { createTestSession, sessionCookie } from "../fixtures/auth.fixture.mjs";
+import { PERSONAS, SESSION_NAME, createTestSession, sessionCookie } from "../fixtures/auth.fixture.mjs";
 const SECRET = "e2e-test-session-secret-012345678901234567890123";
 async function json(response) { const body = await response.json().catch(() => ({})); if (!response.ok()) throw new Error(`${response.status()} ${body.error || response.url()}`); return body; }
 
@@ -19,7 +19,7 @@ export class SubstituteReceiptPage {
     categories = (await json(await this.page.request.get("/api/inventory/categories"))).categories || [];
     const productCode = `E2E-PRODUCT-${suffix}`;
     const product = await json(await this.page.request.post("/api/inventory/products", { data: { productCode, name: `E2E fixture product ${suffix}`, category: categoryName, status: "active" } }));
-    const created = await json(await this.page.request.post("/api/inventory/stock-skus", { data: { productId: product.product.id, sku: expectedSku, defaultUnitCost: "200", status: "active" } }));
+    const created = await json(await this.page.request.post("/api/inventory/stock-skus", { data: { productId: product.product.id, sku: expectedSku, defaultUnitCost: "200", status: "active" }, headers: { cookie: `${SESSION_NAME}=${createTestSession({ ...PERSONAS.accounting, secret: SECRET })}` } }));
     this.preparedStockSkus = [created.stockSku];
     return this.preparedStockSkus;
   }

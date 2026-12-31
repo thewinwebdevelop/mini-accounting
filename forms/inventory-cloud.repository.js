@@ -395,8 +395,9 @@ function createInventoryCloudRepository({ client, storageClient, now = () => new
 
   async function reversePurchaseInMovementsByReference(request = {}) {
     const expected = request.expectedOriginalMovementIds;
-    if (request.referenceType !== "substitute_receipt"
-      || !/^SR-\d{4}-(0[1-9]|1[0-2])-\d{4}$/.test(String(request.referenceNo || ""))
+    const referencePrefix = { substitute_receipt: "SR", goods_receipt: "GR" }[request.referenceType];
+    if (!referencePrefix
+      || !new RegExp(`^${referencePrefix}-\\d{4}-(0[1-9]|1[0-2])-\\d{4}$`).test(String(request.referenceNo || ""))
       || !/^workflow_transaction:TXN-\d{4}-(0[1-9]|1[0-2])-\d{4}$/.test(String(request.cancellationReference || ""))
       || !isCanonicalDate(request.reversalDate) || !Array.isArray(expected)
       || expected.some(id => !Number.isSafeInteger(Number(id)) || Number(id) <= 0)) throw inventoryError("STOCK_REVERSAL_SOURCE_INVALID");

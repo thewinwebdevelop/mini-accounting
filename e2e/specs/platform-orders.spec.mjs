@@ -4,7 +4,7 @@ import { InventoryPage } from "../pages/inventory.page.mjs";
 import { PlatformOrdersPage } from "../pages/platform-orders.page.mjs";
 
 test.describe("Sale SKU and platform order journeys", () => {
-  test("creates and edits a Sale SKU bundle, and rejects duplicate components", async ({ authenticatedPage, localApp }, testInfo) => {
+  test("creates and edits a Sale SKU bundle, and rejects duplicate components", async ({ ownerPage: authenticatedPage, localApp }, testInfo) => {
     const inventory = new InventoryPage(authenticatedPage, localApp);
     const platform = new PlatformOrdersPage(authenticatedPage, localApp);
     const master = await inventory.createMaster({ suffix: `${testInfo.workerIndex}-${Date.now()}`, childCount: 2 });
@@ -33,7 +33,7 @@ test.describe("Sale SKU and platform order journeys", () => {
     await expect(authenticatedPage.locator("#saleSkuRows")).toContainText("E2E bundle edited");
   });
 
-  test("reviews issue categories, preserves reservations, posts deductions idempotently, and hands orders to shipment", async ({ authenticatedPage, localApp }, testInfo) => {
+  test("reviews issue categories, preserves reservations, posts deductions idempotently, and hands orders to shipment", async ({ ownerPage: authenticatedPage, localApp }, testInfo) => {
     const inventory = new InventoryPage(authenticatedPage, localApp);
     const platform = new PlatformOrdersPage(authenticatedPage, localApp);
     const master = await inventory.createMaster({ suffix: `${testInfo.workerIndex}-${Date.now()}`, childCount: 1 });

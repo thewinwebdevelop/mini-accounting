@@ -4,6 +4,11 @@ const { withInventoryDatabase } = require("./inventory-db.logic.js");
 
 const IN_TYPES = new Set(["purchase_in", "return_in", "adjustment_in"]);
 const OUT_TYPES = new Set(["sale_out", "adjustment_out"]);
+// The documents that can add purchased stock, and so can have it reversed.
+const REVERSIBLE_REFERENCE_PATTERNS = {
+  substitute_receipt: /^SR-\d{4}-(0[1-9]|1[0-2])-\d{4}$/,
+  goods_receipt: /^GR-\d{4}-(0[1-9]|1[0-2])-\d{4}$/,
+};
 
 function nowIso(options = {}) {
   return options.now ? options.now() : new Date().toISOString();
@@ -38,9 +43,9 @@ function canonicalReversalTimestamp(value) {
 }
 
 function assertCanonicalReversalRequest(data = {}) {
-  if (data.referenceType !== "substitute_receipt"
-    || typeof data.referenceNo !== "string"
-    || !/^SR-\d{4}-(0[1-9]|1[0-2])-\d{4}$/.test(data.referenceNo)) {
+  if (typeof data.referenceNo !== "string"
+    || !Object.hasOwn(REVERSIBLE_REFERENCE_PATTERNS, String(data.referenceType))
+    || !REVERSIBLE_REFERENCE_PATTERNS[data.referenceType].test(data.referenceNo)) {
     throw reversalError("STOCK_REVERSAL_SOURCE_INVALID");
   }
   if (typeof data.cancellationReference !== "string"
@@ -758,44 +763,65 @@ async function saveStockSkuImage(rootDir, stockSkuId, file = {}, options = {}) {
   };
 }
 
+function insertPurchaseInMovement(db, data, options) {
+  const stockSkuId = Number(data.stockSkuId);
+  if (!Number.isInteger(stockSkuId) || stockSkuId <= 0) throw new Error("เลือก SKU");
+
+  const sku = db.prepare("SELECT id FROM stock_skus WHERE id = ? AND status = 'active'").get(stockSkuId);
+  if (!sku) throw new Error("ไม่พบ SKU ที่ใช้งานอยู่");
+
+  const quantity = parseQuantity(data.quantity);
+  const unitCost = parseMoney(data.unitCost, "ต้นทุนต่อหน่วย");
+  if (unitCost <= 0) throw new Error("purchase-in ต้องมีต้นทุนต่อหน่วย");
+
+  const totalCost = Math.round(quantity * unitCost * 100) / 100;
+  const movementDate = cleanText(data.movementDate) || nowIso(options).slice(0, 10);
+  const timestamp = nowIso(options);
+  const movementNo = createMovementNo(movementDate, db);
+
+  const row = db.prepare(`
+    INSERT INTO stock_movements (
+      movement_no, stock_sku_id, movement_type, movement_date, quantity,
+      unit_cost, total_cost, reference_type, reference_no, note, created_at
+    )
+    VALUES (?, ?, 'purchase_in', ?, ?, ?, ?, ?, ?, ?, ?)
+    RETURNING *
+  `).get(
+    movementNo,
+    stockSkuId,
+    movementDate,
+    quantity,
+    unitCost,
+    totalCost,
+    cleanText(data.referenceType) || "manual",
+    cleanText(data.referenceNo),
+    cleanText(data.note),
+    timestamp,
+  );
+
+  return mapMovement(row);
+}
+
 function createPurchaseInMovement(rootDir, data = {}, options = {}) {
+  return withInventoryDatabase(rootDir, (db) => insertPurchaseInMovement(db, data, options));
+}
+
+// Adds every line of one document, or none of them. A reference that already
+// has movements is returned as it is, so a retry never adds the goods twice.
+function createPurchaseInMovementsForReference(rootDir, { referenceType, referenceNo, lines = [] } = {}, options = {}) {
   return withInventoryDatabase(rootDir, (db) => {
-    const stockSkuId = Number(data.stockSkuId);
-    if (!Number.isInteger(stockSkuId) || stockSkuId <= 0) throw new Error("เลือก SKU");
-
-    const sku = db.prepare("SELECT id FROM stock_skus WHERE id = ? AND status = 'active'").get(stockSkuId);
-    if (!sku) throw new Error("ไม่พบ SKU ที่ใช้งานอยู่");
-
-    const quantity = parseQuantity(data.quantity);
-    const unitCost = parseMoney(data.unitCost, "ต้นทุนต่อหน่วย");
-    if (unitCost <= 0) throw new Error("purchase-in ต้องมีต้นทุนต่อหน่วย");
-
-    const totalCost = Math.round(quantity * unitCost * 100) / 100;
-    const movementDate = cleanText(data.movementDate) || nowIso(options).slice(0, 10);
-    const timestamp = nowIso(options);
-    const movementNo = createMovementNo(movementDate, db);
-
-    const row = db.prepare(`
-      INSERT INTO stock_movements (
-        movement_no, stock_sku_id, movement_type, movement_date, quantity,
-        unit_cost, total_cost, reference_type, reference_no, note, created_at
-      )
-      VALUES (?, ?, 'purchase_in', ?, ?, ?, ?, ?, ?, ?, ?)
-      RETURNING *
-    `).get(
-      movementNo,
-      stockSkuId,
-      movementDate,
-      quantity,
-      unitCost,
-      totalCost,
-      cleanText(data.referenceType) || "manual",
-      cleanText(data.referenceNo),
-      cleanText(data.note),
-      timestamp,
-    );
-
-    return mapMovement(row);
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const existing = db.prepare("SELECT * FROM stock_movements WHERE reference_type = ? AND reference_no = ? ORDER BY id ASC")
+        .all(referenceType, referenceNo).map(mapMovement);
+      const movements = existing.length ? existing
+        : lines.map((line) => insertPurchaseInMovement(db, { ...line, referenceType, referenceNo }, options));
+      db.exec("COMMIT");
+      return movements;
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
   });
 }
 
@@ -1359,6 +1385,7 @@ module.exports = {
   createProductCategory,
   createProduct,
   createPurchaseInMovement,
+  createPurchaseInMovementsForReference,
   reversePurchaseInMovementsByReference,
   createSaleSku,
   createStockSku,
