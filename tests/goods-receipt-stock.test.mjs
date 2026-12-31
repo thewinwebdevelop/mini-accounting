@@ -318,11 +318,17 @@ test("HTTP: a client cannot fake the stock receipt, and an employee cannot add s
     for (const [target, body] of [
       [`${route}/approve`], [`${route}/complete`],
       ["/api/inventory/purchase-in", { stockSkuId: stockSku.id, quantity: 1, unitCost: 1, movementDate: RECEIVED_DATE }],
-      ["/api/inventory/stock-skus", { productId: product.id, sku: "E" }],
     ]) assert.equal((await call("employee", target, body)).status, 403, target);
 
-    // Employees still maintain the catalogue; only new SKUs and stock need the stock role.
+    // Employees maintain the catalogue, including new SKUs; only adding stock needs the stock role.
     await ok("employee", "/api/inventory/products", { productCode: "E", name: "E", category: "เสื้อ" });
+    const { stockSku: employeeSku } = await ok("employee", "/api/inventory/stock-skus", { productId: product.id, sku: "E", defaultUnitCost: "10" });
+    assert.equal((await call("employee", "/api/inventory/purchase-in", { stockSkuId: employeeSku.id, quantity: 1, unitCost: 1, movementDate: RECEIVED_DATE })).status, 403);
+    for (const { id } of [stockSku, employeeSku]) {
+      const { balance, movements } = await ok("employee", `/api/inventory/stock-card?stockSkuId=${id}`, null, "GET");
+      assert.equal(Number(balance?.quantityOnHand || 0), 0);
+      assert.equal(movements.length, 0);
+    }
 
     await ok("accounting", `${route}/approve`);
     assert.equal((await call("employee", `${route}/complete`)).status, 403);

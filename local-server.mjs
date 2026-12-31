@@ -4675,7 +4675,6 @@ const server = createServer(async (request, response) => {
   }
 
   if (request.method === "POST" && request.url === "/api/inventory/stock-skus") {
-    if (!ensurePermission(request, response, ACTIONS.STOCK_RECEIVE)) return;
     await handleInventoryStockSkuCreate(request, response);
     return;
   }

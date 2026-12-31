@@ -7,7 +7,7 @@ import { SubstituteReceiptPage } from "../pages/substitute-receipt.page.mjs";
 import { WorkflowTemplatePage, WorkflowTransactionPage, WorkflowTransactionsPage } from "../pages/workflow.page.mjs";
 
 test.describe("inventory journeys", () => {
-  test("persists category, product, parent/child SKU and images while enforcing duplicate and inactive rules", async ({ ownerPage: authenticatedPage, localApp }, testInfo) => {
+  test("persists category, product, parent/child SKU and images while enforcing duplicate and inactive rules", async ({ authenticatedPage, localApp }, testInfo) => {
     const inventory = new InventoryPage(authenticatedPage, localApp);
     const master = await inventory.createMaster({ suffix: `${testInfo.workerIndex}-${Date.now()}`, childCount: 2 });
 
