@@ -8,6 +8,7 @@ from reportlab.pdfgen import canvas
 
 from generate_workflow_audit_packet_pdf import build_packet
 from generate_workflow_document_pdf import build_document_pdf
+from pdf_common import raw_file_ref
 
 
 class WorkflowAuditPacketPdfTests(unittest.TestCase):
@@ -45,6 +46,21 @@ class WorkflowAuditPacketPdfTests(unittest.TestCase):
             self.assertIn("delivery.pdf", text)
             self.assertEqual(metadata["annexedRawFiles"], 2)
             self.assertGreater(len(PdfReader(packet_path).pages), len(PdfReader(form_path).pages))
+
+    def test_annex_names_the_real_evidence_type(self):
+        files = {
+            "fullTaxInvoice": ["invoice.txt"], "receipt": ["receipt.txt"], "vendorPaymentSlip": ["vendor.txt"],
+            "transferSlip": ["transfer.txt"], "evidence": ["web.txt"], "somethingElse": ["unknown.txt"],
+        }
+        payload = {"evidenceFiles": {key: [{"storedName": name} for name in names] for key, names in files.items()}}
+        self.assertEqual([raw_file_ref(payload, names[0]) for names in files.values()], [
+            "A2: ใบกำกับภาษีเต็มรูป", "A1: ใบเสร็จรับเงิน", "A3: สลิปจ่ายเงินให้ผู้ขาย", "สลิปโอนเงิน", "-", "-",
+        ])
+        self.assertEqual(raw_file_ref(payload, "missing.txt"), "-")
+        self.assertEqual(raw_file_ref({"rawFiles": ["old.txt"]}, "old.txt"), "-")
+        # A document that stores its own labels keeps them.
+        payload["evidence"] = {"receipt": {"ref": "A1", "label": "ใบเสร็จรับเงิน (เดิม)", "files": ["receipt.txt"]}}
+        self.assertEqual(raw_file_ref(payload, "receipt.txt"), "A1: ใบเสร็จรับเงิน (เดิม)")
 
 
 if __name__ == "__main__":

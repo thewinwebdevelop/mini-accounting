@@ -4,6 +4,7 @@
   const $ = s => document.querySelector(s);
   const id = new URLSearchParams(location.search).get('batchId');
   let model,
+    shown = '',
     busy = false,
     stockSkus = [];
   const fields = [['accountingMonth', 'เดือนบัญชี', 'month'], ['expenseDate', 'วันที่ใบกำกับภาษี', 'date'], ['documentNo', 'เลขที่ใบกำกับภาษี'], ['vendorName', 'ผู้ขาย / ผู้รับเงิน'], ['taxId', 'เลขประจำตัวผู้เสียภาษี'], ['requesterName', 'ผู้ขอ / ผู้จัดทำ'], ['requesterRole', 'ตำแหน่ง'], ['businessPurpose', 'วัตถุประสงค์ทางธุรกิจ'], ['description', 'คำอธิบาย'], ['receivedDate', 'วันที่รับสินค้าเข้าคลัง', 'date'], ['paymentChannel', 'ช่องทางชำระเงิน'], ['paymentReference', 'เลขอ้างอิงการชำระเงิน']];
@@ -102,10 +103,13 @@
     for (const row of m.edits.lines || []) line(row);
     $('#primary').replaceChildren();
     $('#files').replaceChildren();
+    // Only an invoice read by an assistant may have none: LINE reads the chosen file.
+    if (b.source === 'assistant' || !b.primaryEvidenceId) $('#primary').append(new Option('ไม่ระบุ', ''));
     for (const file of m.files) {
       const option = document.createElement('option');
       option.value = file.id;
-      option.textContent = file.name;
+      const type = ` (${file.evidenceLabel || 'ไม่ได้ระบุประเภท'})`;
+      option.textContent = file.name + type;
       $('#primary').append(option);
       const p = document.createElement('p');
       const a = document.createElement('a');
@@ -113,12 +117,13 @@
       a.href = file.url;
       a.target = '_blank';
       a.rel = 'noopener';
-      p.append(a);
+      p.append(a, type);
       $('#files').append(p);
     }
-    $('#primary').value = b.primaryEvidenceId;
+    $('#primary').value = b.primaryEvidenceId || '';
     $('#primary').disabled = b.confirmedRevision !== undefined;
     preview();
+    shown = JSON.stringify(edits());
     $('#steps').replaceChildren();
     for (const step of b.templateSnapshot?.documentSteps || []) {
       const li = document.createElement('li');
@@ -188,12 +193,21 @@
   $('#manual').onclick = () => guard(() => confirm('manual'));
   $('#add-line').onclick = () => line();
   $('#primary').onchange = () => guard(async () => {
-    const m = await api('primary', {
-      expectedRevision: model.batch.revision,
-      primaryEvidenceId: $('#primary').value
-    });
-    show(m);
-    status(m.batch.source === 'assistant' ? 'เปลี่ยนใบกำกับภาษีหลักแล้ว กรุณากรอกข้อมูลใหม่ หรือให้ผู้ช่วยอ่านและนำเข้าใหม่' : 'อ่านใบกำกับภาษีหลักใหม่แล้ว กรุณาตรวจสอบข้อมูลอีกครั้ง');
+    const select = $('#primary');
+    const assistant = model.batch.source === 'assistant';
+    const edited = model.batch.reviewedContext || JSON.stringify(edits()) !== shown;
+    try {
+      if (!assistant && edited && !window.confirm('ระบบจะอ่านข้อมูลจากไฟล์ที่เลือกใหม่ ข้อมูลที่แก้ไว้ในฟอร์มจะหายไป ต้องการเปลี่ยนไฟล์หรือไม่')) return;
+      const m = await api('primary', {
+        expectedRevision: model.batch.revision,
+        primaryEvidenceId: select.value
+      });
+      // What is in the form, saved or not, stays when nothing is read again.
+      show(assistant ? { ...m, edits: edits() } : m);
+      status(assistant ? 'เปลี่ยนใบกำกับภาษีหลักแล้ว ข้อมูลในฟอร์มยังเป็นชุดเดิม กรุณาตรวจให้ตรงกับไฟล์ที่เลือก' : 'อ่านใบกำกับภาษีหลักใหม่แล้ว กรุณาตรวจสอบข้อมูลอีกครั้ง');
+    } finally {
+      select.value = model.batch.primaryEvidenceId || '';
+    }
   });
   $('#review').onsubmit = e => e.preventDefault();
   $('#resume').onclick = () => guard(async () => {

@@ -423,3 +423,38 @@ test('expense MCP imports the same bill again only after its workflow is cancell
   // The cancelled one keeps its own record.
   expect(await ok({ action: 'status', batchId: first.batchId })).toMatchObject({ workflowStatus: 'cancelled', transactionNo: old.transactionNo });
 });
+
+test('the review page starts with the tax invoice, shows each type and keeps the form when it changes', async ({ ownerPage: page, localApp }) => {
+  const call = async data => { const r = await page.request.post('/api/expense-assistant', { headers: { 'x-expense-key': localApp.expenseKey }, data }); expect(r.status(), await r.text()).toBe(200); return r.json(); };
+  // Bytes after the PNG end marker keep the synthetic files distinct.
+  const file = (name, n, evidenceType) => ({ name, evidenceType, evidenceSteps: [1], dataBase64: Buffer.concat([png, Buffer.from([n])]).toString('base64') });
+  const bill = (documentNo, files) => call({ action: 'import', templateId: 'director_expense_transfer', extraction: { ...extraction, fields: { ...extraction.fields, documentNo } }, files });
+  const typed = await bill('PRIMARY-1', [file('slip.png', 1, 'vendorPaymentSlip'), file('bill.png', 2, 'receipt'), file('tax.png', 3, 'fullTaxInvoice')]);
+  await page.goto('/line-workflow-review?batchId=' + typed.batchId);
+  const chosen = page.locator('#primary option:checked');
+  await expect(chosen).toHaveText('tax.png (ใบกำกับภาษีเต็มรูป)');
+  await expect(page.locator('#files')).toContainText('slip.png (สลิปจ่ายเงินให้ผู้ขาย)');
+  // An edit that is not saved yet survives the change, and so does the saved invoice.
+  await page.locator('[name=vendorName]').fill('Typed by hand');
+  await page.locator('#primary').selectOption({ label: 'bill.png (ใบเสร็จรับเงิน)' });
+  await expect(page.locator('[data-status]')).toContainText('ข้อมูลในฟอร์มยังเป็นชุดเดิม');
+  await expect(page.locator('[name=vendorName]')).toHaveValue('Typed by hand');
+  await page.locator('#save').click();
+  await expect(page.locator('[data-status]')).toContainText('บันทึกแล้ว');
+  await page.reload();
+  await expect(chosen).toHaveText('bill.png (ใบเสร็จรับเงิน)');
+  await expect(page.locator('[name=vendorName]')).toHaveValue('Typed by hand');
+  await expect(page.locator('[name=documentNo]')).toHaveValue('PRIMARY-1');
+
+  // Without an invoice or a receipt the field is blank, on the web and through MCP.
+  const slips = () => [file('slip.png', 1, 'vendorPaymentSlip'), file('order.png', 2, 'otherEvidence')];
+  const web = await bill('PRIMARY-2', slips());
+  await page.goto('/line-workflow-review?batchId=' + web.batchId);
+  await expect(chosen).toHaveText('ไม่ระบุ');
+  await page.locator('#manual').click();
+  await expect(page.locator('[data-status]')).toContainText('ดำเนินการเอง', { timeout: 30000 });
+  await page.reload();
+  await expect(page.locator('#progress')).toContainText('แบบร่าง');
+  const mcp = await bill('PRIMARY-3', slips());
+  expect(await call({ action: 'draft', documentNo: 'PRIMARY-3', batchId: mcp.batchId, revision: mcp.revision, confirmManual: true })).toMatchObject({ state: 'manual' });
+});

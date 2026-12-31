@@ -2970,16 +2970,14 @@ function stockCostCompanyIsLocked(payload) {
 // ID text. Refresh the artifact lazily when its PDF is opened; this also makes
 // a company-settings change take effect for existing documents without asking
 // the user to edit and resave every document one by one.
+// An approved stock-cost voucher keeps the buyer details it was approved with.
 async function refreshWorkflowDocumentCompanySettings({ rootDir, documentKind, documentNo, companySettingsResolver }) {
   return withWorkflowDocumentMutation(rootDir, documentKind, documentNo, async () => {
     const record = await getWorkflowDocument(rootDir, documentKind, documentNo);
     if (!record) throw new Error("ไม่พบเอกสาร");
-    if (stockCostCompanyIsLocked(record.payload)) return record;
 
-    const company = normalizeWorkflowCompanySettings(typeof companySettingsResolver === "function" ? await companySettingsResolver() : await getCompanySettings(rootDir));
-    const currentCompany = normalizeWorkflowCompanySettings(record.payload?.company);
-    if (JSON.stringify(currentCompany) === JSON.stringify(company)
-      && record.payload?.pdfVersion === WORKFLOW_DOCUMENT_PDF_VERSION) return record;
+    const company = await workflowDocumentPdfRefresh(rootDir, record.payload, companySettingsResolver);
+    if (!company) return record;
 
     const payload = {
       ...record.payload,
@@ -2990,6 +2988,14 @@ async function refreshWorkflowDocumentCompanySettings({ rootDir, documentKind, d
     await withWorkflowMutationGate(rootDir, payload.transactionNo, () => writeWorkflowDocumentFiles(rootDir, payload));
     return getWorkflowDocument(rootDir, documentKind, documentNo);
   });
+}
+
+// The company to draw a stored document's PDF with, or null when its PDF is current.
+async function workflowDocumentPdfRefresh(rootDir, payload = {}, companySettingsResolver) {
+  const currentVersion = payload.pdfVersion === WORKFLOW_DOCUMENT_PDF_VERSION;
+  if (stockCostCompanyIsLocked(payload)) return currentVersion ? null : payload.company || {};
+  const company = normalizeWorkflowCompanySettings(typeof companySettingsResolver === "function" ? await companySettingsResolver() : await getCompanySettings(rootDir));
+  return currentVersion && JSON.stringify(normalizeWorkflowCompanySettings(payload.company)) === JSON.stringify(company) ? null : company;
 }
 
 async function buildWorkflowDocumentRecord(rootDir, folderPath) {
@@ -3919,9 +3925,10 @@ function buildCancellationSummary(sidecar) {
 }
 
 async function assertWorkflowCancellationBarrier(rootDir, transaction) {
-  const sidecar = await readWorkflowCancellationSidecar(rootDir, transaction);
-  if (!sidecar) return;
-  if (sidecar.status === "cancelled") throw workflowCancellationError("WORKFLOW_CANCELLED", "Workflow นี้ถูกยกเลิกแล้ว");
+  // The transaction row records the cancellation too; it still counts when the plan file is not here.
+  const { status } = await readWorkflowCancellationSidecar(rootDir, transaction) || (transaction.cancellation ? transaction : {});
+  if (!["cancellation_pending", "cancelled"].includes(status)) return;
+  if (status === "cancelled") throw workflowCancellationError("WORKFLOW_CANCELLED", "Workflow นี้ถูกยกเลิกแล้ว");
   throw workflowCancellationError("WORKFLOW_CANCELLATION_IN_PROGRESS", "Workflow นี้อยู่ระหว่างการยกเลิก");
 }
 
@@ -3955,12 +3962,20 @@ async function validateFrozenCancellationPlan(rootDir, transaction, sidecar, inv
     entry?.parentCancellation?.transactionNo === sidecar.transactionNo
     && entry.parentCancellation.cancelledAt === sidecar.requestedAt
   ));
+  const hasAnyParentAudit = (child) => (Array.isArray(child.statusHistory) ? child.statusHistory : []).some((entry) => entry?.parentCancellation);
   for (const effect of sidecar.children) {
     const child = childByKey.get(`${effect.documentKind}:${effect.documentNo}`);
     if (!child || child.workflowStepId !== effect.workflowStepId) throw workflowCancellationError("CANCELLATION_SOURCE_INVALID", "ความสัมพันธ์เอกสารย่อยของ Workflow เปลี่ยนแปลงหลังเริ่มการยกเลิก");
     const currentStatus = cancellationNativeStatus(child.documentKind, child);
     const targetStatus = effect.target === "void" ? "voided" : effect.target === "cancel" ? "cancelled" : effect.target === "already_satisfied" ? (effect.originalStatus === "voided" ? "voided" : "cancelled") : "completed";
     const alreadyApplied = currentStatus === targetStatus && hasParentAudit(child);
+    // The plan can be ahead of the document: its change was made on a server but
+    // never reached the cloud. Untouched since the plan was frozen, it is redone.
+    if (effect.status === "completed" && !alreadyApplied && currentStatus === effect.originalStatus && !hasAnyParentAudit(child)) {
+      effect.status = "pending";
+      sidecar.status = "cancellation_pending";
+      sidecar.cancelledAt = "";
+    }
     if (effect.status === "completed" && !alreadyApplied) throw workflowCancellationError("CANCELLATION_SOURCE_INVALID", "สถานะเอกสารย่อยของ Workflow เปลี่ยนแปลงหลังเริ่มการยกเลิก");
     if (effect.status === "pending" && currentStatus !== effect.originalStatus && !alreadyApplied) throw workflowCancellationError("CANCELLATION_SOURCE_INVALID", "สถานะเอกสารย่อยของ Workflow เปลี่ยนแปลงหลังเริ่มการยกเลิก");
     if (effect.target === "already_satisfied" && !hasParentAudit(child)) throw workflowCancellationError("CANCELLATION_SOURCE_INVALID", "ประวัติการยกเลิกเอกสารย่อยของ Workflow ไม่ถูกต้อง");
@@ -4040,14 +4055,26 @@ async function appendParentCancellationAudit(rootDir, child, sidecar) {
   if (!current) throw workflowCancellationError("CANCELLATION_SOURCE_INVALID", "ไม่พบเอกสารย่อยของ Workflow");
   const payload = { ...(current.payload || current), folderPath: current.folderPath };
   const existing = Array.isArray(payload.statusHistory) ? payload.statusHistory : [];
-  if (existing.some((entry) => entry?.parentCancellation?.transactionNo === sidecar.transactionNo)) return;
+  if (existing.some((entry) => entry?.parentCancellation?.transactionNo === sidecar.transactionNo)) return payload;
   payload.statusHistory = [...existing, { parentCancellation: audit, changedAt: sidecar.requestedAt, note: "parent cancellation", actor: sidecar.requestedBy || "" }];
   payload.updatedAt = sidecar.requestedAt;
-  if (child.documentKind === "expense_request") await writeSubmittedExpenseRequestFiles(rootDir, payload);
-  else if (child.documentKind === "substitute_receipt") await writeSubmittedSubstituteReceiptFiles(rootDir, payload);
-  else await writeWorkflowDocumentFiles(rootDir, payload);
+  return writeCancellationChild(rootDir, child.documentKind, payload);
 }
 
+async function writeCancellationChild(rootDir, documentKind, payload) {
+  if (documentKind === "expense_request") {
+    await writeSubmittedExpenseRequestFiles(rootDir, payload);
+    return normalizeExpensePayloadForWrite(payload);
+  }
+  if (documentKind === "substitute_receipt") {
+    await writeSubmittedSubstituteReceiptFiles(rootDir, payload);
+    return normalizeSubstituteReceiptPayloadForWrite(payload);
+  }
+  await writeWorkflowDocumentFiles(rootDir, payload);
+  return payload;
+}
+
+// Returns the document as it now stands, so the caller can store exactly that.
 async function executeCancellationChild(rootDir, childEffect, sidecar) {
   const child = childEffect.child;
   const current = child.documentKind === "expense_request"
@@ -4060,15 +4087,13 @@ async function executeCancellationChild(rootDir, childEffect, sidecar) {
     throw workflowCancellationError("CANCELLATION_SOURCE_INVALID", "เอกสารย่อยของ Workflow เปลี่ยนแปลงแล้ว");
   }
   if (childEffect.target === "retain_completed") {
-    await appendParentCancellationAudit(rootDir, { ...child, ...current }, sidecar);
-    return;
+    return appendParentCancellationAudit(rootDir, { ...child, ...current }, sidecar);
   }
   if (childEffect.target === "void" && currentStatus !== "voided") {
     const payload = { ...current, folderPath: child.folderPath };
     appendSubstituteReceiptStatus(payload, "voided", "parent cancellation", sidecar.requestedBy, () => sidecar.requestedAt);
     payload.statusHistory[payload.statusHistory.length - 1].parentCancellation = cancellationAudit(sidecar.transactionNo, sidecar.requestedAt, sidecar.requestedBy);
-    await writeSubmittedSubstituteReceiptFiles(rootDir, payload);
-    return;
+    return writeCancellationChild(rootDir, child.documentKind, payload);
   }
   if (childEffect.target === "cancel" && currentStatus !== "cancelled") {
     const payload = { ...current, folderPath: child.folderPath };
@@ -4082,10 +4107,9 @@ async function executeCancellationChild(rootDir, childEffect, sidecar) {
       payload.statusHistory = [...(Array.isArray(payload.statusHistory) ? payload.statusHistory : []), { fromStatus: currentStatus, toStatus: "cancelled", changedAt: sidecar.requestedAt, note: "parent cancellation", actor: sidecar.requestedBy || "" }];
     }
     payload.statusHistory[payload.statusHistory.length - 1].parentCancellation = cancellationAudit(sidecar.transactionNo, sidecar.requestedAt, sidecar.requestedBy);
-    if (child.documentKind === "expense_request") await writeSubmittedExpenseRequestFiles(rootDir, payload);
-    else if (child.documentKind === "substitute_receipt") await writeSubmittedSubstituteReceiptFiles(rootDir, payload);
-    else await writeWorkflowDocumentFiles(rootDir, payload);
+    return writeCancellationChild(rootDir, child.documentKind, payload);
   }
+  return { ...current, folderPath: child.folderPath };
 }
 
 async function createCancellationSidecarIfAbsent(rootDir, transaction, actor, requestedAt, inventoryCloudRepository = null) {
@@ -4102,7 +4126,10 @@ async function createCancellationSidecarIfAbsent(rootDir, transaction, actor, re
     const childEffects = children.map((child) => ({ documentKind: child.documentKind, documentNo: child.documentNo, workflowStepId: child.workflowStepId, originalStatus: cancellationNativeStatus(child.documentKind, child), target: cancellationTargetForChild(child), status: "pending", errorCode: "" }));
     const stockInput = children.map((child) => ({ ...child, _rootDir: rootDir }));
     const stockEffects = await cancellationStockEffects(stockInput, inventoryCloudRepository);
-    await assertCancellationStockPreflight(rootDir, stockEffects, inventoryCloudRepository);
+    // A pending cancellation whose plan was lost is planned again as the same
+    // request: its stock may already be reversed under the original date.
+    const resumed = latest.status === "cancellation_pending" && latest.cancellation;
+    if (!resumed) await assertCancellationStockPreflight(rootDir, stockEffects, inventoryCloudRepository);
     const parentSheetSync = await readWorkflowSheetSyncMetadata(rootDir, latest);
     const sheetEffects = [
       { sourceKey: `workflow_transaction:${latest.transactionNo}`, knownLocations: parentSheetSync ? cancellationKnownLocations({ sheetSync: parentSheetSync }) : [], status: "pending", errorCode: "" },
@@ -4110,12 +4137,12 @@ async function createCancellationSidecarIfAbsent(rootDir, transaction, actor, re
         sourceKey: `${child.documentKind}:${child.documentNo}`, knownLocations: cancellationKnownLocations(child), status: "pending", errorCode: "",
       })),
     ];
-    const eventTime = typeof requestedAt === "function" ? requestedAt() : requestedAt;
+    const eventTime = resumed?.requestedAt || (typeof requestedAt === "function" ? requestedAt() : requestedAt);
     if (typeof eventTime !== "string" || !/^\d{4}-\d{2}-\d{2}T/.test(eventTime)) throw workflowCancellationError("INVALID_CANCELLATION_REQUEST", "วันที่ยกเลิกไม่ถูกต้อง", 400);
     const plan = { transactionNo: latest.transactionNo, baseStatus: latest.completedAt ? "completed" : "in_progress", baseCompletedAt: latest.completedAt || "", children: childEffects.map(({ documentKind, documentNo, workflowStepId, originalStatus, target }) => ({ documentKind, documentNo, workflowStepId, originalStatus, target })), stockEffects: stockEffects.map(({ receiptNo, expectedOriginalMovementIds }) => ({ receiptNo, expectedOriginalMovementIds })), sheetEffects: sheetEffects.map(({ sourceKey, knownLocations }) => ({ sourceKey, knownLocations })) };
     const sidecar = {
       schemaVersion: WORKFLOW_CANCELLATION_SCHEMA_VERSION, transactionNo: latest.transactionNo, accountingMonth: latest.accountingMonth,
-      status: "cancellation_pending", requestedAt: eventTime, requestedBy: actor, cancellationDate: eventTime.slice(0, 10),
+      status: "cancellation_pending", requestedAt: eventTime, requestedBy: resumed?.requestedAt ? resumed.requestedBy || "" : actor, cancellationDate: eventTime.slice(0, 10),
       baseStatus: plan.baseStatus, baseCompletedAt: plan.baseCompletedAt, planHash: cancellationPlanHash(plan),
       children: childEffects.map((effect) => ({ ...effect })), stockEffects, sheetEffects, attempts: [], cancelledAt: "",
     };
@@ -4125,7 +4152,10 @@ async function createCancellationSidecarIfAbsent(rootDir, transaction, actor, re
   });
 }
 
-async function cancelWorkflowTransaction({ rootDir, transactionNo, confirmed = false, cancelledBy = "", requestedAt = () => new Date().toISOString(), sheetDeleter = deleteMonthlyExpenseRowsBySourceKey, inventoryCloudRepository = null }) {
+// Cloud Run passes two hooks. publishState stores the plan before anything is
+// changed, and persistChild stores each document before its effect counts as
+// done, so another server (or this one after a restart) can continue safely.
+async function cancelWorkflowTransaction({ rootDir, transactionNo, confirmed = false, cancelledBy = "", requestedAt = () => new Date().toISOString(), sheetDeleter = deleteMonthlyExpenseRowsBySourceKey, inventoryCloudRepository = null, publishState = null, persistChild = null }) {
   if (confirmed !== true) throw workflowCancellationError("CANCELLATION_CONFIRMATION_REQUIRED", "ต้องยืนยันการยกเลิก Workflow", 400);
   if (!WORKFLOW_TRANSACTION_NUMBER_PATTERN.test(String(transactionNo || ""))) throw workflowCancellationError("INVALID_DOCUMENT_NUMBER", "เลขที่ธุรกรรมไม่ถูกต้อง", 400);
   const actor = assertCancellationActor(cancelledBy);
@@ -4147,6 +4177,11 @@ async function cancelWorkflowTransaction({ rootDir, transactionNo, confirmed = f
       await awaitWorkflowMutationLease(rootDir, transactionNo);
       let sidecar = await readWorkflowCancellationSidecar(rootDir, transaction);
       const existingSidecar = Boolean(sidecar);
+      if (!sidecar && transaction.status === "cancelled" && transaction.cancellation) {
+        await clearWorkflowCancellationIntent(rootDir, transactionNo);
+        intentActive = false;
+        return getWorkflowTransactionDetail(rootDir, transactionNo);
+      }
       let indexPending = false;
       if (!sidecar) {
         ({ transaction, sidecar, indexPending } = await createCancellationSidecarIfAbsent(rootDir, transaction, actor, requestedAt, inventoryCloudRepository));
@@ -4161,6 +4196,15 @@ async function cancelWorkflowTransaction({ rootDir, transactionNo, confirmed = f
       }
 
       const planChildren = await validateFrozenCancellationPlan(rootDir, transaction, sidecar, inventoryCloudRepository);
+      if (publishState && !(existingSidecar && transaction.cancellation)) {
+        try {
+          await publishState(await cancellationSnapshot(rootDir, transaction, sidecar));
+        } catch (error) {
+          // Nothing was changed yet, so an unpublished plan must not keep blocking this server.
+          if (!existingSidecar) await rm(await assertWorkflowCancellationSidecarPath(rootDir, transaction), { force: true });
+          throw error;
+        }
+      }
     const childLookup = new Map(planChildren.map((child) => [`${child.documentKind}:${child.documentNo}`, child]));
     for (const effect of sidecar.stockEffects) {
       if (effect.status === "completed") continue;
@@ -4176,7 +4220,13 @@ async function cancelWorkflowTransaction({ rootDir, transactionNo, confirmed = f
     }
     for (const effect of sidecar.children) {
       if (effect.status === "completed") continue;
-      try { await withWorkflowMutationGate(rootDir, transactionNo, async () => executeCancellationChild(rootDir, { ...effect, child: childLookup.get(`${effect.documentKind}:${effect.documentNo}`) }, sidecar)); effect.status = "completed"; effect.errorCode = ""; }
+      try {
+        await withWorkflowMutationGate(rootDir, transactionNo, async () => {
+          const payload = await executeCancellationChild(rootDir, { ...effect, child: childLookup.get(`${effect.documentKind}:${effect.documentNo}`) }, sidecar);
+          await persistChild?.({ documentKind: effect.documentKind, documentNo: effect.documentNo, payload });
+        });
+        effect.status = "completed"; effect.errorCode = "";
+      }
       catch (error) { effect.errorCode = error.code || "CANCELLATION_SOURCE_INVALID"; await writeWorkflowCancellationSidecar(rootDir, transaction, sidecar); await persistCancellationIndex(rootDir, transaction, sidecar); return { ...(await cancellationSnapshot(rootDir, transaction, sidecar)), httpStatus: 202, code: "WORKFLOW_CANCELLATION_PENDING" }; }
       await writeWorkflowCancellationSidecar(rootDir, transaction, sidecar); await persistCancellationIndex(rootDir, transaction, sidecar);
     }
@@ -4905,6 +4955,19 @@ async function generatePacketPdfSafely(packetGenerator, { transaction, childDocu
   }
 }
 
+// The packet repeats each child's own audit PDF, so a child still drawn by an
+// older renderer is redrawn first, with the company it already carries.
+async function refreshOutdatedChildPdfs(rootDir, childDocuments) {
+  for (const { documentKind, documentNo, pdfVersion, company } of childDocuments) {
+    if (!LIGHTWEIGHT_DOCUMENT_KINDS.includes(documentKind) || pdfVersion === WORKFLOW_DOCUMENT_PDF_VERSION) continue;
+    try {
+      await refreshWorkflowDocumentCompanySettings({ rootDir, documentKind, documentNo, companySettingsResolver: async () => company });
+    } catch (error) {
+      console.error(`ไม่สามารถสร้าง PDF ของ ${documentNo} ใหม่ได้: ${error.message}`);
+    }
+  }
+}
+
 // regeneratePacket defaults to true so every existing direct caller (tests,
 // and any future caller that doesn't pass it) keeps today's behavior
 // unchanged: refresh derives+persists progress *and* regenerates the packet.
@@ -4968,6 +5031,7 @@ async function refreshWorkflowTransaction({
   // pdfFiles.
   let packetResult = { ok: true };
   if (regeneratePacket) {
+    await refreshOutdatedChildPdfs(rootDir, childDocuments);
     const absoluteFolderPath = path.join(rootDir, updated.folderPath);
     packetResult = await generatePacketPdfSafely(packetGenerator, {
       transaction: updated,
@@ -5114,6 +5178,7 @@ async function completeWorkflowTransaction({
 
   const formattedChildDocuments = childDocuments.map(formatWorkflowChildDocumentForResponse);
   const absoluteFolderPath = path.join(rootDir, updated.folderPath);
+  await refreshOutdatedChildPdfs(rootDir, childDocuments);
   const packetResult = await generatePacketPdfSafely(packetGenerator, {
     transaction: updated,
     childDocuments: formattedChildDocuments,
@@ -5636,5 +5701,6 @@ module.exports = {
   syncWorkflowTransactionToDrive,
   syncWorkflowTransactionToSheets,
   refreshWorkflowDocumentCompanySettings,
+  workflowDocumentPdfRefresh,
   writeWorkflowDocumentFiles,
 };

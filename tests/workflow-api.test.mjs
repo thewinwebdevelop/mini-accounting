@@ -494,6 +494,19 @@ test("refreshWorkflowTransaction really scans lightweight documents and unblocks
     const refreshedAgain = await serverLogic.refreshWorkflowTransaction({ rootDir, transactionNo: txn.transactionNo });
     assert.equal(refreshedAgain.steps[0].workflowStatus, "completed");
     assert.equal(refreshedAgain.steps[1].workflowStatus, "not_started");
+
+    // The packet repeats the child's own PDF, so one drawn by an older renderer is redrawn first.
+    const child = await serverLogic.getWorkflowDocument(rootDir, "purchase_order", documentNo);
+    const jsonPath = join(rootDir, child.folderPath, "data", "workflow-document.json");
+    const finished = JSON.parse(await readFile(jsonPath, "utf8"));
+    await writeFile(jsonPath, JSON.stringify({ ...finished, pdfVersion: 5 }));
+    let packedVersion;
+    await serverLogic.refreshWorkflowTransaction({ rootDir, transactionNo: txn.transactionNo, packetGenerator: async () => {
+      packedVersion = JSON.parse(await readFile(jsonPath, "utf8")).pdfVersion;
+    } });
+    assert.equal(packedVersion, workflowDocumentLogic.WORKFLOW_DOCUMENT_PDF_VERSION);
+    const { company, ...redrawn } = JSON.parse(await readFile(jsonPath, "utf8"));
+    assert.deepEqual(redrawn, finished);
   } finally {
     await rm(rootDir, { recursive: true, force: true });
   }

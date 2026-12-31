@@ -59,7 +59,25 @@ test("Storage-read verifies the manifest hash before returning bytes", async () 
     const result = await adapter.read({ file: { absolutePath, fileName: "a.pdf" }, localRead: () => Buffer.from("local") });
     assert.equal(result.body.toString(), "cloud");
     assert.equal(result.contentType, "application/pdf");
-    assert.deepEqual(sourceKeyFilters, ["eq.file:documents/a.pdf", "like.file:documents/a.pdf:*"]);
+    assert.deepEqual(sourceKeyFilters, ["like.file:documents/a.pdf:*"]);
+
+    // The migrated copy answers only for a file that was never written again.
+    sourceKeyFilters.length = 0;
+    const migratedOnly = createFileAdapter({
+      rootDir,
+      env: { DATA_BACKEND_FILES: "supabase-read" },
+      client: createSupabaseAdminClient({ url: "https://project.supabase.co", serviceRoleKey: "secret", fetchImpl: async input => {
+        const filter = new URL(input).searchParams.get("source_key");
+        sourceKeyFilters.push(filter);
+        return new Response(JSON.stringify(filter.startsWith("like.") ? [] : [{
+          source_sha256: "56681010b753e1abe52c449d0aab291b28f1808a3a91b6baeaa726883baad4b0", byte_size: 5, object_path: "documents/a.pdf",
+        }]), { status: 200 });
+      } }),
+      storageClient: { bucket: "sweet-house-files" },
+      downloadObject: async () => Buffer.from("cloud"),
+    });
+    assert.equal((await migratedOnly.read({ file: { absolutePath, fileName: "a.pdf" }, localRead: () => Buffer.from("local") })).body.toString(), "cloud");
+    assert.deepEqual(sourceKeyFilters, ["like.file:documents/a.pdf:*", "eq.file:documents/a.pdf"]);
   } finally {
     await rm(rootDir, { recursive: true, force: true });
   }

@@ -3090,6 +3090,112 @@ test("cancelWorkflowTransaction reverses a completed stock receipt while retaini
 });
 
 
+async function seedReceivedStockWorkflow(rootDir) {
+  const product = createProduct(rootDir, { productCode: "RETRY-STOCK", name: "สินค้า retry", category: "เสื้อ" });
+  const sku = createStockSku(rootDir, { productId: product.id, sku: "RETRY-STOCK-M", defaultUnitCost: "100" });
+  const template = await makeCancellationTemplate(rootDir, "substitute_receipt", "stock_purchase");
+  const transaction = await startWorkflowTransaction({ rootDir, templateId: template.templateId, accountingMonth: "2026-09", title: "ยกเลิกซ้ำ", now: () => "2026-09-21T08:00:00.000Z" });
+  const { receiptNo } = await saveSubstituteReceiptSubmission({
+    rootDir,
+    payload: validSubstituteReceiptPayload({
+      receiptType: "stock_purchase", transactionNo: transaction.transactionNo, workflowTemplateId: template.templateId, workflowStepId: "step-001",
+      lines: [{ stockSkuId: String(sku.id), sku: sku.sku, description: "สินค้า retry", quantity: "2", unitCost: "100" }],
+    }),
+    uploads: validSlipUpload(),
+  });
+  await approveSubstituteReceipt({ rootDir, receiptNo, approvedBy: "บัญชี" });
+  await receiveSubstituteReceiptStock({ rootDir, receiptNo, receivedDate: "2026-09-21", receivedBy: "คลัง" });
+  const receipt = await getSubmittedSubstituteReceipt(rootDir, receiptNo);
+  const folder = join(rootDir, transaction.folderPath, "data");
+  return {
+    transactionNo: transaction.transactionNo,
+    receiptPath: join(rootDir, receipt.folderPath, "data", "substitute-receipt.json"),
+    sidecarPath: join(folder, "workflow-cancellation.json"),
+    transactionPath: join(folder, "workflow-transaction.json"),
+    onHand: () => getStockCard(rootDir, sku.id).balance.quantityOnHand,
+    reversals: () => getStockCard(rootDir, sku.id).movements.filter((movement) => movement.movementType === "adjustment_out"),
+    receipt: async () => (await getSubmittedSubstituteReceipt(rootDir, receiptNo)).payload,
+    cancel: (options = {}) => cancelWorkflowTransaction({
+      rootDir, transactionNo: transaction.transactionNo, confirmed: true, cancelledBy: "ผู้ทดสอบ",
+      sheetDeleter: async () => ({ status: "not_found" }), ...options,
+    }),
+  };
+}
+
+const sheetOutage = async () => { throw new Error("temporary Sheets outage"); };
+
+for (const lost of ["document", "document and plan"]) test(`a repeated cancellation finishes once after a restart lost the ${lost}`, async () => {
+  const rootDir = await mkdtemp(join(tmpdir(), "sweet-house-workflow-cancel-retry-"));
+  try {
+    const flow = await seedReceivedStockWorkflow(rootDir);
+    const original = await readFile(flow.receiptPath, "utf8");
+    const first = await flow.cancel({ requestedAt: "2026-09-22T09:00:00.000Z", sheetDeleter: sheetOutage });
+    assert.equal(first.status, "cancellation_pending");
+    assert.equal(flow.onHand(), 0);
+
+    // What another server gets from the cloud: the old document, the pending row, and maybe no plan.
+    await writeFile(flow.receiptPath, original);
+    const row = JSON.parse(await readFile(flow.transactionPath, "utf8"));
+    await writeFile(flow.transactionPath, JSON.stringify({ ...row, status: first.status, baseStatus: first.baseStatus, cancellation: first.cancellation }));
+    if (lost !== "document") {
+      await rm(flow.sidecarPath);
+      await assert.rejects(completeWorkflowTransaction({ rootDir, transactionNo: flow.transactionNo }), { code: "WORKFLOW_CANCELLATION_IN_PROGRESS" });
+    }
+
+    const next = { requestedAt: "2026-09-25T09:00:00.000Z", cancelledBy: "คนอื่น" };
+    for (let i = 0; i < 2; i += 1) {
+      const done = await flow.cancel(next);
+      assert.equal(done.status, "cancelled");
+      assert.equal(done.cancellation.requestedAt, "2026-09-22T09:00:00.000Z");
+      assert.equal(done.cancellation.requestedBy, "ผู้ทดสอบ");
+      assert.equal(flow.onHand(), 0);
+      assert.equal(flow.reversals().length, 1);
+      const receipt = await flow.receipt();
+      assert.equal(receipt.status, "voided");
+      assert.equal(receipt.statusHistory.filter((entry) => entry.parentCancellation).length, 1);
+    }
+  } finally { await rm(rootDir, { recursive: true, force: true }); }
+});
+
+test("a repeated cancellation still refuses a document that moved on after the plan", async () => {
+  const rootDir = await mkdtemp(join(tmpdir(), "sweet-house-workflow-cancel-moved-"));
+  try {
+    const flow = await seedReceivedStockWorkflow(rootDir);
+    const original = JSON.parse(await readFile(flow.receiptPath, "utf8"));
+    await flow.cancel({ sheetDeleter: sheetOutage });
+    await writeFile(flow.receiptPath, JSON.stringify({ ...original, status: "completed" }));
+    await assert.rejects(flow.cancel(), { code: "CANCELLATION_SOURCE_INVALID", statusCode: 409 });
+    assert.equal((await flow.receipt()).status, "completed");
+    assert.equal(flow.reversals().length, 1);
+  } finally { await rm(rootDir, { recursive: true, force: true }); }
+});
+
+test("a cancellation changes nothing before its plan is stored and waits for each document to be stored", async () => {
+  const rootDir = await mkdtemp(join(tmpdir(), "sweet-house-workflow-cancel-store-"));
+  try {
+    const flow = await seedReceivedStockWorkflow(rootDir);
+    const down = async () => { throw Object.assign(new Error("cloud down"), { code: "DATA_CLOUD_WRITE_FAILED" }); };
+    await assert.rejects(flow.cancel({ publishState: down }), { code: "DATA_CLOUD_WRITE_FAILED" });
+    assert.equal(flow.onHand(), 2);
+    assert.equal((await flow.receipt()).status, "received");
+    assert.equal(existsSync(flow.sidecarPath), false);
+
+    const published = [];
+    const publishState = async (state) => { published.push([state.status, flow.onHand()]); };
+    const pending = await flow.cancel({ publishState, persistChild: down });
+    assert.deepEqual(published, [["cancellation_pending", 2]]);
+    assert.equal(pending.httpStatus, 202);
+    assert.equal(pending.cancellation.pendingEffects[0].code, "DATA_CLOUD_WRITE_FAILED");
+
+    const stored = [];
+    const done = await flow.cancel({ publishState, persistChild: async ({ payload }) => { stored.push(payload); } });
+    assert.equal(done.status, "cancelled");
+    assert.deepEqual(stored.map((payload) => payload.status), ["voided"]);
+    assert.deepEqual(stored[0], JSON.parse(await readFile(flow.receiptPath, "utf8")));
+    assert.equal(flow.reversals().length, 1);
+  } finally { await rm(rootDir, { recursive: true, force: true }); }
+});
+
 test("cancelWorkflowTransaction fails closed when an expected in-progress child is missing", async () => {
   const rootDir = await mkdtemp(join(tmpdir(), "sweet-house-workflow-cancel-missing-"));
   try {
