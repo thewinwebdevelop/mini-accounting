@@ -135,6 +135,14 @@ function createLineWorkflowNativeServices(options) {
         ownerUserId: actor.userId,
         idempotencyKey: `line:${batch.id}:${step.stepId}`
       };
+      // A director reimbursement pays the requester. Preserve the merchant separately.
+      if (step.documentKind === 'payment_voucher' && batch.templateSnapshot.templateId === 'director_expense_transfer') {
+        if (!data.requesterName?.trim()) throw new Error('ระบุผู้เบิกก่อนสร้างใบสำคัญจ่าย');
+        data.expenseVendorName = context.payee.name;
+        data.payeeName = data.requesterName;
+        data.vendorId = '';
+        data.vendorSnapshot = {name:data.requesterName};
+      }
       delete data.evidenceFiles;
       await validateStock(data.lines || data.expenseLines || []);
       const uploads = [];

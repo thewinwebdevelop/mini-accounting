@@ -52,6 +52,10 @@ function transition(state, method, a) {
       return Object.values(state.batches).find(b => key(b) === key(a.scope) && !['cancelled', 'completed', 'manual'].includes(b.state)) || null;
     case 'findByTransaction':
       return Object.values(state.batches).find(b => b.transactionNo === a.transactionNo) || null;
+    case 'findExpenseInvoice':
+      return Object.values(state.batches).find(b => b.source === 'assistant' &&
+        b.ownerUserId === a.actor.userId && b.state !== 'cancelled' &&
+        String(b.reviewedContext?.documentNo || b.extractedContext?.fields?.documentNo || '').trim().normalize().toUpperCase() === a.documentNo) || null;
     case 'findAssistantImport':
       return Object.values(state.batches).find(b => b.source === 'assistant' && b.ownerUserId === a.actor.userId && b.importRequestId === a.requestId) || null;
     case 'beginAssistantImport':
@@ -287,7 +291,7 @@ function transition(state, method, a) {
 }
 function bindStore(invoke) {
   const store = {};
-  for (const method of ['get', 'queueScan', 'nextJob', 'appendEvidence', 'findActive', 'findByTransaction', 'findAssistantImport', 'beginAssistantImport', 'begin', 'update', 'confirm', 'acceptEvent', 'finishEvent', 'claimJob', 'checkpoint', 'renew', 'progress', 'finishJob', 'failJob', 'resume']) store[method] = a => invoke(method, a);
+  for (const method of ['get', 'queueScan', 'nextJob', 'appendEvidence', 'findActive', 'findByTransaction', 'findExpenseInvoice', 'findAssistantImport', 'beginAssistantImport', 'begin', 'update', 'confirm', 'acceptEvent', 'finishEvent', 'claimJob', 'checkpoint', 'renew', 'progress', 'finishJob', 'failJob', 'resume']) store[method] = a => invoke(method, a);
   store.get = id => invoke('get', typeof id === 'string' ? {
     id
   } : id);

@@ -37,7 +37,7 @@ for (const mode of ['manual', 'automatic']) test(`assistant invoice ${mode}: imp
   const templates = await page.request.get('/api/workflow-templates').then(r => r.json());
   const template = templates.templates.find(t => t.active !== false && t.documentSteps.length === 3 && t.documentSteps[0].documentType === 'expense_request');
   // Catalog uses documentKind in some existing templates.
-  const selected = template || templates.templates.find(t => t.active !== false && t.documentSteps.length === 3 && t.documentSteps[0].documentKind === 'expense_request');
+  const selected = templates.templates.find(t=>t.templateId==='director_expense_transfer') || template || templates.templates.find(t => t.active !== false && t.documentSteps.length === 3 && t.documentSteps[0].documentKind === 'expense_request');
   expect(selected).toBeTruthy();
   await page.getByLabel('Workflow').selectOption(selected.templateId);
   await page.getByLabel('ข้อมูลที่ผู้ช่วยอ่าน (JSON)').setInputFiles({
@@ -125,6 +125,49 @@ for (const mode of ['manual', 'automatic']) test(`assistant invoice ${mode}: imp
   await page.goto(`/expense-request?requestNo=${b.steps[0].documentNo}&transactionNo=${b.transactionNo}&workflowStepId=${b.steps[0].stepId}`);
   await page.reload();
   await expect(page.locator('[name=paymentTargetName]')).toHaveValue('Reviewed Cowork Vendor');
+  if (mode === 'automatic') {
+    const pv = b.steps.find(step=>step.documentKind==='payment_voucher').documentNo;
+    const route = '/api/workflow-documents/payment_voucher/'+pv;
+    const url = '/workflow-document?documentKind=payment_voucher&documentNo='+pv+'&transactionNo='+b.transactionNo+'&workflowStepId=step-003';
+    await page.goto(url);
+    await expect(page.locator('[name=payeeName]')).toHaveValue('Owner');
+    const slip = {name:'bank.png',mimeType:'image/png',buffer:Buffer.from('invalid')};
+    const multipart = {date:'2026-01-02',reference:'bank-34',amount:'107',evidence_transferSlip:slip};
+    const attach = (api,m=multipart)=>api.post(route+'/transfer-slip',{multipart:m});
+    expect((await attach(other.request)).status()).toBe(403);
+    expect((await attach(page.request)).status()).toBe(400);
+    await page.locator('#slipDate').fill(multipart.date);
+    await page.locator('#slipRef').fill(multipart.reference);
+    await page.locator('#slipAmount').fill('99');
+    slip.buffer=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64');
+    await page.locator('#slipFile').setInputFiles(slip);
+    await page.locator('#attachSlip').click();
+    await expect(page.locator('#workflowDocumentStatus')).toContainText('ยอดโอนไม่ตรง');
+    await page.locator('#slipAmount').fill('107');
+    await page.locator('#attachSlip').click();
+    await expect(page.locator('#slipInfo')).toContainText('bank-34');
+    expect((await attach(page.request)).status()).toBe(200);
+    expect((await attach(page.request,{...multipart,reference:'other'})).status()).toBe(409);
+    for (const flat of [false,true]) {
+      if (flat) await page.route('**'+route,async route=>{
+        const res=await route.fetch(), {payload,...record}=await res.json();
+        await route.fulfill({response:res,json:{...payload,...record}});
+      });
+      await page.reload();
+      await expect(page.locator('#slipInfo')).toContainText('bank-34');
+      await expect(page.locator('#attachSlip')).toBeHidden();
+      await expect(page.locator('#existingEvidenceFiles a')).toHaveCount(2);
+      await expect(page.locator('[name=payeeName]')).toHaveValue('Owner');
+      await expect(page.locator('[name=title]')).toHaveValue('COW-101');
+      await expect(page.locator('#lineItems [name=description]').first()).toHaveValue('Paper');
+    }
+    const saved=await page.request.get(route).then(r=>r.json());
+    expect(saved.status).toBe('completed');
+    expect(saved.payload.expenseVendorName).toBe('Reviewed Cowork Vendor');
+    expect(saved.payload.totals.netPayment).toBe('107.00');
+    expect(saved.pdfFiles.length).toBe(2);
+    for (const f of [...saved.rawFiles,...saved.pdfFiles]) expect((await page.request.get(f.url)).ok()).toBe(true);
+  }
   expect(mock.requests.filter(r => r.provider === 'ocr').length).toBe(ocrBefore);
   expect(mock.requests.filter(r => r.path === '/v2/bot/message/push').length).toBe(pushesBefore);
 });
@@ -216,4 +259,28 @@ test('automatic invoice rejects a changed step sequence before creating document
   const { batch } = await page.request.get('/api/line-workflow-batches/' + id).then(r => r.json());
   expect(batch.confirmedRevision).toBeUndefined();
   expect(batch.transactionNo).toBeUndefined();
+});
+
+test('expense MCP import opens an owned review and creates only a manual draft', async ({ownerPage:page,authenticatedPage:other,localApp})=>{
+  const call = data=>page.request.post('/api/expense-assistant',{headers:{'x-expense-key':localApp.expenseKey},data});
+  const data={action:'import',templateId:'director_expense_transfer',
+    extraction:{...extraction,fields:{...extraction.fields,documentNo:'MCP-42'}},
+    files:[{name:'source.png',dataBase64:png.toString('base64')}]};
+  expect((await call({...data,templateId:'unavailable'})).status()).toBe(400);
+  const r=await call(data).then(res=>res.json());
+  await page.goto(r.reviewUrl);
+  await page.reload();
+  await expect(page.locator('[name=documentNo]')).toHaveValue('MCP-42');
+  await expect(page.getByRole('link',{name:'source.png'})).toBeVisible();
+  expect((await other.request.get('/api/line-workflow-batches/'+r.batchId)).status()).toBe(403);
+  const input={action:'draft',documentNo:r.documentNo,batchId:r.batchId,revision:r.revision,confirmManual:true};
+  expect((await call({...input,confirmManual:false})).status()).toBe(409);
+  const result=await call(input).then(res=>res.json());
+  expect(result.state).toBe('manual');
+  expect(result.steps).toHaveLength(1);
+  expect(result.steps[0].status).toBe('draft');
+  await page.reload();
+  await expect(page.locator('#progress')).toContainText(result.steps[0].documentNo);
+  await expect(page.locator('#progress')).toContainText('แบบร่าง');
+  expect((await call(data).then(res=>res.json())).transactionNo).toBe(result.transactionNo);
 });

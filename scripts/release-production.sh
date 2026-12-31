@@ -41,7 +41,12 @@ unchanged() {
   [[ "$(tip)" == "$commit" && "$(active)" == "$previous" ]] || { echo "Branch or live revision changed" >&2; exit 1; }
 }
 unchanged
-"${run[@]}" update "$service" "${flags[@]}" --image="$repo@$digest" --revision-suffix="$suffix" \
+expense_flags=()
+if [[ -n "${EXPENSE_MCP_HASH:-}${EXPENSE_MCP_OWNER:-}" ]]; then
+  [[ "$EXPENSE_MCP_HASH" =~ ^[a-f0-9]{64}$ && "$EXPENSE_MCP_OWNER" =~ ^[a-f0-9-]{36}$ ]] || exit 1
+  expense_flags=("--update-env-vars=EXPENSE_MCP_HASH=$EXPENSE_MCP_HASH,EXPENSE_MCP_OWNER=$EXPENSE_MCP_OWNER")
+fi
+"${run[@]}" update "$service" ${expense_flags[@]+"${expense_flags[@]}"} "${flags[@]}" --image="$repo@$digest" --revision-suffix="$suffix" \
   --startup-probe="httpGet.path=$probe,httpGet.port=8080,periodSeconds=10,timeoutSeconds=5,failureThreshold=12" \
   --no-traffic --tag=release-check --quiet
 candidate=$(describe | python3 -c 'import json,sys

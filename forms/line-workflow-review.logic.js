@@ -108,6 +108,9 @@ function validateReviewedWorkflowContext({
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(i.accountingMonth || '')) errors.push('ระบุเดือนบัญชี');
   if (!validDate(i.expenseDate)) errors.push('ระบุวันที่ใบกำกับภาษี');
   if(i.receivedDate&&!validDate(i.receivedDate))errors.push('ตรวจสอบวันที่รับสินค้า');
+  if (mode === "automatic" && template.templateId === "director_expense_transfer" && !context.parties?.requesterName?.trim()) {
+    errors.push("ระบุผู้เบิกที่จะรับเงินคืน");
+  }
   if (!context.payee?.name) errors.push('ระบุผู้ขาย');
   if (!context.lines?.length) errors.push('เพิ่มรายการ');
   for (const [n, l] of (context.lines || []).entries()) {
