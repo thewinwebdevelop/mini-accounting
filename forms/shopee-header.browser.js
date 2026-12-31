@@ -16,11 +16,13 @@
         ? '<a class="menu-item" href="/inventory">Stock SKU</a>'
         : "";
 
+      const menu = this.querySelector("template")?.innerHTML || "";
       this.innerHTML = `
         <header class="topbar">
           <details class="app-menu">
             <summary class="menu-button" aria-label="เปิดเมนู">☰</summary>
             <nav class="menu-panel" aria-label="เมนู Shopee">
+              ${menu}
               <div class="menu-group">
                 <div class="menu-group-title">Shopee workflow</div>
                 <a class="menu-item" href="/shopee-connection">เชื่อมต่อ / Sync</a>
@@ -28,7 +30,7 @@
                 <a class="menu-item" href="/shopee-mapping">Manual SKU</a>
                 <a class="menu-item" href="/shopee-shipment">นัดรับ / ใบปะหน้า</a>
                 <a class="menu-item" href="/shopee-custom-label">Custom Label จาก PDF</a>
-                <a class="menu-item" href="/consignment-costs">ต้นทุนสินค้าฝากขาย</a>
+
               </div>
               <div class="menu-group">
                 <div class="menu-group-title">ระบบอื่น</div>

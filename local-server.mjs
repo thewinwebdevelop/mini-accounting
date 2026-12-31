@@ -1,3 +1,4 @@
+import { accountingPage, accountingRoutes, withAccountingMenu } from "./accounting-navigation.mjs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -263,6 +264,8 @@ const consignmentCosts = createConsignmentCostsService({
   }),
 });
 const formsDir = path.join(appDir, "forms");
+const releaseCommit = await readFile(path.join(appDir, "release-commit.txt"), "utf8")
+  .then(value => value.trim()).catch(() => "");
 const port = Number(runtimeEnv.PORT || 8787);
 // Security: bind loopback-only by default. There is no authentication
 // anywhere in this app, so binding every interface (the previous behaviour)
@@ -696,7 +699,7 @@ function readRequestSession(request) {
 function requireAuthenticatedRequest(request, response, url) {
   const isProtectedApiPath = url.pathname.startsWith("/api/") || url.pathname.startsWith("/workflow-documents/");
   const authEnforced = sessionAuthMode;
-  const isProtectedPagePath = authEnforced && ["/consignment-periods", "/partner-loans", "/user-profile", "/user-profile/", "/consignment-costs", "/consignment-costs/"].includes(url.pathname);
+  const isProtectedPagePath = authEnforced && [...accountingRoutes, "/consignment-periods", "/partner-loans", "/user-profile", "/user-profile/", "/consignment-costs", "/consignment-costs/"].includes(url.pathname);
   if (!authEnforced || (!isProtectedApiPath && !isProtectedPagePath) || isPublicApiPath(url.pathname)) return true;
   const isUnsafeMethod = !["GET", "HEAD", "OPTIONS"].includes(request.method);
   const isProduction = String(process.env.NODE_ENV || "").toLowerCase() === "production";
@@ -4434,7 +4437,7 @@ async function handleStaticFile(request, response) {
           ? html.replace("</head>", `  ${authBootstrap}\n</head>`)
           : html.replace("</body>", `  ${authBootstrap}\n</body>`);
       }
-      body = Buffer.from(html, "utf8");
+      body = Buffer.from(withAccountingMenu(html), "utf8");
     }
     response.writeHead(200, {
       "content-type": contentType,
@@ -4461,6 +4464,13 @@ const server = createServer(async (request, response) => {
     return;
   }
 
+  // Cloud Run pins this path to the approved source commit, even on a later source deploy.
+  if (request.method === "GET" && url.pathname.startsWith("/api/healthz/release/")) {
+    const matches = /^[a-f0-9]{40}$/.test(releaseCommit) && url.pathname === "/api/healthz/release/" + releaseCommit;
+    sendJson(response, matches ? 200 : 404, { ok: matches });
+    return;
+  }
+
   if (request.method === "GET" && url.pathname === "/api/healthz") {
     sendJson(response, 200, healthPayload(runtimeEnv));
     return;
@@ -4476,6 +4486,13 @@ const server = createServer(async (request, response) => {
   }
 
   if (!requireAuthenticatedRequest(request, response, url)) return;
+
+  if (request.method === "GET" && accountingRoutes.includes(url.pathname)) {
+    if (!ensurePermission(request, response, ACTIONS.ACCOUNTING_SYNC)) return;
+    response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "private, no-store" });
+    response.end(accountingPage(url.pathname));
+    return;
+  }
 
   if (url.pathname === "/api/consignment-periods") {
     try {
