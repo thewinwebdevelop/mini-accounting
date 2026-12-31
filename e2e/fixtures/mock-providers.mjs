@@ -5,6 +5,7 @@ import { redactE2ELog } from "../support/redaction.mjs";
 const ENDPOINTS = {
   supabase: [
     ["GET", "/rest/v1/line_workflow_state", "query"], ["POST", "/rest/v1/rpc/line_workflow_state_cas", "none"],
+    ["GET", "/rest/v1/line_intake_items", "intake"], ["POST", "/rest/v1/line_intake_items", "none"], ["PATCH", "/rest/v1/line_intake_items", "intake"],
     ["GET", "/rest/v1/fixture_probe", "none"], ["GET", "/rest/v1/e2e_documents", "none"], ["POST", "/rest/v1/e2e_documents", "none"],
     ["GET", "/rest/v1/e2e_reservations", "none"], ["POST", "/rest/v1/e2e_reservations", "none"],
     ["GET", "/rest/v1/integration_credentials", "drive-credentials"],
@@ -29,6 +30,7 @@ function matchEndpoint(provider, method, pathname, search) {
     if (queryRule === "drive-credentials" && !/^\?credential_key=eq\.google-drive-(config|token)&select=payload&limit=1$/.test(search)) continue;
     if (queryRule === "on_conflict=source_key" && search !== "?on_conflict=source_key") continue;
     if (queryRule === "migration-conflict" && search !== "?on_conflict=migration_name%2Csource_key" && search !== "?on_conflict=migration_name,source_key") continue;
+    if (queryRule === "intake" && ![...new URLSearchParams(search)].every(([key, value]) => key === "limit" || ["id", "event_id", "message_id", "status"].includes(key) && value.startsWith("eq."))) continue;
     if (queryRule.startsWith("shopee-") && !validShopeeQuery(queryRule, search)) continue;
     if (["drive", "drive-create", "upload", "upload-init", "sheets", "sheets-values", "query", "migration-conflict"].includes(queryRule)) {
       if (queryRule === "migration-conflict" && search !== "?on_conflict=migration_name%2Csource_key" && search !== "?on_conflict=migration_name,source_key") continue;
@@ -76,6 +78,7 @@ function validBody(provider, method, pathname, body, endpoint, headers = {}) {
   if (provider === "line" && pathname.endsWith("/reply")) return exactKeys(value, ["replyToken", "messages"], ["replyToken", "messages"]);
   if (provider === "line" && pathname.endsWith("/push")) return exactKeys(value, ["to", "messages"], ["to", "messages"]);
   if (provider === "supabase" && pathname.endsWith("line_workflow_state_cas")) return exactKeys(value,["expected_version","next_data"],["expected_version","next_data"]);
+  if (provider === "supabase" && pathname === "/rest/v1/line_intake_items") return method === "PATCH" || exactKeys(value, Object.keys(value), ["id", "object_path", "sha256"]);
   if (provider === "ocr") return exactKeys(value, ["fileName", "contentType", "base64"], ["fileName", "contentType", "base64"]);
   if (provider === "supabase" && pathname.endsWith("allocate_workflow_transaction_number")) return exactKeys(value, ["p_accounting_month", "p_request_key"], ["p_accounting_month", "p_request_key"]);
   if (provider === "supabase" && pathname.endsWith("allocate_accounting_document_number")) return exactKeys(value, ["p_document_kind", "p_accounting_month", "p_request_key", "p_allocate"], ["p_document_kind", "p_accounting_month", "p_request_key", "p_allocate"]);
@@ -157,6 +160,15 @@ export async function createMockProviders({ profile = "local", runId = "run", st
           const row = state.appUsers.get(lineUserId) || [...state.appUsers.values()].find(candidate => candidate.id === lineUserId || candidate.id === `${lineUserId}-1`) || state.appUsers.get("employee-a");
           return json(response, 200, { iss: "https://access.line.me", aud: "e2e-line-channel", sub: row.line_user_id, name: row.display_name, exp: Math.floor(Date.now() / 1000) + 3600, iat: Math.floor(Date.now() / 1000) });
         }
+        if (provider === "supabase" && parsed.pathname === "/rest/v1/line_intake_items") {
+          state.lineIntakeItems ||= new Map();
+          const value = parseJson(body);
+          if (method === "POST") { state.lineIntakeItems.set(value.id, value); return json(response, 201, [value]); }
+          const filters = [...parsed.searchParams].filter(([key]) => key !== "limit");
+          const rows = [...state.lineIntakeItems.values()].filter(row => filters.every(([key, wanted]) => row[key] === wanted.slice(3)));
+          if (method === "PATCH") for (const row of rows) Object.assign(row, value);
+          return json(response, 200, rows);
+        }
         if (provider === "supabase" && parsed.pathname === "/rest/v1/app_users") {
           const value = parseJson(body);
           if (method === "POST" && value?.line_user_id) {
@@ -166,11 +178,14 @@ export async function createMockProviders({ profile = "local", runId = "run", st
             state.appUsers.set(key, { ...existing, display_name: value.display_name || existing.display_name || "", picture_url: value.picture_url || existing.picture_url || "" });
             return json(response, 201, [state.appUsers.get(key)]);
           }
-          const lineUserId = new URLSearchParams(parsed.search).get("line_user_id")?.replace(/^eq\./, "");
-          const row = lineUserId && (state.appUsers.get(lineUserId) || [...state.appUsers.values()].find(candidate => candidate.line_user_id === lineUserId));
+          const query = new URLSearchParams(parsed.search);
+          const id = query.get("id")?.replace(/^eq\./, "");
+          const lineUserId = query.get("line_user_id")?.replace(/^eq\./, "");
+          const row = id ? [...state.appUsers.values()].find(candidate => candidate.id === id) : lineUserId && (state.appUsers.get(lineUserId) || [...state.appUsers.values()].find(candidate => candidate.line_user_id === lineUserId));
           return json(response, 200, row ? [row] : []);
         }
-        if (provider === "supabase" && ["/rest/v1/app_user_profiles", "/rest/v1/company_positions", "/rest/v1/company_settings"].includes(parsed.pathname)) return json(response, 200, []);
+        if (provider === "supabase" && parsed.pathname === "/rest/v1/company_settings") return json(response, 200, state.companySettings || []);
+        if (provider === "supabase" && ["/rest/v1/app_user_profiles", "/rest/v1/company_positions"].includes(parsed.pathname)) return json(response, 200, []);
         if (endpoint.queryRule === "drive-credentials") {
           const key = parsed.searchParams.get("credential_key").slice(3);
           const payload = state.driveCredentials?.[key];

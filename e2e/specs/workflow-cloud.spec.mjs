@@ -2,6 +2,7 @@ import { expect } from "@playwright/test";
 import { test } from "../fixtures/playwright.fixture.mjs";
 import { WorkflowTransactionsPage, WorkflowTransactionPage } from "../pages/workflow.page.mjs";
 import { WorkflowDocumentPage } from "../pages/workflow-document.page.mjs";
+import { ExpenseRequestPage } from "../pages/expense-request.page.mjs";
 import { checkCompletedStockCostVoucher, checkStockCostPaymentVoucher } from "../pages/stock-cost-payment-voucher.flow.mjs";
 import { createTestSession } from "../fixtures/auth.fixture.mjs";
 import { createRequire } from "node:module";
@@ -463,4 +464,179 @@ test("completed payment voucher keeps late slip and fresh PDF across restart",as
     expect(detail.transferProof.amount).toBe("800.00");
     expect(detail.documentNo).toBe(voucher.documentNo);
   } finally {await next.context().close();await restarted.stop()}
+});
+
+test("expense MCP runs the whole loop, approves only the reviewed version and survives a restart",async({browser,cloudRuntime})=>{
+  test.setTimeout(120000);
+  const {cloudState}=cloudRuntime;
+  const token=createTestSession({...cloudRuntime.users.owner,secret:"e2e-test-session-secret-012345678901234567890123"});
+  const open=async app=>{
+    const ctx=await browser.newContext({baseURL:app.baseUrl});
+    await ctx.addCookies([{name:"sweet_house_session",value:token,url:app.baseUrl}]);
+    return ctx.newPage();
+  };
+  const page=await open(cloudRuntime);
+  let batchId,no,key,transactionNo,receipt;
+  const raw=(p,app,body)=>p.request.post(`${app.baseUrl}api/expense-assistant`,{headers:{"x-expense-key":app.expenseKey},data:{batchId,...body}});
+  const ok=async response=>{expect(response.status(),await response.text()).toBe(200);return response.json()};
+  const call=async(body,app=cloudRuntime,p=page)=>ok(await raw(p,app,body));
+  const approveBody=doc=>({action:"approve",documentNo:doc.documentNo,reviewToken:doc.reviewToken,netPayment:doc.netPayment,confirmApproval:true});
+  const googleCalls=app=>app.mock.requests.filter(r=>r.provider==="google");
+  // The company settings live in the cloud only. Every PDF must be rendered with them.
+  const company={legalName:"หจก. ทดสอบ คลาวด์",taxId:"0503500000001",branch:"สำนักงานใหญ่",address:"1 ถนนทดสอบ เชียงใหม่"};
+  cloudState.companySettings=[{setting_key:"default",legal_name:company.legalName,tax_id:company.taxId,branch:company.branch,address:company.address}];
+  const isPdf=async(doc,app,p)=>{
+    expect(cloudState.documents.get(stableSourceKey("document",`${doc.documentKind}:${doc.documentNo}`)).payload.company).toMatchObject(company);
+    for(const {fileName,sha256} of doc.pdfFiles){
+      const file=await call({action:"pdf",documentNo:doc.documentNo,fileName,sha256},app,p);
+      expect(Buffer.from(file.dataBase64,"base64").subarray(0,5).toString()).toBe("%PDF-");
+    }
+    expect(doc.pdfFiles.filter(f=>f.sendToOwner)).toHaveLength(1);
+  };
+  try {
+    // The list follows the templates saved in the cloud, as the web does.
+    const templates=async()=>(await ok(await page.request.get("/api/workflow-templates"))).templates;
+    const closing=(await templates()).find(x=>x.templateId==="outsource_expense_cash");
+    await ok(await page.request.post("/api/workflow-templates",{headers:{origin:new URL(cloudRuntime.baseUrl).origin},data:{...closing,name:"เงินสด (แก้ชื่อ)"}}));
+    expect((await call({action:"catalog"})).templates.find(x=>x.templateId===closing.templateId).name).toBe("เงินสด (แก้ชื่อ)");
+    // The web has no switch for this, so the stored record is closed directly.
+    cloudState.documents.get(stableSourceKey("document",`workflow_template:${closing.templateId}`)).payload.active=false;
+    const catalog=await call({action:"catalog"});
+    expect([...catalog.templates,...catalog.webOnlyTemplates].map(x=>x.name).sort()).toEqual((await templates()).filter(x=>x.active!==false).map(x=>x.name).sort());
+    expect(catalog.templates.map(x=>x.templateId).sort()).toEqual(["director_expense_cash","director_expense_transfer","outsource_expense_transfer"]);
+    const imported=await call({action:"import",templateId:"director_expense_transfer",extraction:{fields:{accountingMonth:"2026-12",expenseDate:"2026-12-01",
+      documentNo:"CLOUD-LOOP-1",vendorName:"Shop",description:"Office paper",requesterName:"Owner",businessPurpose:"Office"},
+      lines:[{description:"Paper",quantity:"1",unitCost:"100",amountBeforeVat:"100",vatAmount:"7"}]},
+      files:[{name:"invoice.png",dataBase64:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}]});
+    batchId=imported.batchId;
+    const draft=await call({action:"draft",revision:imported.revision,documentNo:"CLOUD-LOOP-1",confirmManual:true});
+    transactionNo=draft.transactionNo;
+    no=draft.steps[0].documentNo;
+    key=stableSourceKey("document",`expense_request:${no}`);
+
+    const prepared=await call({action:"prepare"});
+    const review=prepared.document;
+    expect(prepared).toMatchObject({nextAction:"ask_owner_approval",totalSteps:3,completedSteps:0});
+    expect(review).toMatchObject({documentNo:no,status:"pending_approval",netPayment:"107.00",canApprove:true});
+    await isPdf(review,cloudRuntime,page);
+
+    // The account's current role decides, not the credential.
+    const owner=cloudState.appUsers.get("owner-1");
+    owner.app_user_roles={role_code:"employee"};
+    expect((await raw(page,cloudRuntime,approveBody(review))).status()).toBe(403);
+    owner.app_user_roles={role_code:"owner"};
+
+    // Another instance saves between the check and the write: nothing may be overwritten.
+    const documents=cloudState.documents;
+    let raced=false;
+    documents.get=name=>{
+      const row=Map.prototype.get.call(documents,name);
+      if(name===key && !raced){
+        raced=true;
+        const payload={...row.payload,paymentTargetName:"Edited Shop"};
+        documents.set(key,{...row,payload,source_hash:canonicalHash(payload)});
+      }
+      return Map.prototype.get.call(documents,name);
+    };
+    const conflict=await raw(page,cloudRuntime,approveBody(review));
+    delete documents.get;
+    expect(raced).toBe(true);
+    expect(conflict.status(),await conflict.text()).toBe(409);
+    expect(documents.get(key).payload).toMatchObject({paymentTargetName:"Edited Shop",status:"pending_approval"});
+
+    // The owner asks for a correction: same number, new version.
+    const latest=(await call({action:"review"})).document;
+    expect(latest).toMatchObject({paymentTargetName:"Edited Shop",status:"pending_approval"});
+    const revised=(await call({action:"revise",documentNo:no,reviewToken:latest.reviewToken,reason:"Wrong shop",changes:{payeeName:"Real Shop"}})).document;
+    expect(revised).toMatchObject({documentNo:no,paymentTargetName:"Real Shop",status:"pending_approval",canApprove:true});
+    expect(revised.reviewToken).not.toBe(latest.reviewToken);
+    await isPdf(revised,cloudRuntime,page);
+    expect((await raw(page,cloudRuntime,approveBody(latest))).status()).toBe(409);
+
+    const approved=await call(approveBody(revised));
+    expect(approved.continueError).toBeUndefined();
+    expect(approved).toMatchObject({approved:{documentNo:no,status:"completed",alreadyApproved:false},completedSteps:1,nextAction:"ask_owner_approval"});
+    receipt=approved.document;
+    expect(receipt).toMatchObject({documentKind:"substitute_receipt",status:"pending_approval",netPayment:"107.00",canApprove:true});
+    const payload=documents.get(key).payload;
+    expect(payload).toMatchObject({status:"completed",totals:{grossAmount:"107.00",netPayment:"107.00"}});
+    expect(payload.statusHistory.filter(h=>h.toStatus==="approved")).toMatchObject([{via:"mcp",actorUserId:"owner-1",reviewToken:revised.reviewToken}]);
+
+    await page.goto(`/workflow-transaction?transactionNo=${transactionNo}`);
+    await page.reload();
+    await expect(page.locator("body")).toContainText(no);
+    await expect(page.locator("body")).toContainText(receipt.documentNo);
+    expect(googleCalls(cloudRuntime)).toHaveLength(0);
+  } finally {await page.context().close()}
+
+  // The chat and the server are gone. The batch id alone is enough to go on.
+  const restarted=await cloudRuntime.restartApp();
+  const next=await open(restarted);
+  try {
+    const on=body=>call(body,restarted,next);
+    const status=await on({action:"status"});
+    expect(status).toMatchObject({completedSteps:1,nextAction:"ask_owner_approval",currentStep:{documentNo:receipt.documentNo}});
+    const again=(await on({action:"review"})).document;
+    expect(again.reviewToken).toBe(receipt.reviewToken);
+    await isPdf(again,restarted,next);
+    const voucher=await on(approveBody(receipt));
+    expect(voucher.continueError).toBeUndefined();
+    await isPdf(voucher.document,restarted,next);
+    expect(voucher.document).toMatchObject({documentKind:"payment_voucher",status:"pending_approval",payeeName:"Owner",expenseVendorName:"Real Shop"});
+    const end=await on(approveBody(voucher.document));
+    expect(end.continueError).toBeUndefined();
+    expect(end).toMatchObject({workflowStatus:"completed",completedSteps:3,nextAction:"ask_sync",googleSheet:"not_synced",googleDrive:"not_synced"});
+    expect(googleCalls(restarted)).toHaveLength(0);
+    const parent=()=>cloudState.documents.get(stableSourceKey("document",`workflow_transaction:${transactionNo}`));
+    expect(parent()).toMatchObject({status:"completed"});
+
+    // Only the destination the owner asked for.
+    cloudState.driveCredentials={"google-drive-config":{clientId:"fixture",clientSecret:"fixture",driveBasePath:"workflow"},
+      "google-drive-token":{access_token:"fixture",refresh_token:"fixture",expiresAt:Date.now()+3600000}};
+    expect(await on({action:"sync_drive",confirmSync:true})).toMatchObject({googleDrive:"synced",googleSheet:"not_synced",nextAction:"ask_sync"});
+    expect(googleCalls(restarted).some(r=>r.path.startsWith("/v4/spreadsheets"))).toBe(false);
+    expect(await on({action:"sync_sheet",confirmSync:true})).toMatchObject({googleDrive:"synced",googleSheet:"synced",nextAction:"done"});
+    expect(parent().payload).toMatchObject({driveSync:{syncStatus:"synced"},sheetSync:{syncStatus:"synced"}});
+
+    await next.goto(`/workflow-transaction?transactionNo=${transactionNo}`);
+    await next.reload();
+    await expect(next.locator("#completeTransactionButton")).toHaveText("ปิดงานธุรกรรมแล้ว");
+    await expect(next.locator("#driveSyncStatus")).toHaveText("ซิงก์ Google Drive สำเร็จแล้ว");
+    const reopened=new ExpenseRequestPage(next,no);
+    await reopened.open();
+    await next.reload();
+    const web=await reopened.detail();
+    expect(web.payload||web).toMatchObject({status:"completed",approvedBy:"Owner (ผ่าน AI/MCP)",paymentTargetName:"Real Shop"});
+  } finally {await next.context().close();await restarted.stop()}
+});
+
+test("automatic invoice workflow renders every PDF with the company saved in Supabase",async({browser,cloudRuntime})=>{
+  test.setTimeout(90000);
+  const {cloudState}=cloudRuntime;
+  const company={legalName:"หจก. ทดสอบ อัตโนมัติ",taxId:"0503500000002",branch:"สำนักงานใหญ่",address:"2 ถนนทดสอบ เชียงใหม่"};
+  cloudState.companySettings=[{setting_key:"default",legal_name:company.legalName,tax_id:company.taxId,branch:company.branch,address:company.address}];
+  const context=await browser.newContext({baseURL:cloudRuntime.baseUrl});
+  try {
+    const token=createTestSession({...cloudRuntime.users.owner,secret:"e2e-test-session-secret-012345678901234567890123"});
+    await context.addCookies([{name:"sweet_house_session",value:token,url:cloudRuntime.baseUrl}]);
+    const page=await context.newPage();
+    const imported=await page.request.post("/api/expense-assistant",{headers:{"x-expense-key":cloudRuntime.expenseKey},data:{action:"import",templateId:"director_expense_transfer",
+      extraction:{fields:{accountingMonth:"2026-12",expenseDate:"2026-12-01",documentNo:"CLOUD-AUTO-1",vendorName:"Shop",description:"Office paper",requesterName:"Owner",businessPurpose:"Office"},
+        lines:[{description:"Paper",quantity:"1",unitCost:"100",amountBeforeVat:"100",vatAmount:"7"}]},
+      files:[{name:"invoice.png",dataBase64:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}]}});
+    expect(imported.status(),await imported.text()).toBe(200);
+    const {batchId}=await imported.json();
+    await page.goto(`/line-workflow-review?batchId=${batchId}`);
+    await expect(page.locator("[name=vendorName]")).toHaveValue("Shop");
+    await page.getByRole("button",{name:"บันทึกข้อมูล"}).click();
+    await expect(page.locator("[data-status]")).toContainText("บันทึกแล้ว");
+    await page.getByRole("button",{name:"ยืนยันและทำทุกขั้นตอนอัตโนมัติ",exact:true}).click();
+    await expect(page.locator("[data-status]")).toContainText("ครบทุกขั้นตอน",{timeout:60000});
+    await page.reload();
+    const {batch}=await (await page.request.get(`/api/line-workflow-batches/${batchId}`)).json();
+    expect(batch.state).toBe("completed");
+    expect(batch.steps.map(s=>s.documentKind)).toEqual(["expense_request","substitute_receipt","payment_voucher"]);
+    for(const step of batch.steps)
+      expect(cloudState.documents.get(stableSourceKey("document",`${step.documentKind}:${step.documentNo}`)).payload).toMatchObject({status:"completed",company});
+  } finally {await context.close()}
 });

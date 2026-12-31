@@ -1,6 +1,13 @@
 "use strict";
 
+const path = require('node:path');
+const { createHash } = require('node:crypto');
+const { readdir, readFile } = require('node:fs/promises');
 const logic = require('./local-server.logic.js');
+const { deriveWorkflowProgress, getDocumentTypeDefinition } = require('./workflow.logic.js');
+const {
+  normalizeChanges, changesToContext, mergeContext, carriedContext, documentPatch, assertValidStep, nextAction, paysRequester
+} = require('./expense-step.logic.js');
 const {
   buildWorkflowDocumentPayload
 } = require('./workflow-document.logic.js');
@@ -17,6 +24,34 @@ const {
   withDocumentIndexDatabase,
   allocateDocumentNumber
 } = require('./document-index.logic.js');
+const {
+  canonicalHash
+} = require('./data-backend.logic.js');
+const reject = (statusCode, message) => {
+  throw Object.assign(new Error(message), {
+    statusCode
+  });
+};
+const APPROVAL_PENDING = ['submitted', 'pending_approval'];
+const APPROVAL_DONE = ['approved', 'received', 'completed'];
+const CANCELLED = ['cancellation_pending', 'cancelled'];
+const CHANGED = 'เอกสารเปลี่ยนหลังจากที่ตรวจ กรุณาดู PDF ล่าสุดและขอคำยืนยันใหม่';
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+// One step action at a time per batch in this process. Other instances are held
+// off by the cloud compare-and-swap in persistDocument.
+const batchQueues = new Map();
+function inBatchQueue(key, work) {
+  const run = (batchQueues.get(key) || Promise.resolve()).catch(() => {}).then(work);
+  batchQueues.set(key, run);
+  return run.finally(() => {
+    if (batchQueues.get(key) === run) batchQueues.delete(key);
+  });
+}
+const twoDecimals = value => {
+  const text = String(value ?? '').replace(/,/g, '').trim();
+  return /^\d+(\.\d{1,2})?$/.test(text) ? Number(text).toFixed(2) : '';
+};
+const present = (source, names) => Object.fromEntries(names.filter(n => source?.[n] !== undefined && source[n] !== null && source[n] !== '').map(n => [n, source[n]]));
 function createLineWorkflowNativeServices(options) {
   const {
     rootDir,
@@ -32,23 +67,21 @@ function createLineWorkflowNativeServices(options) {
     companySettingsResolver,
     vendorResolver,
     inventoryCloudRepository,
-    validateStock = async () => {}
+    validateStock = async () => {},
+    syncSheets,
+    syncDrive
   } = options;
   const auth = action => assertPermission(actor, action);
+  // Cloud numbers are idempotent per request key, so a retry reuses the same one.
+  async function nextNumber(kind, month, requestKey) {
+    if (!cloudRun) return withDocumentIndexDatabase(rootDir, db => allocateDocumentNumber(db, { documentKind: kind, accountingMonth: month }));
+    return kind === 'workflow_transaction' ? documentDataAdapter.allocateWorkflowTransactionNumber({ accountingMonth: month, requestKey })
+      : documentDataAdapter.allocateAccountingDocumentNumber({ documentKind: kind, accountingMonth: month, requestKey });
+  }
   async function allocate(kind, month, key, lease) {
     let value = await store.getCheckpoint(lease.jobId, key);
     if (value) return value;
-    value = cloudRun ? kind === 'workflow_transaction' ? await documentDataAdapter.allocateWorkflowTransactionNumber({
-      accountingMonth: month,
-      requestKey: `line:${lease.jobId}:${key}`
-    }) : await documentDataAdapter.allocateAccountingDocumentNumber({
-      documentKind: kind,
-      accountingMonth: month,
-      requestKey: `line:${lease.jobId}:${key}`
-    }) : withDocumentIndexDatabase(rootDir, db => allocateDocumentNumber(db, {
-      documentKind: kind,
-      accountingMonth: month
-    }));
+    value = await nextNumber(kind, month, `line:${lease.jobId}:${key}`);
     return store.checkpoint({
       ...lease,
       operationKey: key,
@@ -80,7 +113,453 @@ function createLineWorkflowNativeServices(options) {
       localLoad: () => load(kind, no)
     });
   }
+  // Resolves one document of an assistant batch for approval, from the newest
+  // stored version. Documents outside the batch's own transaction never match.
+  async function approvalTarget(batch, documentNo) {
+    if (!batch.transactionNo) reject(409, 'รายการนี้ยังไม่มีเอกสารให้อนุมัติ');
+    await hydrateTransaction(batch.transactionNo);
+    const tx = await logic.getWorkflowTransactionDetail(rootDir, batch.transactionNo);
+    if (!tx) reject(404, 'ไม่พบธุรกรรม');
+    assertDocumentAccess(actor, tx, ACTIONS.DOCUMENT_READ);
+    const docs = tx.childDocuments;
+    const child = documentNo ? docs.find(d => d.documentNo === documentNo) : docs.find(d => APPROVAL_PENDING.includes(d.status)) || docs.at(-1);
+    if (!child) reject(404, 'ไม่พบเอกสารในธุรกรรมนี้');
+    const kind = child.documentKind;
+    return { ...(await loadTarget(batch, kind, child.documentNo)), tx };
+  }
+  async function loadTarget(batch, kind, no) {
+    const record = await get(kind, no);
+    const stored = record?.payload;
+    // Cloud rows written by a web submit hold the raw form without totals; the
+    // approval rebuilds them the same way, so review shows the amount it will store.
+    const payload = stored && kind === 'expense_request' ? logic.normalizeExpensePayloadForWrite(stored) : stored && kind === 'substitute_receipt' ? logic.normalizeSubstituteReceiptPayloadForWrite(stored) : stored;
+    if (!payload || payload.transactionNo !== batch.transactionNo || !batch.templateSnapshot.documentSteps.some(s => s.documentKind === kind)) reject(404, 'ไม่พบเอกสารในธุรกรรมนี้');
+    if (payload.stockCostSettlement || payload.receiptType === 'stock_purchase') reject(400, 'เอกสารที่เกี่ยวกับสต็อกต้องอนุมัติบนหน้าเว็บ');
+    assertDocumentAccess(actor, payload, ACTIONS.DOCUMENT_READ);
+    const status = payload.status || 'draft';
+    const pdfs = status === 'draft' ? [] : await readPdfs(record.folderPath || payload.folderPath);
+    return {
+      kind,
+      no,
+      payload,
+      stored,
+      rawFiles: record.rawFiles || [],
+      status,
+      pdfs,
+      amount: twoDecimals(payload.totals?.netPayment ?? payload.totals?.grossAmount ?? payload.totals?.totalAmount),
+      // Identifies the exact stored version and the exact PDF bytes, whatever
+      // order the store returns keys in.
+      reviewToken: canonicalHash([kind, no, stored, pdfs.map(f => [f.fileName, f.sha256])])
+    };
+  }
+  async function readPdfs(folderPath) {
+    const folder = path.resolve(rootDir, folderPath || '', 'pdf');
+    if (!folderPath || !folder.startsWith(path.resolve(rootDir) + path.sep)) return [];
+    const names = await readdir(folder).catch(e => {
+      if (e.code === 'ENOENT') return [];
+      throw e;
+    });
+    const files = [];
+    for (const fileName of names.filter(n => n.toLowerCase().endsWith('.pdf')).sort()) {
+      const bytes = await readFile(path.join(folder, fileName));
+      files.push({ fileName, bytes, sha256: sha256(bytes), size: bytes.length });
+    }
+    return files;
+  }
+  // The audit packet repeats the form with its evidence. On its own it never
+  // proves that the form was rendered.
+  const isPacket = f => /audit-packet\.pdf$/i.test(f.fileName);
+  const hasFormPdf = pdfs => pdfs.some(f => !isPacket(f));
+  const approvalView = ({ kind, no, payload, status, amount }) => ({
+    documentKind: kind,
+    documentNo: no,
+    transactionNo: payload.transactionNo,
+    status,
+    netPayment: amount,
+    ...present(payload, ['approvedAt', 'approvedBy'])
+  });
+  const permitted = (payload, action) => {
+    try {
+      assertDocumentAccess(actor, payload, action);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const auditName = () => `${actorLabel(actor)} (ผ่าน AI/MCP)`;
+  // Live progress from the newest child documents, so a chat that was cut off
+  // can continue from what is really stored.
+  async function progress(batch) {
+    if (!batch.transactionNo) return null;
+    await hydrateTransaction(batch.transactionNo);
+    const tx = await logic.getWorkflowTransactionDetail(rootDir, batch.transactionNo);
+    if (!tx) reject(404, 'ไม่พบธุรกรรม');
+    assertDocumentAccess(actor, tx, ACTIONS.DOCUMENT_READ);
+    const docs = tx.childDocuments;
+    const steps = deriveWorkflowProgress(tx, docs).steps.map((s, i) => {
+      const doc = docs.find(d => d.workflowStepId === s.stepId) || docs.find(d => !d.workflowStepId && d.documentKind === s.documentKind);
+      return { step: i + 1, stepId: s.stepId, documentKind: s.documentKind, label: getDocumentTypeDefinition(s.documentKind)?.label || s.documentKind,
+        documentNo: doc?.documentNo || '', status: doc?.status || 'not_started', completed: s.workflowStatus === 'completed' };
+    });
+    const current = steps.find(s => !s.completed);
+    if (current?.status === 'draft') {
+      const reason = (await get(current.documentKind, current.documentNo))?.payload?.rejectionReason;
+      if (reason) Object.assign(current, { rejected: true, rejectionReason: reason });
+    }
+    const cancelled = CANCELLED.includes(tx.status);
+    // "not_required" only says the template did not ask for Drive. Nothing was uploaded.
+    const drive = ['synced', 'sync_failed'].includes(tx.driveSync?.syncStatus) ? tx.driveSync.syncStatus : 'not_synced';
+    const sheet = tx.sheetSync?.syncStatus || 'not_synced';
+    return {
+      tx,
+      cancelled,
+      steps,
+      current,
+      view: {
+        transactionNo: batch.transactionNo,
+        totalSteps: steps.length,
+        completedSteps: steps.filter(s => s.completed).length,
+        currentStep: current || null,
+        steps,
+        workflowStatus: cancelled ? tx.status : tx.completedAt ? 'completed' : 'in_progress',
+        ...present(tx, ['completedAt', 'completedBy']),
+        googleSheet: sheet,
+        googleDrive: drive,
+        nextAction: nextAction({ mode: batch.mode, cancelled, completedAt: tx.completedAt, current, sheet, drive })
+      }
+    };
+  }
+  function assertOpen(state) {
+    if (!state) reject(409, 'รายการนี้ยังไม่มีธุรกรรม ให้สร้างร่างแรกก่อน');
+    if (state.cancelled) reject(409, 'Workflow นี้ถูกยกเลิกหรืออยู่ระหว่างการยกเลิก');
+  }
+  const perBatch = (batch, work) => inBatchQueue(JSON.stringify([rootDir, batch.id]), work);
+  // Runs one lifecycle change on the version just read and stores it.
+  async function change(kind, no, work) {
+    const result = await work();
+    try {
+      await persist(kind, no, result);
+    } catch (e) {
+      // Another instance won. Drop the local copy that was never stored.
+      if (e.code === 'DOCUMENT_WRITE_CONFLICT') {
+        await get(kind, no);
+        reject(409, CHANGED);
+      }
+      throw e;
+    }
+  }
+  // Submitting renders the PDF. The resolvers give it the same company header as the web.
+  function submitDocument(kind, no, submittedBy) {
+    const common = { rootDir, vendorResolver, companySettingsResolver };
+    return kind === 'expense_request' ? logic.saveExpenseSubmission({ ...common, payload: { requestNo: no } })
+      : kind === 'substitute_receipt' ? logic.saveSubstituteReceiptSubmission({ ...common, payload: { receiptNo: no }, createStockMovements: false })
+        : logic.submitWorkflowDocument({ rootDir, documentKind: kind, documentNo: no, submittedBy });
+  }
+  async function submitStep(kind, no) {
+    await get(kind, no);
+    await change(kind, no, () => submitDocument(kind, no, auditName()));
+  }
+  async function refreshProgress(batch) {
+    await hydrateTransaction(batch.transactionNo);
+    if ((await logic.getWorkflowTransaction(rootDir, batch.transactionNo)).completedAt) return;
+    const run = () => logic.refreshWorkflowTransaction({ rootDir, transactionNo: batch.transactionNo, regeneratePacket: false });
+    await run();
+    await persistTransaction(batch.transactionNo, { retryMutation: run });
+  }
+  function reviewView(target, state) {
+    const { payload, stored, status, rawFiles } = target;
+    const evidence = Object.values(payload.evidenceFiles || {}).flat().map(f => f?.originalName || f?.storedName).filter(Boolean);
+    const at = state.steps.findIndex(s => s.documentNo === target.no);
+    return {
+      ...approvalView(target),
+      step: at + 1,
+      totalSteps: state.steps.length,
+      canApprove: !state.cancelled && hasFormPdf(target.pdfs) && APPROVAL_PENDING.includes(status) && state.current?.documentNo === target.no
+        && permitted(payload, ACTIONS.DOCUMENT_APPROVE) && permitted(payload, ACTIONS.DOCUMENT_COMPLETE),
+      reviewToken: target.reviewToken,
+      // Like the web review, the owner gets the packet with evidence when there is one.
+      pdfFiles: target.pdfs.map(f => ({ fileName: f.fileName, sha256: f.sha256, size: f.size, sendToOwner: f === (target.pdfs.find(isPacket) || target.pdfs[0]) })),
+      ...present(payload, ['requestTitle', 'title', 'receiptTitle', 'requesterName', 'requesterRole', 'paymentTargetName', 'payeeName', 'payeeTaxId', 'expenseVendorName', 'paymentBankName', 'paymentAccountNo', 'paymentChannel', 'paymentReference', 'expenseDate', 'documentDate', 'receiptDate', 'accountingMonth', 'businessPurpose', 'rejectionReason']),
+      ...present(stored, ['updatedAt']),
+      totals: payload.totals,
+      lines: (payload.expenseLines || payload.lines || []).map(l => present(l, ['description', 'category', 'quantity', 'unitCost', 'amountBeforeVat', 'vatAmount', 'withholdingTax', 'lineTotal', 'netPayment'])),
+      evidence: evidence.length ? evidence : rawFiles.map(f => f?.name || f?.storedName).filter(Boolean)
+    };
+  }
+  async function reviewOf(batch, documentNo) {
+    const state = await progress(batch);
+    const target = await approvalTarget(batch, documentNo || (state?.current?.status === 'not_started' ? undefined : state?.current?.documentNo));
+    const view = reviewView(target, state);
+    const before = state.steps[view.step - 2];
+    if (before?.completed && before.documentNo) {
+      const { amount } = await loadTarget(batch, before.documentKind, before.documentNo);
+      if (amount !== target.amount) view.warnings = [`ยอดไม่ตรงกับเอกสารขั้นก่อนหน้า ${before.documentNo} (${amount} บาท)`];
+    }
+    return view;
+  }
+  // Fills one step from the confirmed invoice and saves it as a draft.
+  async function createStep({ batch, step, context, number }) {
+    const no = number.documentNo;
+    const data = {
+      ...payloadForStep(context, step),
+      transactionNo: batch.transactionNo,
+      workflowTemplateId: batch.templateSnapshot.templateId,
+      workflowStepId: step.stepId,
+      ownerUserId: actor.userId,
+      idempotencyKey: `line:${batch.id}:${step.stepId}`
+    };
+    // The web form dates every expense line. The invoice gives one date for all of them.
+    if (data.expenseLines) data.expenseLines = data.expenseLines.map(line => ({ ...line, date: line.date || data.expenseDate }));
+    // A director reimbursement pays the requester. Preserve the merchant separately.
+    if (paysRequester(step.documentKind, batch.templateSnapshot.templateId)) {
+      if (!data.requesterName?.trim()) reject(400, 'ระบุผู้เบิกก่อนสร้างใบสำคัญจ่าย');
+      data.expenseVendorName = context.payee.name;
+      data.payeeName = data.requesterName;
+      data.vendorId = '';
+      data.vendorSnapshot = {name:data.requesterName};
+    }
+    delete data.evidenceFiles;
+    await validateStock(data.lines || data.expenseLines || []);
+    const uploads = [];
+    for (const id of batch.evidenceIds) {
+      const item = await intakeStore.getForUser(id, batch.lineUserId);
+      const f = await intakeStore.readOriginal(item);
+      uploads.push({
+        evidenceKey: step.documentKind === 'substitute_receipt' ? 'otherEvidence' : 'receipt',
+        originalName: f.fileName,
+        type: f.contentType,
+        buffer: f.bytes
+      });
+    }
+    const common = {
+      rootDir,
+      payload: data,
+      uploads,
+      vendorResolver,
+      companySettingsResolver,
+      numberAllocator: async () => number
+    };
+    let result;
+    if (step.documentKind === 'expense_request') result = await logic.saveExpenseDraft(common);else if (step.documentKind === 'substitute_receipt') result = await logic.saveSubstituteReceiptDraft(common);else result = await logic.saveWorkflowDocument({
+      ...common,
+      payload: buildWorkflowDocumentPayload({
+        ...data,
+        documentNo: no,
+        sequence: number.sequence,
+        status: 'draft',
+        company: await companySettingsResolver()
+      })
+    });
+    await persist(step.documentKind, no, result);
+    return {
+      ...result,
+      documentNo: no
+    };
+  }
   return {
+    async reviewDocument({
+      batch,
+      documentNo
+    }) {
+      return reviewOf(batch, documentNo);
+    },
+    async workflowStatus({
+      batch
+    }) {
+      return (await progress(batch))?.view;
+    },
+    // Exact bytes of a PDF that was just reviewed. Any other version is refused.
+    async readDocumentPdf({
+      batch,
+      documentNo,
+      fileName,
+      sha256: expected
+    }) {
+      const target = await approvalTarget(batch, documentNo);
+      const file = target.pdfs.find(f => f.fileName === fileName);
+      if (!file || file.sha256 !== expected) reject(409, CHANGED);
+      return { documentNo: target.no, fileName, sha256: file.sha256, dataBase64: file.bytes.toString('base64') };
+    },
+    // Fills the current step from the confirmed invoice and submits it, which
+    // renders its PDF. Repeating returns the same document.
+    async prepareStep({
+      batch: { id },
+      changes
+    }) {
+      return perBatch({ id }, async () => {
+        const batch = await store.get(id);
+        const state = await progress(batch);
+        assertOpen(state);
+        const { current, tx } = state;
+        if (!current || tx.completedAt) return null;
+        const kind = current.documentKind;
+        const step = batch.templateSnapshot.documentSteps.find(s => s.stepId === current.stepId);
+        if (!step || step.receiptType === 'stock_purchase') reject(400, 'ขั้นตอนนี้ต้องทำบนหน้าเว็บ');
+        let no = current.documentNo;
+        if (no && changes) reject(409, 'เอกสารของขั้นตอนนี้ถูกสร้างแล้ว เรียกอีกครั้งโดยไม่ส่ง changes ตรวจ PDF แล้วใช้คำสั่งแก้เอกสารหากต้องแก้');
+        if (!no) {
+          auth(ACTIONS.DOCUMENT_CREATE);
+          assertDocumentAccess(actor, tx, ACTIONS.DOCUMENT_EDIT);
+          const { templateId } = batch.templateSnapshot;
+          const partial = changes ? changesToContext(normalizeChanges(changes, kind, templateId)) : {};
+          const context = mergeContext(batch.confirmedContext, partial);
+          // Refuse before a number is taken: a gap would need explaining later.
+          let data;
+          try {
+            data = payloadForStep(context, step);
+          } catch (e) {
+            reject(400, `${e.message}\nให้เจ้าของยืนยันรายการของเอกสารนี้ แล้วส่งเป็น changes.lines`);
+          }
+          assertValidStep(kind, data);
+          if (paysRequester(kind, templateId) && !data.requesterName?.trim()) reject(400, 'ระบุผู้เบิกก่อนสร้างใบสำคัญจ่าย');
+          const carried = carriedContext(partial, kind);
+          if (Object.keys(carried).length) await store.reviseContext({ id, actor, changes: carried });
+          const number = await nextNumber(kind, context.invoice.accountingMonth, `line:${batch.jobId}:${step.stepId}:number`);
+          no = (await createStep({ batch, step, context, number })).documentNo;
+        }
+        const target = await loadTarget(batch, kind, no);
+        if (target.status === 'draft') {
+          if (target.payload.rejectionReason) reject(409, `เอกสารนี้ไม่ได้รับอนุมัติ (${target.payload.rejectionReason}) ให้แก้ด้วยคำสั่งแก้เอกสารก่อนส่งใหม่`);
+          assertDocumentAccess(actor, target.payload, ACTIONS.DOCUMENT_SUBMIT);
+          assertValidStep(kind, target.payload);
+          await submitStep(kind, no);
+        }
+        await refreshProgress(batch);
+        return reviewOf(batch, no);
+      });
+    },
+    // The owner's approval of exactly the reviewed version: approve, then
+    // complete the step. A retry continues where the last attempt stopped.
+    async approveStep({
+      batch,
+      documentNo: no,
+      reviewToken,
+      netPayment
+    }) {
+      return perBatch(batch, async () => {
+        const target = await approvalTarget(batch, no);
+        const { tx, kind, payload } = target;
+        assertDocumentAccess(actor, payload, ACTIONS.DOCUMENT_APPROVE);
+        assertDocumentAccess(actor, payload, ACTIONS.DOCUMENT_COMPLETE);
+        if (CANCELLED.includes(tx.status)) reject(409, 'Workflow นี้ถูกยกเลิกหรืออยู่ระหว่างการยกเลิก');
+        const by = auditName();
+        const already = APPROVAL_DONE.includes(target.status);
+        if (already) {
+          const last = (payload.statusHistory || []).filter(h => h.toStatus === 'approved').at(-1);
+          const same = last?.via === 'mcp' && last.reviewToken === reviewToken || target.reviewToken === reviewToken;
+          if (!same || twoDecimals(netPayment) !== target.amount) reject(409, `เอกสารนี้อนุมัติไปแล้ว${payload.approvedBy ? ` โดย ${payload.approvedBy}` : ''} อ่านสถานะล่าสุดก่อนทำต่อ`);
+        } else {
+          if (!APPROVAL_PENDING.includes(target.status)) reject(409, 'เอกสารยังไม่อยู่ในสถานะรออนุมัติ ให้เตรียมเอกสารและส่ง PDF ให้เจ้าของตรวจก่อน');
+          if (reviewToken !== target.reviewToken) reject(409, CHANGED);
+          if (!target.amount || twoDecimals(netPayment) !== target.amount) reject(409, 'ยอดที่ยืนยันไม่ตรงกับยอดในเอกสาร');
+          if (!hasFormPdf(target.pdfs)) reject(409, 'เอกสารนี้ยังไม่มี PDF ให้ตรวจ');
+          const current = deriveWorkflowProgress(tx, tx.childDocuments).steps.find(s => s.workflowStatus !== 'completed');
+          if (current?.documentKind !== kind || payload.workflowStepId && payload.workflowStepId !== current.stepId) reject(409, 'เอกสารนี้ไม่ใช่ขั้นตอนปัจจุบัน');
+          const common = { rootDir, approvedBy: by, audit: { via: 'mcp', actorUserId: actor.userId, reviewToken } };
+          await change(kind, no, () => kind === 'expense_request' ? logic.approveExpenseRequest({ ...common, requestNo: no })
+            : kind === 'substitute_receipt' ? logic.approveSubstituteReceipt({ ...common, receiptNo: no })
+              : logic.approveWorkflowDocument({ ...common, documentKind: kind, documentNo: no }));
+        }
+        if (target.status !== 'completed') {
+          await get(kind, no);
+          await change(kind, no, () => kind === 'expense_request' ? logic.completeExpenseRequest({ rootDir, requestNo: no, completedBy: by })
+            : kind === 'substitute_receipt' ? logic.completeSubstituteReceipt({ rootDir, receiptNo: no, completedBy: by })
+              : logic.completeWorkflowDocument({ rootDir, documentKind: kind, documentNo: no, completedBy: by }));
+        }
+        await refreshProgress(batch);
+        return { ...approvalView(await loadTarget(batch, kind, no)), alreadyApproved: already };
+      });
+    },
+    // The owner's refusal: records the reason, edits the same document and
+    // submits it again, which renders a new PDF for another review.
+    async reviseStep({
+      batch,
+      documentNo: no,
+      reviewToken,
+      reason,
+      changes
+    }) {
+      return perBatch(batch, async () => {
+        const target = await approvalTarget(batch, no);
+        const { tx, kind, payload, stored } = target;
+        for (const action of [ACTIONS.DOCUMENT_REJECT, ACTIONS.DOCUMENT_EDIT, ACTIONS.DOCUMENT_SUBMIT]) assertDocumentAccess(actor, payload, action);
+        if (CANCELLED.includes(tx.status)) reject(409, 'Workflow นี้ถูกยกเลิกหรืออยู่ระหว่างการยกเลิก');
+        if (APPROVAL_DONE.includes(target.status)) reject(409, 'เอกสารนี้อนุมัติไปแล้ว แก้ผ่านคำสั่งนี้ไม่ได้');
+        const templateId = batch.templateSnapshot.templateId;
+        const wanted = normalizeChanges(changes, kind, templateId);
+        const changesHash = canonicalHash([reason, wanted]);
+        const last = (payload.statusHistory || []).filter(h => h.toStatus === 'draft').at(-1);
+        const retry = last?.via === 'mcp' && last.reviewToken === reviewToken && last.changesHash === changesHash;
+        const pending = APPROVAL_PENDING.includes(target.status);
+        if (!retry && reviewToken !== target.reviewToken) reject(409, CHANGED);
+        if (!(retry && pending)) {
+          const patch = documentPatch(wanted, kind, templateId);
+          if (kind === 'expense_request' && (patch.expenseLines || patch.expenseDate)) {
+            patch.expenseLines = (patch.expenseLines || payload.expenseLines).map(line => ({ ...line, date: patch.expenseDate || line.date || payload.expenseDate }));
+          }
+          const edited = { ...payload, ...patch };
+          assertValidStep(kind, edited);
+          if (pending) {
+            const common = { rootDir, rejectedBy: auditName(), reason, audit: { via: 'mcp', actorUserId: actor.userId, reviewToken, changesHash, reason } };
+            await change(kind, no, () => kind === 'expense_request' ? logic.rejectExpenseRequest({ ...common, requestNo: no })
+              : kind === 'substitute_receipt' ? logic.rejectSubstituteReceipt({ ...common, receiptNo: no })
+                : logic.rejectWorkflowDocument({ ...common, documentKind: kind, documentNo: no }));
+          }
+          const draft = (await get(kind, no)).payload;
+          const common = { rootDir, vendorResolver, companySettingsResolver };
+          const month = { accountingMonth: stored.accountingMonth || payload.accountingMonth };
+          const company = await companySettingsResolver();
+          await change(kind, no, () => kind === 'expense_request' ? logic.saveExpenseDraft({ ...common, payload: { ...month, ...patch, requestNo: no } })
+            : kind === 'substitute_receipt' ? logic.saveSubstituteReceiptDraft({ ...common, payload: { ...month, ...patch, receiptNo: no } })
+              : logic.saveWorkflowDocument({ ...common, payload: buildWorkflowDocumentPayload({ ...draft, ...patch, company }) }));
+          await submitStep(kind, no);
+        }
+        const carried = carriedContext(changesToContext(wanted), kind);
+        if (Object.keys(carried).length) await store.reviseContext({ id: batch.id, actor, changes: carried });
+        await refreshProgress(batch);
+        return reviewOf(batch, no);
+      });
+    },
+    // Closes the workflow once every step is done. Never touches Google.
+    async completeWorkflow({
+      batch
+    }) {
+      return perBatch(batch, async () => {
+        const state = await progress(batch);
+        assertOpen(state);
+        assertDocumentAccess(actor, state.tx, ACTIONS.DOCUMENT_COMPLETE);
+        if (state.current) reject(409, 'ยังไม่เสร็จสิ้นทุกขั้นตอนของ Workflow');
+        if (!state.tx.completedAt) {
+          const run = () => logic.completeWorkflowTransaction({ rootDir, transactionNo: batch.transactionNo, completedBy: auditName(), autoSyncDrive: false });
+          await run();
+          await persistTransaction(batch.transactionNo, { retryMutation: run });
+        }
+        return (await progress(batch)).view;
+      });
+    },
+    async syncWorkflow({
+      batch,
+      target
+    }) {
+      return perBatch(batch, async () => {
+        const state = await progress(batch);
+        assertOpen(state);
+        assertDocumentAccess(actor, state.tx, ACTIONS.ACCOUNTING_SYNC);
+        if (!state.tx.completedAt) reject(409, 'ต้องปิด Workflow ให้เสร็จก่อนจึงจะซิงก์ได้');
+        let result;
+        try {
+          result = await (target === 'drive' ? syncDrive : syncSheets)(batch.transactionNo);
+        } catch (e) {
+          // Provider details stay on the server.
+          reject(e.statusCode || 409, /^[\u0E00-\u0E7F]/.test(e.message) ? e.message : 'ซิงก์ไม่สำเร็จ อ่านสถานะก่อนลองอีกครั้ง');
+        }
+        if (result.syncStatus !== 'synced') reject(409, result.message || result.error || 'ซิงก์ไม่สำเร็จ');
+        return {
+          ...present(result, ['syncStatus', 'spreadsheetUrl', 'sheetName', 'rowNumber', 'driveFolderUrl', 'syncedAt']),
+          ...(await progress(batch)).view
+        };
+      });
+    },
     async ensureTransaction({
       batch,
       lease
@@ -127,59 +606,7 @@ function createLineWorkflowNativeServices(options) {
           documentNo: no
         };
       }
-      const data = {
-        ...payloadForStep(context, step),
-        transactionNo: batch.transactionNo,
-        workflowTemplateId: batch.templateSnapshot.templateId,
-        workflowStepId: step.stepId,
-        ownerUserId: actor.userId,
-        idempotencyKey: `line:${batch.id}:${step.stepId}`
-      };
-      // A director reimbursement pays the requester. Preserve the merchant separately.
-      if (step.documentKind === 'payment_voucher' && batch.templateSnapshot.templateId === 'director_expense_transfer') {
-        if (!data.requesterName?.trim()) throw new Error('ระบุผู้เบิกก่อนสร้างใบสำคัญจ่าย');
-        data.expenseVendorName = context.payee.name;
-        data.payeeName = data.requesterName;
-        data.vendorId = '';
-        data.vendorSnapshot = {name:data.requesterName};
-      }
-      delete data.evidenceFiles;
-      await validateStock(data.lines || data.expenseLines || []);
-      const uploads = [];
-      for (const id of batch.evidenceIds) {
-        const item = await intakeStore.getForUser(id, batch.lineUserId);
-        const f = await intakeStore.readOriginal(item);
-        uploads.push({
-          evidenceKey: step.documentKind === 'substitute_receipt' ? 'otherEvidence' : 'receipt',
-          originalName: f.fileName,
-          type: f.contentType,
-          buffer: f.bytes
-        });
-      }
-      const common = {
-        rootDir,
-        payload: data,
-        uploads,
-        vendorResolver,
-        companySettingsResolver,
-        numberAllocator: async () => n
-      };
-      let result;
-      if (step.documentKind === 'expense_request') result = await logic.saveExpenseDraft(common);else if (step.documentKind === 'substitute_receipt') result = await logic.saveSubstituteReceiptDraft(common);else result = await logic.saveWorkflowDocument({
-        ...common,
-        payload: buildWorkflowDocumentPayload({
-          ...data,
-          documentNo: no,
-          sequence: n.sequence,
-          status: 'draft',
-          company: await companySettingsResolver()
-        })
-      });
-      await persist(step.documentKind, no, result);
-      return {
-        ...result,
-        documentNo: no
-      };
+      return createStep({ batch, step, context, number: n });
     },
     async complete({
       batch,
@@ -206,23 +633,7 @@ function createLineWorkflowNativeServices(options) {
       };
       let status = record.status || record.payload?.status;
       if (status === 'draft') {
-        await run('submit', ACTIONS.DOCUMENT_SUBMIT, () => kind === 'expense_request' ? logic.saveExpenseSubmission({
-          rootDir,
-          payload: {
-            requestNo: no
-          }
-        }) : kind === 'substitute_receipt' ? logic.saveSubstituteReceiptSubmission({
-          rootDir,
-          payload: {
-            receiptNo: no
-          },
-          createStockMovements: false
-        }) : logic.submitWorkflowDocument({
-          rootDir,
-          documentKind: kind,
-          documentNo: no,
-          submittedBy: who
-        }));
+        await run('submit', ACTIONS.DOCUMENT_SUBMIT, () => submitDocument(kind, no, who));
         status = record.status;
       }
       if (['submitted', 'pending_approval'].includes(status)) {
@@ -270,12 +681,13 @@ function createLineWorkflowNativeServices(options) {
     async refresh({
       batch
     }) {
-      await logic.refreshWorkflowTransaction({
+      const run = () => logic.refreshWorkflowTransaction({
         rootDir,
         transactionNo: batch.transactionNo,
         regeneratePacket: false
       });
-      await persistTransaction(batch.transactionNo);
+      await run();
+      await persistTransaction(batch.transactionNo, { retryMutation: run });
     }
   };
 }

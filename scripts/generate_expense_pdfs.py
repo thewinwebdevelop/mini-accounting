@@ -42,10 +42,12 @@ def build_reimbursement_story(payload):
         paragraph("รายการค่าใช้จ่าย", "DocHeading"),
     ]
 
+    # Not every entry channel asks for a category. Show the column only when there is one.
+    has_category = any(str(line.get("category") or "").strip() for line in lines)
     expense_rows = [[
         paragraph("ลำดับ"),
         paragraph("วันที่"),
-        paragraph("หมวด"),
+        *([paragraph("หมวด")] if has_category else []),
         paragraph("รายละเอียด"),
         paragraph("ก่อน VAT"),
         paragraph("VAT"),
@@ -58,7 +60,7 @@ def build_reimbursement_story(payload):
         expense_rows.append([
             paragraph(index),
             paragraph(line.get("date")),
-            paragraph(line.get("category")),
+            *([paragraph(line.get("category"))] if has_category else []),
             paragraph(line.get("description")),
             money_paragraph(line.get("amountBeforeVat")),
             money_paragraph(line.get("vatAmount")),
@@ -69,8 +71,8 @@ def build_reimbursement_story(payload):
     story.extend([
         styled_table(
             expense_rows,
-            col_widths=[width * mm for width in (12, 24, 20, 39, 23, 20, 21, 23)],
-            align_right_cols=[4, 5, 6, 7],
+            col_widths=[width * mm for width in ((12, 24, 28, 31, 23, 20, 21, 23) if has_category else (12, 24, 59, 23, 20, 21, 23))],
+            align_right_cols=[4, 5, 6, 7] if has_category else [3, 4, 5, 6],
             compact=True,
         ),
         reimbursement_summary(payload),

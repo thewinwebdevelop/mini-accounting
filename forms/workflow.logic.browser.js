@@ -955,7 +955,8 @@ function renderDriveSyncSection(section, statusEl, button, transaction, document
   const failed = transaction.driveSync?.syncStatus === "sync_failed";
   const cancellationLocked = transaction.status === "cancellation_pending" || transaction.status === "cancelled";
   if (button) {
-    button.hidden = cancellationLocked || (syncGoogleDrive && !failed);
+    // No driveSync at all: closed through the assistant, which never syncs by itself.
+    button.hidden = cancellationLocked || (syncGoogleDrive && !failed && !!transaction.driveSync?.syncStatus);
     button.textContent = failed ? "ลองซิงก์อีกครั้ง (เฉพาะรายการที่ยังไม่สำเร็จ)" : "ซิงก์ Google Drive";
   }
 }

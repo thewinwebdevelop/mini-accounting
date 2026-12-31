@@ -381,11 +381,16 @@ const lineWorkflow = createLineWorkflowController({
   mediaEvent: extractLineMediaEvent, validateStock: assertKnownStockSkuReferences,
   nativeFactory: ({actor, store}) => createLineWorkflowNativeServices({ rootDir, store, actor, intakeStore: lineIntakeStore, documentDataAdapter, cloudRun,
     hydrate: async options => {
+      // Read the version before the content: a write in between must fail the later compare-and-swap.
+      const sourceHash = cloudRun ? await documentDataAdapter.getSourceHash(options) : "";
       if (cloudRun) { const record = await documentDataAdapter.get({localResult:null,documentKind:options.documentKind,documentNo:options.documentNo}); if(record) { await documentFileSynchronizer.materialize({record}); await rebuildDocumentIndex(rootDir); } }
-      return ensureLocalCloudDocument(options);
+      const local = await ensureLocalCloudDocument(options);
+      if (sourceHash) cloudDocumentMutationContext.getStore()?.set(`${options.documentKind}:${options.documentNo}`, sourceHash);
+      return local;
     }, hydrateTransaction: ensureLocalCloudWorkflowTransaction,
     persistTransaction: persistCloudWorkflowTransactionMutation, persistDocument: persistCloudDocumentMutation,
-    companySettingsResolver: resolveCompanySettings, vendorResolver, inventoryCloudRepository, validateStock: assertKnownStockSkuReferences }),
+    companySettingsResolver: resolveCompanySettings, vendorResolver, inventoryCloudRepository, validateStock: assertKnownStockSkuReferences,
+    syncSheets: syncTransactionSheets, syncDrive: syncTransactionDrive }),
 });
 
 async function assertKnownStockSkuReferences(lines = []) {
@@ -2563,33 +2568,41 @@ async function handleWorkflowTransactionCancel(transactionNo, request, response)
 // Usable any time after completion regardless of the toggle (the manual
 // "sync Drive" button on the transaction page), and the exact same function
 // completeWorkflowTransaction calls internally for the toggle-on path.
+async function syncTransactionDrive(transactionNo) {
+  await ensureLocalCloudWorkflowTransaction(transactionNo);
+  const result = await syncWorkflowTransactionToDrive({ rootDir, transactionNo });
+  await persistCloudWorkflowTransactionMutation(transactionNo, { driveSync: result });
+  return result;
+}
+
 async function handleWorkflowTransactionDriveSync(transactionNo, response) {
   try {
-    await ensureLocalCloudWorkflowTransaction(transactionNo);
-    const result = await syncWorkflowTransactionToDrive({ rootDir, transactionNo });
-    await persistCloudWorkflowTransactionMutation(transactionNo, { driveSync: result });
-    sendJson(response, 200, result);
+    sendJson(response, 200, await syncTransactionDrive(transactionNo));
   } catch (error) {
     sendWorkflowMutationError(response, error, "ไม่สามารถซิงก์ธุรกรรมไปยัง Google Drive ได้");
   }
 }
 
+async function syncTransactionSheets(transactionNo) {
+  await ensureLocalCloudWorkflowTransaction(transactionNo);
+  let result;
+  try {
+    result = await syncWorkflowTransactionToSheets({ rootDir, transactionNo });
+  } catch (error) {
+    await persistCloudWorkflowTransactionMutation(transactionNo);
+    throw error;
+  }
+  const persistedTransaction = await persistCloudWorkflowTransactionMutation(transactionNo, {
+    retryMutation: async () => {
+      result = await syncWorkflowTransactionToSheets({ rootDir, transactionNo });
+    },
+  });
+  return persistedTransaction?.sheetSync || result;
+}
+
 async function handleWorkflowTransactionSheetsSync(transactionNo, response) {
   try {
-    await ensureLocalCloudWorkflowTransaction(transactionNo);
-    let result;
-    try {
-      result = await syncWorkflowTransactionToSheets({ rootDir, transactionNo });
-    } catch (error) {
-      await persistCloudWorkflowTransactionMutation(transactionNo);
-      throw error;
-    }
-    const persistedTransaction = await persistCloudWorkflowTransactionMutation(transactionNo, {
-      retryMutation: async () => {
-        result = await syncWorkflowTransactionToSheets({ rootDir, transactionNo });
-      },
-    });
-    if (persistedTransaction?.sheetSync) result = persistedTransaction.sheetSync;
+    const result = await syncTransactionSheets(transactionNo);
     if (result.syncStatus === "blocked_child_rows") {
       sendJson(response, 409, { error: result.error, code: result.code, conflicts: result.conflicts });
       return;
@@ -4499,9 +4512,12 @@ const server = createServer(async (request, response) => {
     if (!userId || !matchesExpenseKey(request.headers["x-expense-key"],runtimeEnv.EXPENSE_MCP_HASH))
       return sendJson(response,401,{error:"ไม่มีสิทธิ์ใช้งาน MCP รายจ่าย"});
     try {
-      if (cloudRun) await resolveWorkflowActor({ownerUserId:userId,source:"assistant"});
+      const account = cloudRun ? await resolveWorkflowActor({ownerUserId:userId,source:"assistant"})
+        : mockAuthConfig.enabled && mockAuthConfig.userId === userId ? mockAuthConfig : null;
       const actor = {userId,role:"employee",displayName:"MCP รายจ่าย"};
-      const result = await expenseAssistant({actor,body:await readJsonBody(request),workflow:lineWorkflow,
+      // Off by default. Approvals use the account's current role, never one granted by configuration.
+      const approver = runtimeEnv.EXPENSE_MCP_APPROVE === "1" ? account || actor : null;
+      const result = await expenseAssistant({actor,approver,body:await readJsonBody(request),workflow:lineWorkflow,
         templates:listRuntimeWorkflowTemplates,profile:()=>cloudRun ? getLineConfirmationProfile({auth:actor}) : null});
       sendJson(response,200,result);
     } catch (error) {

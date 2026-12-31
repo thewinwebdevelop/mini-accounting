@@ -180,6 +180,17 @@ function transition(state, method, a) {
           idempotent: false
         };
       }
+    case 'reviseContext':
+      {
+        // A step edited after confirmation: later steps are filled from the new
+        // values. Merged here so concurrent writers cannot drop each other's.
+        const b = owned(a.id, a.actor);
+        if (b.mode !== 'manual' || !b.confirmedContext) fail(409, 'รายการนี้ไม่ได้ใช้โหมดดำเนินการเอง');
+        const confirmedContext = { ...b.confirmedContext };
+        for (const k of ['invoice', 'payee', 'purpose', 'parties']) if (a.changes[k]) confirmedContext[k] = { ...confirmedContext[k], ...a.changes[k] };
+        if (a.changes.lines) confirmedContext.lines = a.changes.lines;
+        return update(b, { confirmedContext });
+      }
     case 'acceptEvent':
       {
         const k = key(a.scope) + ':' + a.eventId;
@@ -291,7 +302,7 @@ function transition(state, method, a) {
 }
 function bindStore(invoke) {
   const store = {};
-  for (const method of ['get', 'queueScan', 'nextJob', 'appendEvidence', 'findActive', 'findByTransaction', 'findExpenseInvoice', 'findAssistantImport', 'beginAssistantImport', 'begin', 'update', 'confirm', 'acceptEvent', 'finishEvent', 'claimJob', 'checkpoint', 'renew', 'progress', 'finishJob', 'failJob', 'resume']) store[method] = a => invoke(method, a);
+  for (const method of ['get', 'queueScan', 'nextJob', 'appendEvidence', 'findActive', 'findByTransaction', 'findExpenseInvoice', 'findAssistantImport', 'beginAssistantImport', 'begin', 'update', 'confirm', 'reviseContext', 'acceptEvent', 'finishEvent', 'claimJob', 'checkpoint', 'renew', 'progress', 'finishJob', 'failJob', 'resume']) store[method] = a => invoke(method, a);
   store.get = id => invoke('get', typeof id === 'string' ? {
     id
   } : id);

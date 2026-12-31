@@ -134,6 +134,7 @@ test("document file synchronizer materializes flattened cloud adapter records wi
     transactionNo: "TXN-2026-09-0001",
     accountingMonth: "2026-09",
     status: "in_progress",
+    ownerUserId: "user-1",
     title: "ร้านพี่หมวย",
     templateSnapshot: { templateId: "stock_no_tax_invoice_director_transfer" },
   };
@@ -144,6 +145,7 @@ test("document file synchronizer materializes flattened cloud adapter records wi
     assert.equal(payload.transactionNo, record.transactionNo);
     assert.equal(payload.status, record.status);
     assert.equal(payload.title, record.title);
+    assert.equal(payload.ownerUserId, "user-1", "the next save must not lose the owner");
     assert.deepEqual(payload.templateSnapshot, record.templateSnapshot);
   } finally {
     await rm(rootDir, { recursive: true, force: true });

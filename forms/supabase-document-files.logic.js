@@ -161,11 +161,11 @@ function createDocumentFileSynchronizer({
     // file and make an otherwise valid document look missing.
     const documentPayload = record.payload && typeof record.payload === "object"
       ? record.payload
-      : Object.fromEntries(Object.entries(record).filter(([key]) => ![
-        "sourceKey",
-        "sourceHash",
-        "ownerUserId",
-      ].includes(key)));
+      // The owner stays with the document, or the next save would drop it from
+      // the cloud row and lock the owner out of their own document.
+      : Object.fromEntries(Object.entries(record).filter(([key, value]) => (
+        !["sourceKey", "sourceHash"].includes(key) && (key !== "ownerUserId" || value)
+      )));
     await writeFile(path.join(dataDir, documentPayloadFileName(documentKind)), `${JSON.stringify(documentPayload, null, 2)}\n`, "utf8");
 
     for (const row of Array.isArray(rows) ? rows : []) {

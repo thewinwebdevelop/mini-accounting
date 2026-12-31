@@ -1553,6 +1553,13 @@ test("when the toggle is off, completion shows the manual sync button, and press
   assert.match(elements.driveSyncStatus.textContent, /สำเร็จ/);
 });
 
+test("a workflow closed through the assistant still offers the manual Drive sync when the template toggle is on", async () => {
+  const closed = buildCompletedTransaction({ templateSnapshot: { name: "ทดสอบ", syncGoogleDrive: true }, driveSync: undefined });
+  const { elements } = await setupTransactionPageSandbox({ transaction: closed, refreshedTransaction: closed });
+  assert.equal(elements.driveSyncSection.hidden, false);
+  assert.equal(elements.syncDriveButton.hidden, false);
+});
+
 test("a manual Drive sync failure (e.g. no Google Drive credentials configured) surfaces the Thai error text instead of throwing silently", async () => {
   const completedNoAutoSync = buildCompletedTransaction({
     templateSnapshot: { name: "ทดสอบ", syncGoogleDrive: false },

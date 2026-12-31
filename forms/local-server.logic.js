@@ -2223,7 +2223,19 @@ function indexSubstituteReceipt(rootDir, receiptPayload) {
   });
 }
 
-async function writeSubmittedSubstituteReceiptFiles(rootDir, receiptPayload) {
+// Same reason as normalizeExpensePayloadForWrite: the stored browser payload has
+// no derived totals/evidence, which the regenerated PDF needs.
+function normalizeSubstituteReceiptPayloadForWrite(receiptPayload = {}) {
+  if (receiptPayload.evidence && receiptPayload.totals) return receiptPayload;
+  const canonical = buildSubstituteReceiptPayload({
+    ...receiptPayload,
+    accountingMonth: receiptPayload.accountingMonth || getAccountingMonthFromReceiptNo(receiptPayload.receiptNo),
+  });
+  return { ...receiptPayload, ...canonical };
+}
+
+async function writeSubmittedSubstituteReceiptFiles(rootDir, submittedPayload) {
+  const receiptPayload = normalizeSubstituteReceiptPayloadForWrite(submittedPayload);
   const absoluteFolderPath = path.join(rootDir, receiptPayload.folderPath);
   const rawDir = path.join(absoluteFolderPath, "raw");
   const dataDir = path.join(absoluteFolderPath, "data");
@@ -2469,7 +2481,9 @@ async function getSubstituteReceiptFile({ rootDir, receiptNo, section, fileName 
 // though they describe one status change. See the three call sites below,
 // each of which computes its timestamp once and passes it in here rather
 // than letting this function reach for the clock a second time.
-function appendSubstituteReceiptStatus(payload, toStatus, note, actor, now = () => new Date().toISOString()) {
+// `audit` adds provenance (e.g. an approval made through MCP) to the entry; it
+// can never replace the core fields.
+function appendSubstituteReceiptStatus(payload, toStatus, note, actor, now = () => new Date().toISOString(), audit = {}) {
   const fromStatus = normalizeSubstituteReceiptStatus(payload.status || "pending_approval");
   assertSubstituteReceiptTransition(fromStatus, toStatus);
   const changedAt = now();
@@ -2479,6 +2493,7 @@ function appendSubstituteReceiptStatus(payload, toStatus, note, actor, now = () 
   payload.statusHistory = [
     ...(Array.isArray(payload.statusHistory) ? payload.statusHistory : []),
     {
+      ...audit,
       fromStatus,
       toStatus,
       changedAt,
@@ -2488,7 +2503,7 @@ function appendSubstituteReceiptStatus(payload, toStatus, note, actor, now = () 
   ];
 }
 
-function appendExpenseRequestStatus(payload, toStatus, note, actor, now = () => new Date().toISOString()) {
+function appendExpenseRequestStatus(payload, toStatus, note, actor, now = () => new Date().toISOString(), audit = {}) {
   const fromStatus = normalizeExpenseRequestStatus(payload.status || "submitted");
   const targetStatus = normalizeExpenseRequestStatus(toStatus);
   if ((fromStatus === "cancelled" || fromStatus === "completed") && targetStatus !== fromStatus) {
@@ -2504,6 +2519,7 @@ function appendExpenseRequestStatus(payload, toStatus, note, actor, now = () => 
   payload.statusHistory = [
     ...(Array.isArray(payload.statusHistory) ? payload.statusHistory : []),
     {
+      ...audit,
       fromStatus,
       toStatus: targetStatus,
       changedAt,
@@ -2517,6 +2533,7 @@ async function approveExpenseRequest({
   rootDir,
   requestNo,
   approvedBy = "",
+  audit = {},
   expenseRecorder = recordMonthlyExpense,
   now = () => new Date().toISOString(),
 }) {
@@ -2527,7 +2544,7 @@ async function approveExpenseRequest({
     folderPath: request.folderPath,
   };
   const approvedAt = now();
-  appendExpenseRequestStatus(payload, "approved", "approved", approvedBy, () => approvedAt);
+  appendExpenseRequestStatus(payload, "approved", "approved", approvedBy, () => approvedAt, audit);
   payload.approvedAt = approvedAt;
   payload.approvedBy = approvedBy || "";
   if (payload.transactionNo) {
@@ -2556,6 +2573,7 @@ async function approveSubstituteReceipt({
   rootDir,
   receiptNo,
   approvedBy = "",
+  audit = {},
   expenseRecorder = recordMonthlyExpense,
   now = () => new Date().toISOString(),
 }) {
@@ -2566,7 +2584,7 @@ async function approveSubstituteReceipt({
     folderPath: receipt.folderPath,
   };
   const approvedAt = now();
-  appendSubstituteReceiptStatus(payload, "approved", "approved", approvedBy, () => approvedAt);
+  appendSubstituteReceiptStatus(payload, "approved", "approved", approvedBy, () => approvedAt, audit);
   payload.approvedAt = approvedAt;
   payload.approvedBy = approvedBy || "";
   if (payload.transactionNo) {
@@ -2596,6 +2614,7 @@ async function rejectExpenseRequest({
   requestNo,
   rejectedBy = "",
   reason = "",
+  audit = {},
   now = () => new Date().toISOString(),
 }) {
   const rejectionReason = String(reason || "").trim();
@@ -2608,7 +2627,7 @@ async function rejectExpenseRequest({
     throw new Error(`Invalid expense request status transition: ${currentStatus} -> draft`);
   }
   const rejectedAt = now();
-  appendExpenseRequestStatus(payload, "draft", "rejected", rejectedBy, () => rejectedAt);
+  appendExpenseRequestStatus(payload, "draft", "rejected", rejectedBy, () => rejectedAt, audit);
   payload.rejectedAt = rejectedAt;
   payload.rejectedBy = rejectedBy || "";
   payload.rejectionReason = rejectionReason;
@@ -2633,6 +2652,7 @@ async function rejectSubstituteReceipt({
   receiptNo,
   rejectedBy = "",
   reason = "",
+  audit = {},
   now = () => new Date().toISOString(),
 }) {
   const rejectionReason = String(reason || "").trim();
@@ -2645,7 +2665,7 @@ async function rejectSubstituteReceipt({
     throw new Error(`Invalid substitute receipt status transition: ${currentStatus} -> draft`);
   }
   const rejectedAt = now();
-  appendSubstituteReceiptStatus(payload, "draft", "rejected", rejectedBy, () => rejectedAt);
+  appendSubstituteReceiptStatus(payload, "draft", "rejected", rejectedBy, () => rejectedAt, audit);
   payload.rejectedAt = rejectedAt;
   payload.rejectedBy = rejectedBy || "";
   payload.rejectionReason = rejectionReason;
@@ -3385,7 +3405,7 @@ async function saveWorkflowDocument({ rootDir, payload, uploads = [], vendorReso
   });
 }
 
-async function transitionWorkflowDocument({ rootDir, documentKind, documentNo, targetStatus, stampAt, stampBy, actor = "", historyNote, reason = "", now }) {
+async function transitionWorkflowDocument({ rootDir, documentKind, documentNo, targetStatus, stampAt, stampBy, actor = "", historyNote, reason = "", audit = {}, now }) {
   return withWorkflowDocumentMutation(rootDir, documentKind, documentNo, async () => {
     const record = await getWorkflowDocument(rootDir, documentKind, documentNo);
     if (!record) throw new Error("ไม่พบเอกสาร");
@@ -3417,7 +3437,7 @@ async function transitionWorkflowDocument({ rootDir, documentKind, documentNo, t
       payload.rejectionReason = reason;
     }
     payload.statusHistory = [...(Array.isArray(payload.statusHistory) ? payload.statusHistory : []), {
-      fromStatus: sourceStatus, toStatus: targetStatus, changedAt, note: historyNote, actor: actor || "",
+      ...audit, fromStatus: sourceStatus, toStatus: targetStatus, changedAt, note: historyNote, actor: actor || "",
       ...(reason ? { reason } : {}),
     }];
     payload.updatedAt = changedAt;
@@ -3452,16 +3472,16 @@ async function submitWorkflowDocument({ rootDir, documentKind, documentNo, submi
   return transitionWorkflowDocument({ rootDir, documentKind, documentNo, targetStatus: "pending_approval", stampAt: "submittedAt", stampBy: "submittedBy", actor: submittedBy, historyNote: "submitted", now });
 }
 
-async function approveWorkflowDocument({ rootDir, documentKind, documentNo, approvedBy = "", now = () => new Date().toISOString() }) {
-  return transitionWorkflowDocument({ rootDir, documentKind, documentNo, targetStatus: "approved", stampAt: "approvedAt", stampBy: "approvedBy", actor: approvedBy, historyNote: "approved", now });
+async function approveWorkflowDocument({ rootDir, documentKind, documentNo, approvedBy = "", audit = {}, now = () => new Date().toISOString() }) {
+  return transitionWorkflowDocument({ rootDir, documentKind, documentNo, targetStatus: "approved", stampAt: "approvedAt", stampBy: "approvedBy", actor: approvedBy, historyNote: "approved", audit, now });
 }
 
-async function rejectWorkflowDocument({ rootDir, documentKind, documentNo, rejectedBy = "", reason = "", now = () => new Date().toISOString() }) {
+async function rejectWorkflowDocument({ rootDir, documentKind, documentNo, rejectedBy = "", reason = "", audit = {}, now = () => new Date().toISOString() }) {
   const rejectionReason = String(reason || "").trim();
   if (!rejectionReason) throw new Error("ระบุเหตุผลที่ไม่อนุมัติ");
   return transitionWorkflowDocument({
     rootDir, documentKind, documentNo, targetStatus: "draft", stampAt: "rejectedAt", stampBy: "rejectedBy",
-    actor: rejectedBy, historyNote: "rejected", reason: rejectionReason, now,
+    actor: rejectedBy, historyNote: "rejected", reason: rejectionReason, audit, now,
   });
 }
 
@@ -5013,6 +5033,9 @@ async function completeWorkflowTransaction({
   now = () => new Date().toISOString(),
   driveUploader = uploadFilesToGoogleDrive,
   packetGenerator = generateWorkflowPacketPdf,
+  // false leaves Drive untouched even when the template asks for it: the
+  // assistant syncs only after the owner answers, as its own command.
+  autoSyncDrive = true,
 }) {
   const transaction = await getWorkflowTransaction(rootDir, transactionNo);
   if (!transaction) throw new Error("ไม่พบธุรกรรม");
@@ -5097,7 +5120,7 @@ async function completeWorkflowTransaction({
     outputPath: path.join(absoluteFolderPath, "pdf", WORKFLOW_PACKET_PDF_FILE_NAME),
   });
 
-  if (updated.templateSnapshot?.syncGoogleDrive) {
+  if (autoSyncDrive && updated.templateSnapshot?.syncGoogleDrive) {
     // syncWorkflowTransactionToDrive never throws past itself (a failed
     // upload becomes a sync_failed status, not a rejected completion) — see
     // its own definition below — so a missing/expired Drive connection never
@@ -5535,6 +5558,8 @@ async function syncWorkflowTransactionToDrive({
 }
 
 module.exports = {
+  normalizeExpensePayloadForWrite,
+  normalizeSubstituteReceiptPayloadForWrite,
   approveExpenseRequest,
   approveSubstituteReceipt,
   approveWorkflowDocument,

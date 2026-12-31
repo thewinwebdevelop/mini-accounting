@@ -277,8 +277,8 @@ test('expense MCP import opens an owned review and creates only a manual draft',
   expect((await call({...input,confirmManual:false})).status()).toBe(409);
   const result=await call(input).then(res=>res.json());
   expect(result.state).toBe('manual');
-  expect(result.steps).toHaveLength(1);
-  expect(result.steps[0].status).toBe('draft');
+  expect(result.steps.map(step=>step.status)).toEqual(['draft','not_started','not_started']);
+  expect(result.nextAction).toBe('prepare_step');
   await page.reload();
   await expect(page.locator('#progress')).toContainText(result.steps[0].documentNo);
   await expect(page.locator('#progress')).toContainText('แบบร่าง');
