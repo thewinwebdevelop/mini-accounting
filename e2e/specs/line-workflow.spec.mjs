@@ -483,6 +483,15 @@ test('invoice workflow concurrent uploads are retained and changing primary rere
       confidence: 0.9
     }
   });
+  await expect(page.locator('#primary option')).toHaveCount(2);
+  await expect(page.locator('#primary option:checked')).toContainText('(ไม่ได้ระบุประเภท)');
+  // Reading another file replaces the form, so a hand edit is only dropped when that is confirmed.
+  await page.locator('[name=vendorName]').fill('Edited by hand');
+  page.once('dialog', dialog => dialog.dismiss());
+  await page.locator('#primary').selectOption(other);
+  await expect(page.locator('#primary')).toHaveValue(m.batch.primaryEvidenceId);
+  await expect(page.locator('[name=vendorName]')).toHaveValue('Edited by hand');
+  page.once('dialog', dialog => dialog.accept());
   await page.locator('#primary').selectOption(other);
   await expect(page.locator('[name=vendorName]')).toHaveValue('Second Vendor');
   await page.reload();

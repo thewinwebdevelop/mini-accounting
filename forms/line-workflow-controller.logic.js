@@ -429,6 +429,7 @@ function createLineWorkflowController(o) {
         id: i.id,
         name: i.originalName,
         type: i.contentType,
+        evidenceLabel: EVIDENCE_LABELS[b.evidenceTypes?.[i.id]] || '',
         url: `/api/line-workflow-batches/${id}/evidence/${i.id}`
       });
     }
@@ -485,25 +486,30 @@ function createLineWorkflowController(o) {
     }
     if (method === 'GET') return view(id, actor);
     if (action === 'primary') {
-      if (!b.evidenceIds.includes(body.primaryEvidenceId)) fail(400, 'เลือกใบกำกับภาษีหลัก');
-      if (body.primaryEvidenceId === b.primaryEvidenceId) return view(id, actor);
+      // Data the assistant read belongs to the whole invoice, not to this file, so
+      // choosing another file, or none, keeps it. LINE reads its data from the file.
+      const assistant = b.source === 'assistant';
+      if (!(assistant && body.primaryEvidenceId === '') && !b.evidenceIds.includes(body.primaryEvidenceId)) fail(400, 'เลือกใบกำกับภาษีหลัก');
+      if (body.primaryEvidenceId === (b.primaryEvidenceId || '')) return view(id, actor);
       await store.update({
         id,
         expectedRevision: body.expectedRevision,
         patch: {
           primaryEvidenceId: body.primaryEvidenceId,
-          extractedContext: b.source === 'assistant' ? normalizeInvoiceExtraction({
-            warnings: ['เปลี่ยนใบกำกับภาษีหลักแล้ว กรุณากรอกข้อมูลใหม่ หรือให้ผู้ช่วยอ่านและนำเข้าเป็นรายการใหม่']
-          }) : null,
-          reviewedContext: null,
-          state: 'needs_review'
+          primaryChosen: true,
+          ...(assistant ? {} : {
+            extractedContext: null,
+            reviewedContext: null,
+            state: 'needs_review'
+          })
         }
       });
       return view(id, actor);
     }
     if (action === 'review') {
+      const primaryEvidenceId = b.primaryEvidenceId || '';
       if (body.primaryEvidenceId && body.primaryEvidenceId !== b.primaryEvidenceId) fail(409, 'กรุณาเลือกและอ่านใบกำกับภาษีหลักใหม่ก่อน');
-      if (!b.evidenceIds.includes(body.primaryEvidenceId || b.primaryEvidenceId)) fail(400, 'เลือกใบกำกับภาษีหลัก');
+      if (!(b.source === 'assistant' && !primaryEvidenceId) && !b.evidenceIds.includes(primaryEvidenceId)) fail(400, 'เลือกใบกำกับภาษีหลัก');
       const edits = normalizeInvoiceExtraction({
         fields: body.edits,
         lines: body.edits?.lines
@@ -517,7 +523,6 @@ function createLineWorkflowController(o) {
               ...edits.fields,
               lines: edits.lines
             },
-            primaryEvidenceId: body.primaryEvidenceId || b.primaryEvidenceId,
             state: 'ready'
           }
         })
