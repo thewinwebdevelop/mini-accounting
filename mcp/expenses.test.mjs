@@ -1,6 +1,6 @@
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
-import {mkdtemp,rm,writeFile,mkdir} from "node:fs/promises";
+import {chmod,mkdtemp,rm,writeFile,mkdir} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
@@ -31,15 +31,30 @@ test("expense stdio talks to isolated API, duplicate import, draft and restricte
   assert.equal((await fetch(base+"/api/expense-assistant",{method:"POST",body:"{}"})).status,401);
   assert.equal((await fetch(base+"/api/workflow-documents",{headers})).status,401);
   assert.equal((await fetch(base+"/api/expense-assistant",{method:"POST",headers,body:'{"action":"approve"}'})).status,400);
-  const connect=async write=>{
+  const connect=async (write,file=null)=>{
     const c=new Client({name:"test",version:"1"});
-    await c.connect(new StdioClientTransport({command:process.execPath,args:["mcp/expenses.mjs",base,secret],env:{SWEET_HOUSE_MCP_WRITE:write}}));
+    await c.connect(new StdioClientTransport({command:process.execPath,args:["mcp/expenses.mjs",base,...(file===null?[secret]:[])],env:{SWEET_HOUSE_MCP_WRITE:write,SWEET_HOUSE_EXPENSE_KEY_FILE:file??""}}));
     t.after(()=>c.close());
     return c;
   };
   const ro=await connect("0");
   assert.deepEqual((await ro.listTools()).tools.map(t=>t.name),["expense_templates","expense_status"]);
-  const c=await connect("1");
+  assert.equal((await ro.callTool({name:"expense_templates",arguments:{}})).isError,false);
+  const restricted=join(root,"restricted");
+  await writeFile(restricted,"fixture-only",{mode:0o600});
+  const denied=await connect("0",restricted);
+  const result=await denied.callTool({name:"expense_templates",arguments:{}});
+  assert.equal(result.isError,true);
+  assert.match(result.content[0].text,/ปฏิเสธสิทธิ์/);
+  await chmod(restricted,0o644);
+  for (const [file,expected] of [[restricted,/อ่านไฟล์สิทธิ์/],["",/SWEET_HOUSE_EXPENSE_KEY_FILE/],[join(root,"missing"),/อ่านไฟล์สิทธิ์/]]) {
+    const client=await connect("0",file);
+    const reply=await client.callTool({name:"expense_templates",arguments:{}});
+    assert.equal(reply.isError,true);
+    assert.match(reply.content[0].text,expected);
+    assert.ok(!reply.content[0].text.includes(root));
+  }
+  const c=await connect("1",secret);
   const call=async(name,args={},bad=false)=>{
     const r=await c.callTool({name,arguments:args});
     assert.equal(!!r.isError,bad,r.content[0].text);

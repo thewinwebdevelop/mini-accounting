@@ -25,22 +25,44 @@ async function originals(paths) {
   }
   return files;
 }
+function failure(text) {
+  return {isError:true,content:[{type:"text",text}]};
+}
 async function call(action,args) {
+  const keyFile = process.argv[3] ?? process.env.SWEET_HOUSE_EXPENSE_KEY_FILE;
+  if (!keyFile) return failure("ยังไม่ได้ตั้งค่า SWEET_HOUSE_EXPENSE_KEY_FILE ใน MCP ให้ระบุพาธไฟล์สิทธิ์แบบเต็ม");
+  let key;
   try {
-    const body = {...args,action};
+    if (!process.argv[3]) {
+      if (!isAbsolute(keyFile)) throw Error();
+      const info = await stat(keyFile);
+      if (!info.isFile() || (info.mode & 0o077)) throw Error();
+    }
+    key = (await readFile(keyFile,"utf8")).trim();
+    if (!key) throw Error();
+  } catch {
+    return failure("อ่านไฟล์สิทธิ์ MCP รายจ่ายไม่ได้ ตรวจพาธแบบเต็มและสิทธิ์ 600");
+  }
+  const body = {...args,action};
+  try {
     if (action==="import") {
       body.files = await originals(args.paths);
       delete body.paths;
     }
-    const key = (await readFile(process.argv[3],"utf8")).trim();
+  } catch {
+    return failure("ตรวจไฟล์ต้นฉบับ PDF/JPG/PNG ใน .codex-attachments รวมไม่เกิน 20 MiB");
+  }
+  try {
     const response = await fetch(origin+"/api/expense-assistant",{method:"POST",redirect:"error",
       headers:{"content-type":"application/json","x-expense-key":key,origin},
       body:JSON.stringify(body),signal:AbortSignal.timeout(120000)});
+    if (response.status === 401 || response.status === 403)
+      return failure("ระบบปฏิเสธสิทธิ์ MCP รายจ่าย ให้ผู้ดูแลตรวจสิทธิ์บัญชีและการตั้งค่าการเชื่อมต่อ");
     const data = await response.json();
     for (const name of ["workflowUrl","reviewUrl"]) if (data[name]?.startsWith("/")) data[name]=origin+data[name];
     return {isError:!response.ok,content:[{type:"text",text:JSON.stringify(data)}]};
   } catch {
-    return {isError:true,content:[{type:"text",text:"ตรวจไฟล์แนบ PDF/JPG/PNG รวมไม่เกิน 20 MiB และการเชื่อมต่อ ตรวจสถานะก่อนลองอีกครั้ง"}]};
+    return failure("เชื่อมต่อหรืออ่านคำตอบจากระบบรายจ่ายไม่ได้ ตรวจสถานะก่อนลองอีกครั้ง");
   }
 }
 function register(name,action,description,inputSchema,readOnlyHint) {

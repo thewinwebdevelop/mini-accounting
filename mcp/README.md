@@ -36,3 +36,18 @@ node --test mcp/e2e.test.mjs tests/vendor-e2e.test.mjs tests/authorization.logic
 Use Node 24 with expenses.mjs --production /absolute/path/to/private-key-file. Set SWEET_HOUSE_MCP_WRITE=1 only to enable invoice import and manual draft creation. The dedicated random 32-byte hex credential stays in a mode 600 file outside Git. For a release, set EXPENSE_MCP_HASH to the SHA-256 hex digest of the trimmed credential and EXPENSE_MCP_OWNER to the authorized app user UUID. Rotate the key by updating that digest. The release keeps existing settings when these variables are absent.
 
 The endpoint checks the active account and limits operations to expense_templates, expense_import, expense_status and expense_create_draft. It does not expose a general API, file downloads, approvals, payments or stock updates. Only original attachments beneath a .codex-attachments directory are accepted by the live client. See docs/invoice-cowork.md for manual and automatic mode boundaries. Run node --test mcp/expenses.test.mjs after npm ci --prefix mcp.
+
+### OpenBot (stdio)
+
+Use an absolute Node 24 command, the absolute path to expenses.mjs and
+`--production` as two separate arguments. Register only the expense server.
+In Marketplace → Apps restrict access to the accounting team before configuring
+`SWEET_HOUSE_EXPENSE_KEY_FILE` as an absolute path to the existing private
+credential file outside the repository (mode 600). Do not paste its contents.
+The positional file argument takes precedence for existing Codex setups.
+
+Tool discovery does not contact the backend. Without a configured file, calls
+return a setup error. Start read-only with expense_templates and expense_status.
+Only when authorized, set SWEET_HOUSE_MCP_WRITE=1 for import and draft tools.
+The original attachment restrictions still apply. Test with synthetic documents
+using `node --test mcp/expenses.test.mjs` from the repository root.
