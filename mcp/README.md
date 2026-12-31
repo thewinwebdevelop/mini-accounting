@@ -67,6 +67,8 @@ Rules the backend enforces:
 
 The backend cannot prove that a person confirmed, so keep expense_approve_step and both sync tools on manual approval in the client.
 
+The MCP never draws a PDF. It downloads the files the web page opens, rendered by scripts/generate_*.py when the step is submitted. Approving renders them again with the same pages. For correct Thai marks the backend's Python needs uharfbuzz, as in the Dockerfile. Set SWEET_HOUSE_PYTHON to such an environment when running the backend locally.
+
 PDFs are saved to `~/.sweet-house-expenses/pdf` (folder 700, files 600), or to the absolute path in `SWEET_HOUSE_EXPENSE_PDF_DIR`. They contain accounting data and are not deleted automatically.
 
 ### OpenBot (stdio)

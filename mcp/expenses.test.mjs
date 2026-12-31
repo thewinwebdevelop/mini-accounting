@@ -5,7 +5,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
-import {spawn} from "node:child_process";
+import {execFileSync,spawn} from "node:child_process";
 import {createInterface} from "node:readline";
 import {randomBytes,createHash} from "node:crypto";
 import {createRequire} from "node:module";
@@ -127,9 +127,9 @@ async function approvalFixture(t,{role="",approve="1",google=""}={}) {
       return {bad:!!r.isError,...data};
     };
   };
-  const draft=async(documentNo,{templateId="director_expense_transfer",lines}={})=>{
+  const draft=async(documentNo,{templateId="director_expense_transfer",lines,fields}={})=>{
     const a=(await post({action:"import",templateId,extraction:{fields:{
-      accountingMonth:"2026-11",expenseDate:"2026-11-01",documentNo,vendorName:"Shop",description:"Paper",requesterName:"Owner",businessPurpose:"Office"
+      accountingMonth:"2026-11",expenseDate:"2026-11-01",documentNo,vendorName:"Shop",description:"Paper",requesterName:"Owner",businessPurpose:"Office",...fields
     },lines:lines||[{description:"Paper",quantity:"1",unitCost:"100",amountBeforeVat:"100",vatAmount:"7"}]},
       files:[{name:"invoice.png",dataBase64:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}]})).body;
     const b=(await post({action:"draft",batchId:a.batchId,revision:a.revision,documentNo,confirmManual:true})).body;
@@ -138,8 +138,16 @@ async function approvalFixture(t,{role="",approve="1",google=""}={}) {
   };
   const submit=no=>logic.saveExpenseSubmission({rootDir:root,payload:{requestNo:no}});
   const stored=async no=>(await logic.getSubmittedExpenseRequest(root,no)).payload;
-  return {root,post,connect,client,draft,submit,stored};
+  return {root,base,post,connect,client,draft,submit,stored};
 }
+// What a reader sees on each page: text, drawing operations and images.
+// File metadata such as the creation time is left out.
+const pdfPages=folder=>JSON.parse(execFileSync(process.env.SWEET_HOUSE_PYTHON||"python3",["-c",`
+import glob,hashlib,json,os,sys
+from pypdf import PdfReader
+h=lambda b:hashlib.sha256(b).hexdigest()
+print(json.dumps({os.path.basename(f):[[p.extract_text(),h(p.get_contents().get_data()),sorted(h(i.data) for i in p.images)] for p in PdfReader(f).pages] for f in glob.glob(os.path.join(sys.argv[1],"*.pdf"))}))
+`,folder],{encoding:"utf8",maxBuffer:1e8}));
 const approvals=payload=>payload.statusHistory.filter(h=>h.toStatus==="approved");
 
 test("approval is off by default on both sides and needs an approving role",{timeout:60000},async t=>{
@@ -272,8 +280,15 @@ test("every expense template runs step by step to completion without touching Go
     // Even a template that asks for Drive on completion must wait for the owner's answer.
     const template=(await logic.listWorkflowTemplates(f.root)).find(x=>x.templateId===templateId);
     await logic.saveWorkflowTemplate({rootDir:f.root,template:{...template,syncGoogleDrive:true}});
+    const company={legalName:"หจก. ทดสอบ เชียงใหม่",taxId:"0503500000001",branch:"สำนักงานใหญ่",address:"1 ถนนทดสอบ ตำบลศรีภูมิ เชียงใหม่ 50200"};
+    await mkdir(join(f.root,"config"),{recursive:true});
+    await writeFile(join(f.root,"config","company-settings.json"),JSON.stringify(company));
+    const login=await fetch(f.base+"/api/auth/mock-session",{method:"POST",headers:{origin:f.base}});
+    const cookie=login.headers.get("set-cookie").split(";")[0];
     const call=await f.client();
-    const d=await f.draft(`LOOP-${templateId}`,{templateId});
+    const d=await f.draft(`LOOP-${templateId}`,{templateId,
+      fields:{vendorName:"ร้านกระดาษตัวอย่าง",description:"ซื้อกระดาษสำนักงาน",requesterName:"ผู้เบิก ตัวอย่าง",businessPurpose:"ใช้ในสำนักงาน"},
+      lines:[{description:"กระดาษ A4 ชนิดหนา",quantity:"1",unitCost:"100",amountBeforeVat:"100",vatAmount:"7"}]});
     const start=await call("expense_status",{batchId:d.batchId});
     assert.equal(start.nextAction,"prepare_step");
     assert.equal(start.currentStep.documentNo,d.no);
@@ -294,6 +309,35 @@ test("every expense template runs step by step to completion without touching Go
         assert.ok(pdf.path.includes(doc.documentNo));
       }
       numbers.push(doc.documentNo);
+      // The owner reads the system's own PDF: the file the web page opens, drawn by the system's generator.
+      const child=async()=>(await logic.getWorkflowTransactionDetail(f.root,d.transactionNo)).childDocuments.find(x=>x.documentNo===doc.documentNo);
+      const before=await child();
+      assert.deepEqual(before.pdfFiles.map(x=>x.name).sort(),doc.pdfFiles.map(x=>x.fileName).sort());
+      const seen=join(f.root,"seen",doc.documentNo);
+      await mkdir(seen,{recursive:true});
+      for (const pdf of doc.pdfFiles) {
+        const web=await fetch(new URL(before.pdfFiles.find(x=>x.name===pdf.fileName).url,f.base),{headers:{cookie}});
+        assert.equal(web.status,200);
+        const bytes=await readFile(pdf.path);
+        assert.deepEqual(Buffer.from(await web.arrayBuffer()),bytes);
+        await writeFile(join(seen,pdf.fileName),bytes);
+      }
+      const folder=join(before.pdfFiles[0].absolutePath,"..","..");
+      const reviewed=pdfPages(seen);
+      const light=!["expense_request","substitute_receipt"].includes(kind);
+      const direct=join(f.root,"direct",doc.documentNo);
+      const payloadFile=join(folder,"data",light?"workflow-document.json":kind==="expense_request"?"submission.json":"substitute-receipt.json");
+      execFileSync(process.env.SWEET_HOUSE_PYTHON||"python3",[light?"scripts/generate_workflow_document_pdf.py":"scripts/generate_expense_pdfs.py","--payload",payloadFile,"--output-dir",direct,...(light?[]:["--raw-dir",join(folder,"raw")])]);
+      const drawn=pdfPages(direct);
+      assert.ok(Object.keys(drawn).length);
+      for (const [name,pages] of Object.entries(drawn)) assert.deepEqual(reviewed[name],pages,name);
+      for (const [name,pages] of Object.entries(reviewed)) {
+        const words=pages[0][0];
+        for (const part of [company.taxId,doc.documentNo,...(kind==="expense_request"&&!/audit-packet/.test(name)?["2026-11-01"]:[])]) assert.ok(words.includes(part),`${name} shows ${part}`);
+      }
+      // Reading it again for the owner moves nothing.
+      assert.equal((await call("expense_review_document",{batchId:d.batchId})).document.reviewToken,doc.reviewToken);
+      assert.deepEqual([(await child()).status,(await child()).updatedAt,google.requests.length],["pending_approval",before.updatedAt,0]);
       // Nothing moves on without the owner: completing early is refused and preparing again returns the same version.
       assert.match((await call("expense_complete_workflow",{batchId:d.batchId})).error,/ยังไม่เสร็จสิ้นทุกขั้นตอน/);
       const again=await call("expense_prepare_step",{batchId:d.batchId});
@@ -301,6 +345,8 @@ test("every expense template runs step by step to completion without touching Go
       answer=await call("expense_approve_step",approveArgs(d.batchId,doc));
       assert.equal(answer.continueError,undefined,answer.continueError);
       assert.equal(answer.approved.status,"completed");
+      // Completing renders the file again, but the pages stay exactly as reviewed.
+      assert.deepEqual(pdfPages(join(folder,"pdf")),reviewed);
     }
     assert.equal(answer.document,undefined);
     assert.equal(answer.workflowStatus,"completed");
@@ -318,7 +364,6 @@ test("every expense template runs step by step to completion without touching Go
     // Each sync is its own command and needs its own answer.
     for (const action of ["sync_sheet","sync_drive"]) assert.equal((await f.post({action,batchId:d.batchId})).status,400);
     assert.equal(google.requests.length,0);
-    await mkdir(join(f.root,"config"),{recursive:true});
     await writeFile(join(f.root,"config","google-drive-config.json"),JSON.stringify({clientId:"fixture",clientSecret:"fixture"}));
     await writeFile(join(f.root,"config","google-drive-token.json"),JSON.stringify({access_token:"fixture",refresh_token:"fixture",expiresAt:Date.now()+3600000}));
     const sync=name=>call(name,{batchId:d.batchId,confirmSync:true});
@@ -378,6 +423,7 @@ test("a refused step is edited under the same number, reviewed again and carried
   const fixed=(await call("expense_revise_step",{batchId:d.batchId,documentNo:d.no,reviewToken:refused.reviewToken,reason:"แก้ชื่อเรื่อง",changes:{title:"Paper for event"}})).document;
   assert.equal(fixed.requestTitle,"Paper for event");
   assert.equal(fixed.netPayment,"214.00");
+  assert.deepEqual((await f.stored(d.no)).expenseLines.map(l=>l.date),["2026-11-01"]);
 
   const next=(await call("expense_approve_step",approveArgs(d.batchId,fixed))).document;
   assert.deepEqual([next.documentKind,next.netPayment,next.payeeName,next.businessPurpose],["cash_spend_declaration","214.00","Real Shop","Event"]);

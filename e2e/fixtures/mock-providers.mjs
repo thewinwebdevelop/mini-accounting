@@ -184,7 +184,8 @@ export async function createMockProviders({ profile = "local", runId = "run", st
           const row = id ? [...state.appUsers.values()].find(candidate => candidate.id === id) : lineUserId && (state.appUsers.get(lineUserId) || [...state.appUsers.values()].find(candidate => candidate.line_user_id === lineUserId));
           return json(response, 200, row ? [row] : []);
         }
-        if (provider === "supabase" && ["/rest/v1/app_user_profiles", "/rest/v1/company_positions", "/rest/v1/company_settings"].includes(parsed.pathname)) return json(response, 200, []);
+        if (provider === "supabase" && parsed.pathname === "/rest/v1/company_settings") return json(response, 200, state.companySettings || []);
+        if (provider === "supabase" && ["/rest/v1/app_user_profiles", "/rest/v1/company_positions"].includes(parsed.pathname)) return json(response, 200, []);
         if (endpoint.queryRule === "drive-credentials") {
           const key = parsed.searchParams.get("credential_key").slice(3);
           const payload = state.driveCredentials?.[key];

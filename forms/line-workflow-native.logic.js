@@ -250,8 +250,10 @@ function createLineWorkflowNativeServices(options) {
   }
   async function submitStep(kind, no) {
     await get(kind, no);
-    await change(kind, no, () => kind === 'expense_request' ? logic.saveExpenseSubmission({ rootDir, payload: { requestNo: no } })
-      : kind === 'substitute_receipt' ? logic.saveSubstituteReceiptSubmission({ rootDir, payload: { receiptNo: no }, createStockMovements: false })
+    // Submitting renders the PDF. The resolvers give it the same company header as the web.
+    const common = { rootDir, vendorResolver, companySettingsResolver };
+    await change(kind, no, () => kind === 'expense_request' ? logic.saveExpenseSubmission({ ...common, payload: { requestNo: no } })
+      : kind === 'substitute_receipt' ? logic.saveSubstituteReceiptSubmission({ ...common, payload: { receiptNo: no }, createStockMovements: false })
         : logic.submitWorkflowDocument({ rootDir, documentKind: kind, documentNo: no, submittedBy: auditName() }));
   }
   async function refreshProgress(batch) {
@@ -303,6 +305,8 @@ function createLineWorkflowNativeServices(options) {
       ownerUserId: actor.userId,
       idempotencyKey: `line:${batch.id}:${step.stepId}`
     };
+    // The web form dates every expense line. The invoice gives one date for all of them.
+    if (data.expenseLines) data.expenseLines = data.expenseLines.map(line => ({ ...line, date: line.date || data.expenseDate }));
     // A director reimbursement pays the requester. Preserve the merchant separately.
     if (paysRequester(step.documentKind, batch.templateSnapshot.templateId)) {
       if (!data.requesterName?.trim()) reject(400, 'ระบุผู้เบิกก่อนสร้างใบสำคัญจ่าย');
@@ -487,6 +491,9 @@ function createLineWorkflowNativeServices(options) {
         if (!retry && reviewToken !== target.reviewToken) reject(409, CHANGED);
         if (!(retry && pending)) {
           const patch = documentPatch(wanted, kind, templateId);
+          if (kind === 'expense_request' && (patch.expenseLines || patch.expenseDate)) {
+            patch.expenseLines = (patch.expenseLines || payload.expenseLines).map(line => ({ ...line, date: patch.expenseDate || line.date || payload.expenseDate }));
+          }
           const edited = { ...payload, ...patch };
           assertValidStep(kind, edited);
           if (pending) {
@@ -498,9 +505,10 @@ function createLineWorkflowNativeServices(options) {
           const draft = (await get(kind, no)).payload;
           const common = { rootDir, vendorResolver, companySettingsResolver };
           const month = { accountingMonth: stored.accountingMonth || payload.accountingMonth };
+          const company = await companySettingsResolver();
           await change(kind, no, () => kind === 'expense_request' ? logic.saveExpenseDraft({ ...common, payload: { ...month, ...patch, requestNo: no } })
             : kind === 'substitute_receipt' ? logic.saveSubstituteReceiptDraft({ ...common, payload: { ...month, ...patch, receiptNo: no } })
-              : logic.saveWorkflowDocument({ ...common, payload: buildWorkflowDocumentPayload({ ...draft, ...patch }) }));
+              : logic.saveWorkflowDocument({ ...common, payload: buildWorkflowDocumentPayload({ ...draft, ...patch, company }) }));
           await submitStep(kind, no);
         }
         const carried = carriedContext(changesToContext(wanted), kind);

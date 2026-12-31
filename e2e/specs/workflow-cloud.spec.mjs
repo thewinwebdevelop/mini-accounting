@@ -482,7 +482,11 @@ test("expense MCP runs the whole loop, approves only the reviewed version and su
   const call=async(body,app=cloudRuntime,p=page)=>ok(await raw(p,app,body));
   const approveBody=doc=>({action:"approve",documentNo:doc.documentNo,reviewToken:doc.reviewToken,netPayment:doc.netPayment,confirmApproval:true});
   const googleCalls=app=>app.mock.requests.filter(r=>r.provider==="google");
+  // The company settings live in the cloud only. Every PDF must be rendered with them.
+  const company={legalName:"หจก. ทดสอบ คลาวด์",taxId:"0503500000001",branch:"สำนักงานใหญ่",address:"1 ถนนทดสอบ เชียงใหม่"};
+  cloudState.companySettings=[{setting_key:"default",legal_name:company.legalName,tax_id:company.taxId,branch:company.branch,address:company.address}];
   const isPdf=async(doc,app,p)=>{
+    expect(cloudState.documents.get(stableSourceKey("document",`${doc.documentKind}:${doc.documentNo}`)).payload.company).toMatchObject(company);
     for(const {fileName,sha256} of doc.pdfFiles){
       const file=await call({action:"pdf",documentNo:doc.documentNo,fileName,sha256},app,p);
       expect(Buffer.from(file.dataBase64,"base64").subarray(0,5).toString()).toBe("%PDF-");
@@ -536,6 +540,7 @@ test("expense MCP runs the whole loop, approves only the reviewed version and su
     const revised=(await call({action:"revise",documentNo:no,reviewToken:latest.reviewToken,reason:"Wrong shop",changes:{payeeName:"Real Shop"}})).document;
     expect(revised).toMatchObject({documentNo:no,paymentTargetName:"Real Shop",status:"pending_approval",canApprove:true});
     expect(revised.reviewToken).not.toBe(latest.reviewToken);
+    await isPdf(revised,cloudRuntime,page);
     expect((await raw(page,cloudRuntime,approveBody(latest))).status()).toBe(409);
 
     const approved=await call(approveBody(revised));
@@ -566,6 +571,7 @@ test("expense MCP runs the whole loop, approves only the reviewed version and su
     await isPdf(again,restarted,next);
     const voucher=await on(approveBody(receipt));
     expect(voucher.continueError).toBeUndefined();
+    await isPdf(voucher.document,restarted,next);
     expect(voucher.document).toMatchObject({documentKind:"payment_voucher",status:"pending_approval",payeeName:"Owner",expenseVendorName:"Real Shop"});
     const end=await on(approveBody(voucher.document));
     expect(end.continueError).toBeUndefined();
