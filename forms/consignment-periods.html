@@ -1,0 +1,30 @@
+<!doctype html><html lang="th"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ทะเบียนฝากขายรายเดือน · Sweet House</title>
+<style>
+*{box-sizing:border-box}body{font:16px/1.6 system-ui;color:#183c40;background:#f4f6f4;max-width:1080px;margin:32px auto;padding:0 16px}
+h1{font-size:clamp(24px,4vw,34px);margin:12px 0}h2{font-size:19px;margin:0 0 12px}
+section,form{background:white;border-radius:16px;padding:20px;margin:16px 0;border:1px solid #dae5df}
+a{color:#07685d}button,input,textarea{font:inherit;padding:9px;border:1px solid #b3c8bf;border-radius:8px;width:100%;color:inherit}
+button{background:#12695d;color:white;width:auto;cursor:pointer;padding:8px 16px}button:disabled{opacity:.5}
+#list button{background:#edf7f3;color:#185547;display:grid;grid-template-columns:1fr 2fr 2fr 1fr 1fr 1fr;text-align:left;width:100%;gap:10px;margin:6px 0}
+#list button[aria-pressed=true]{border:2px solid #176d60}span{overflow-wrap:anywhere}small{display:block;color:#54706a}
+.grid,.payment{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px 0}
+.payment{background:#f3f6f5;padding:12px}input[type=checkbox]{width:auto}#msg{color:#943817;background:#fff3dd;position:sticky;top:0}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;border-top:1px solid #ddd}
+@media(max-width:700px){.grid,.payment,#list button{grid-template-columns:1fr 1fr}section,form{padding:12px}.payment{grid-template-columns:1fr}}
+</style>
+<a href="/">← Sweet House</a>　<a href="/consignment-costs">ต้นทุนสินค้า</a>
+<h1>ทะเบียนฝากขายรายเดือน</h1>
+<div>ทะเบียนภายใน · หน่วยบาท · ขีดหมายถึงยังไม่มีข้อมูล</div>
+<section><h2>ประวัติแต่ละงวด</h2><div id="list"></div><button id="add">เพิ่มงวด</button></section>
+<p id="msg" role="status"></p>
+<form id="editor"><h2 id="title">รายละเอียดงวด</h2>
+<div class="grid"><label>งวดขาย (ค.ศ.)<input type="month" id="month" required></label><label>ผู้ฝากขาย<input id="owner" required></label>
+<label>ยอดต้องจ่ายตามรายงาน<input id="total" type="number" step=".01" min="0"></label><label>เลขเอกสารหรือที่อยู่รายงาน<input id="report"></label></div>
+<label><input type="checkbox" id="reportedPaid"> แจ้งว่าจ่ายแล้ว แต่ยังไม่มีข้อมูลสลิปครบ</label>
+<h2>หลักฐานการโอน</h2><small>กรอกเฉพาะส่วนของงวดนี้ ถ้าใช้สลิปเดียวหลายงวด ให้ตรวจยอดรวมกับสลิปก่อนบันทึก</small>
+<div id="payments"></div><button type="button" id="plus">เพิ่มรายการโอน</button>
+<p><label>บันทึกและเหตุผลที่แก้ไข<textarea id="note" rows="3"></textarea></label></p>
+<button id="save" disabled>บันทึกทะเบียน</button> <small>เก็บประวัติทุกครั้ง ไม่มีการโอนเงินหรือผ่านรายการบัญชี</small></form>
+<section><h2>ประวัติการบันทึกงวดนี้</h2><div id="history"></div></section>
+<script src="/consignment-periods.browser.js"></script></html>
