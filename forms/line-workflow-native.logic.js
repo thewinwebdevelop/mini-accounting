@@ -12,6 +12,7 @@ const {
   buildWorkflowDocumentPayload
 } = require('./workflow-document.logic.js');
 const {
+  evidenceKeyForStep,
   payloadForStep
 } = require('./line-workflow-review.logic.js');
 const {
@@ -325,7 +326,7 @@ function createLineWorkflowNativeServices(options) {
       const item = await intakeStore.getForUser(id, batch.lineUserId);
       const f = await intakeStore.readOriginal(item);
       uploads.push({
-        evidenceKey: step.documentKind === 'substitute_receipt' ? 'otherEvidence' : 'receipt',
+        evidenceKey: evidenceKeyForStep(batch, id, step.documentKind),
         originalName: f.fileName,
         type: f.contentType,
         buffer: f.bytes

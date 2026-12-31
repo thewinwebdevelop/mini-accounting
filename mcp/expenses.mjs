@@ -111,8 +111,12 @@ async function call(action,args) {
   const body = {...args,action};
   try {
     if (action==="import") {
-      body.files = await originals(args.paths);
+      const types = args.evidenceTypes;
+      if (types ? types.length !== args.paths.length : args.paths.length > 1)
+        return failure("ระบุ evidenceTypes ให้ครบทุกไฟล์ เรียงตรงกับ paths");
+      body.files = (await originals(args.paths)).map((file,i)=>types ? {...file,evidenceType:types[i]} : file);
       delete body.paths;
+      delete body.evidenceTypes;
     }
   } catch {
     return failure("ตรวจไฟล์ต้นฉบับ PDF/JPG/PNG ใน .codex-attachments รวมไม่เกิน 20 MiB");
@@ -149,8 +153,10 @@ if (process.env.SWEET_HOUSE_MCP_WRITE === "1") {
     paymentChannel:z.string().optional(),paymentReference:z.string().optional()});
   const line=z.object({description:z.string().min(1),quantity:z.string().min(1),unitCost:z.string(),
     amountBeforeVat:money.or(z.literal("")),vatAmount:money.or(z.literal("")),withholdingTax:money.or(z.literal("")).optional()});
-  register("expense_import","import","Prepare one invoice for review. templateId must be the template the owner chose for this invoice from expense_templates; there is no default, so ask if they have not chosen. Use absolute .codex-attachments paths for user-provided originals, invoice first. THB as decimal strings. No approval. Repeat unchanged for recovery.",{
+  register("expense_import","import","Prepare one invoice for review. templateId must be the template the owner chose for this invoice from expense_templates; there is no default, so ask if they have not chosen. Use absolute .codex-attachments paths for user-provided originals, invoice first. Give evidenceTypes for every file in the same order as paths, judged from what each file shows; ask the owner when unsure. Check evidence in the result: it is how the web form and the audit packet file them. THB as decimal strings. No approval. Repeat unchanged for recovery.",{
     templateId:z.string().min(1),paths:z.array(z.string()).min(1).max(20),
+    evidenceTypes:z.array(z.enum(["receipt","fullTaxInvoice","vendorPaymentSlip","reimbursementSlip","businessEvidence","otherEvidence"])).min(1).max(20).optional()
+      .describe("One per path, same order; required with more than one file. receipt=A1 ใบเสร็จ/ใบรับเงิน, fullTaxInvoice=A2 ใบกำกับภาษีเต็มรูป, vendorPaymentSlip=A3 สลิปจ่ายผู้ขาย รวมสลิปของผู้สำรองจ่าย, reimbursementSlip=A4 หลักฐานโอนคืนผู้สำรองจ่ายหรือบริษัทจ่ายตรง, businessEvidence=A5 รูปสินค้า/การใช้งานจริง, otherEvidence=A6 อื่น ๆ เช่น ภาพออเดอร์"),
     extraction:z.object({fields,lines:z.array(line).min(1),warnings:z.array(z.string()).optional()})
   },false);
   register("expense_create_draft","draft","Only after explicit manual mode confirmation. Creates transaction and first expense draft, locks manual mode. For automatic mode leave review open. Cannot approve or pay. Continue with expense_prepare_step.",{

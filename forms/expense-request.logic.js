@@ -263,6 +263,8 @@ ${evidence}
 }
 
 const ExpenseRequestLogic = {
+  EVIDENCE_LABELS,
+  getEvidenceRef,
   EXPENSE_REQUEST_STATUS_LABELS,
   buildRawFileName,
   buildExpensePayload,

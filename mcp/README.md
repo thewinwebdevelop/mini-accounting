@@ -59,6 +59,7 @@ WRITE is `SWEET_HOUSE_MCP_WRITE=1` on the client. APPROVE needs both switches:
 
 Rules the backend enforces:
 
+- expense_import takes `evidenceTypes`, one category per path in the same order, required with more than one file. The web form and the audit packet of the expense request use the same category. On a substitute receipt, `vendorPaymentSlip` becomes its payment slip and the rest its other evidence. An invoice that is already imported keeps its categories; repeating it with different ones is refused. Release the server before this client: an older server ignores the categories, and its result has no `evidence` list.
 - expense_import needs the `templateId` of an active expense template. There is no default. The system has no permission per template; any active account that may create documents sees the same list.
 - The current role of the EXPENSE_MCP_OWNER account must allow the action on the web (owner, admin or accounting).
 - `reviewToken` covers the stored document and the exact bytes of its PDFs. Any change returns 409 and stores nothing. A document without a rendered form PDF cannot be approved.
