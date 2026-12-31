@@ -609,3 +609,34 @@ test("expense MCP runs the whole loop, approves only the reviewed version and su
     expect(web.payload||web).toMatchObject({status:"completed",approvedBy:"Owner (ผ่าน AI/MCP)",paymentTargetName:"Real Shop"});
   } finally {await next.context().close();await restarted.stop()}
 });
+
+test("automatic invoice workflow renders every PDF with the company saved in Supabase",async({browser,cloudRuntime})=>{
+  test.setTimeout(90000);
+  const {cloudState}=cloudRuntime;
+  const company={legalName:"หจก. ทดสอบ อัตโนมัติ",taxId:"0503500000002",branch:"สำนักงานใหญ่",address:"2 ถนนทดสอบ เชียงใหม่"};
+  cloudState.companySettings=[{setting_key:"default",legal_name:company.legalName,tax_id:company.taxId,branch:company.branch,address:company.address}];
+  const context=await browser.newContext({baseURL:cloudRuntime.baseUrl});
+  try {
+    const token=createTestSession({...cloudRuntime.users.owner,secret:"e2e-test-session-secret-012345678901234567890123"});
+    await context.addCookies([{name:"sweet_house_session",value:token,url:cloudRuntime.baseUrl}]);
+    const page=await context.newPage();
+    const imported=await page.request.post("/api/expense-assistant",{headers:{"x-expense-key":cloudRuntime.expenseKey},data:{action:"import",templateId:"director_expense_transfer",
+      extraction:{fields:{accountingMonth:"2026-12",expenseDate:"2026-12-01",documentNo:"CLOUD-AUTO-1",vendorName:"Shop",description:"Office paper",requesterName:"Owner",businessPurpose:"Office"},
+        lines:[{description:"Paper",quantity:"1",unitCost:"100",amountBeforeVat:"100",vatAmount:"7"}]},
+      files:[{name:"invoice.png",dataBase64:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}]}});
+    expect(imported.status(),await imported.text()).toBe(200);
+    const {batchId}=await imported.json();
+    await page.goto(`/line-workflow-review?batchId=${batchId}`);
+    await expect(page.locator("[name=vendorName]")).toHaveValue("Shop");
+    await page.getByRole("button",{name:"บันทึกข้อมูล"}).click();
+    await expect(page.locator("[data-status]")).toContainText("บันทึกแล้ว");
+    await page.getByRole("button",{name:"ยืนยันและทำทุกขั้นตอนอัตโนมัติ",exact:true}).click();
+    await expect(page.locator("[data-status]")).toContainText("ครบทุกขั้นตอน",{timeout:60000});
+    await page.reload();
+    const {batch}=await (await page.request.get(`/api/line-workflow-batches/${batchId}`)).json();
+    expect(batch.state).toBe("completed");
+    expect(batch.steps.map(s=>s.documentKind)).toEqual(["expense_request","substitute_receipt","payment_voucher"]);
+    for(const step of batch.steps)
+      expect(cloudState.documents.get(stableSourceKey("document",`${step.documentKind}:${step.documentNo}`)).payload).toMatchObject({status:"completed",company});
+  } finally {await context.close()}
+});

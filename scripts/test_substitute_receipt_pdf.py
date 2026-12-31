@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pdfplumber
 
-from substitute_receipt_pdf import baht_text, build_substitute_receipt_outputs, thai_date
+from substitute_receipt_pdf import baht_text, build_substitute_receipt_outputs
 
 
 class BahtTextTests(unittest.TestCase):
@@ -37,18 +37,6 @@ class BahtTextTests(unittest.TestCase):
         self.assertEqual(baht_text("-50"), "ลบห้าสิบบาทถ้วน")
 
 
-class ThaiDateTests(unittest.TestCase):
-    def test_valid_date(self):
-        self.assertEqual(thai_date("2026-09-05"), "5 กันยายน 2569")
-
-    def test_empty_falls_back(self):
-        self.assertEqual(thai_date(""), "-")
-        self.assertEqual(thai_date(None), "-")
-
-    def test_unparseable_returns_original(self):
-        self.assertEqual(thai_date("not-a-date"), "not-a-date")
-
-
 class SubstituteReceiptPdfTests(unittest.TestCase):
     def test_pdf_includes_payment_note(self):
         payload = {
@@ -75,7 +63,10 @@ class SubstituteReceiptPdfTests(unittest.TestCase):
                 rendered = "\n".join(page.extract_text() or "" for page in pdf.pages)
         self.assertIn("จ่ายเงินสด 500 บาท", rendered)
         self.assertIn("โอนเงิน 2,000 บาท", rendered)
-        self.assertRegex(rendered, r"2 กันยายน 2569\s*ถึงวันที่\s*3 กันยายน 2569")
+        # Dates use the same YYYY-MM-DD form as every other document.
+        self.assertRegex(rendered, r"2026-09-02\s*ถึงวันที่\s*2026-09-03")
+        self.assertIn("2026-09-04", rendered)
+        self.assertNotIn("2569", rendered)
 
     def test_pdf_renders_legacy_additional_note_once_as_the_single_note(self):
         payload = {
@@ -100,7 +91,7 @@ class SubstituteReceiptPdfTests(unittest.TestCase):
         self.assertIn("หมายเหตุเพิ่มเติม", rendered)
         self.assertIn("จ่ายเงินสด 500 บาท และโอนเงิน 2,000 บาท", rendered)
         self.assertNotIn("หมายเหตุ: -", rendered)
-        self.assertRegex(rendered, r"4 กันยายน 2569\s*ถึงวันที่\s*4 กันยายน 2569")
+        self.assertRegex(rendered, r"2026-09-04\s*ถึงวันที่\s*2026-09-04")
 
     def test_pdf_omits_vendor_address_and_payment_reference(self):
         payload = {

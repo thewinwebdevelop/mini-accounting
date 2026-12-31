@@ -17,6 +17,7 @@ from pdf_common import (
     money_paragraph,
     paragraph,
     styled_table,
+    text,
 )
 
 RECEIPT_TYPE_LABELS = {
@@ -25,26 +26,8 @@ RECEIPT_TYPE_LABELS = {
 }
 
 
-THAI_MONTHS = [
-    "", "มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม", "มิถุนายน",
-    "กรกฎาคม", "สิงหาคม", "กันยายน", "ตุลาคม", "พฤศจิกายน", "ธันวาคม",
-]
-
 _THAI_DIGITS = ["ศูนย์", "หนึ่ง", "สอง", "สาม", "สี่", "ห้า", "หก", "เจ็ด", "แปด", "เก้า"]
 _THAI_POSITIONS = ["", "สิบ", "ร้อย", "พัน", "หมื่น", "แสน"]
-
-
-def thai_date(value):
-    raw = "" if value is None else str(value).strip()
-    if not raw:
-        return "-"
-    try:
-        year, month, day = raw.split("-")
-        year_be = int(year) + 543
-        month_name = THAI_MONTHS[int(month)]
-        return f"{int(day)} {month_name} {year_be}"
-    except (ValueError, IndexError):
-        return raw
 
 
 def _read_six_digit_group(group):
@@ -132,7 +115,7 @@ def build_substitute_receipt_story(payload):
     is_stock_purchase = receipt_type == "stock_purchase"
 
     story = [
-        document_header(payload, "ใบรับรองแทนใบเสร็จรับเงิน", date=thai_date(payload.get("receiptDate"))),
+        document_header(payload, "ใบรับรองแทนใบเสร็จรับเงิน", date=payload.get("receiptDate")),
         _payee_table(payload),
         paragraph("รายการ", "DocHeading"),
     ]
@@ -148,7 +131,7 @@ def build_substitute_receipt_story(payload):
                 money_paragraph(line.get("unitCost")), money_paragraph(line.get("lineTotal")),
                 paragraph("-"),
             ])
-        col_widths = [12 * mm, 80 * mm, 18 * mm, 25 * mm, 27 * mm, 20 * mm]
+        col_widths = [14 * mm, 78 * mm, 18 * mm, 25 * mm, 27 * mm, 20 * mm]
         align_right_cols = [2, 3, 4]
     else:
         item_rows = [[
@@ -161,7 +144,7 @@ def build_substitute_receipt_story(payload):
                 paragraph(line.get("quantity")), money_paragraph(line.get("unitCost")), money_paragraph(line.get("lineTotal")),
                 paragraph("-"),
             ])
-        col_widths = [11 * mm, 63 * mm, 18 * mm, 27 * mm, 33 * mm, 30 * mm]
+        col_widths = [14 * mm, 60 * mm, 18 * mm, 27 * mm, 33 * mm, 30 * mm]
         align_right_cols = [2, 3, 4]
 
     total_amount = totals.get("totalAmount")
@@ -185,8 +168,8 @@ def build_substitute_receipt_story(payload):
         declarant += f" ตำแหน่ง {prepared_role}"
     declarant += " ขอรับรองว่า"
 
-    certification_start = thai_date(payload.get("certificationStartDate") or payload.get("receiptDate"))
-    certification_end = thai_date(payload.get("certificationEndDate") or payload.get("receiptDate"))
+    certification_start = text(payload.get("certificationStartDate") or payload.get("receiptDate"))
+    certification_end = text(payload.get("certificationEndDate") or payload.get("receiptDate"))
     story.extend([
         Spacer(1, 6),
         paragraph(

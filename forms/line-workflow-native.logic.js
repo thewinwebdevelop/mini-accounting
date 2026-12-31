@@ -248,13 +248,16 @@ function createLineWorkflowNativeServices(options) {
       throw e;
     }
   }
+  // Submitting renders the PDF. The resolvers give it the same company header as the web.
+  function submitDocument(kind, no, submittedBy) {
+    const common = { rootDir, vendorResolver, companySettingsResolver };
+    return kind === 'expense_request' ? logic.saveExpenseSubmission({ ...common, payload: { requestNo: no } })
+      : kind === 'substitute_receipt' ? logic.saveSubstituteReceiptSubmission({ ...common, payload: { receiptNo: no }, createStockMovements: false })
+        : logic.submitWorkflowDocument({ rootDir, documentKind: kind, documentNo: no, submittedBy });
+  }
   async function submitStep(kind, no) {
     await get(kind, no);
-    // Submitting renders the PDF. The resolvers give it the same company header as the web.
-    const common = { rootDir, vendorResolver, companySettingsResolver };
-    await change(kind, no, () => kind === 'expense_request' ? logic.saveExpenseSubmission({ ...common, payload: { requestNo: no } })
-      : kind === 'substitute_receipt' ? logic.saveSubstituteReceiptSubmission({ ...common, payload: { receiptNo: no }, createStockMovements: false })
-        : logic.submitWorkflowDocument({ rootDir, documentKind: kind, documentNo: no, submittedBy: auditName() }));
+    await change(kind, no, () => submitDocument(kind, no, auditName()));
   }
   async function refreshProgress(batch) {
     await hydrateTransaction(batch.transactionNo);
@@ -630,23 +633,7 @@ function createLineWorkflowNativeServices(options) {
       };
       let status = record.status || record.payload?.status;
       if (status === 'draft') {
-        await run('submit', ACTIONS.DOCUMENT_SUBMIT, () => kind === 'expense_request' ? logic.saveExpenseSubmission({
-          rootDir,
-          payload: {
-            requestNo: no
-          }
-        }) : kind === 'substitute_receipt' ? logic.saveSubstituteReceiptSubmission({
-          rootDir,
-          payload: {
-            receiptNo: no
-          },
-          createStockMovements: false
-        }) : logic.submitWorkflowDocument({
-          rootDir,
-          documentKind: kind,
-          documentNo: no,
-          submittedBy: who
-        }));
+        await run('submit', ACTIONS.DOCUMENT_SUBMIT, () => submitDocument(kind, no, who));
         status = record.status;
       }
       if (['submitted', 'pending_approval'].includes(status)) {

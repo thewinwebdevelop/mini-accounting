@@ -168,6 +168,8 @@ def _collect_story_text(value):
 def _draw_logical_text_layer(canvas, logical_text, page_height):
     if not logical_text:
         return
+    # The render mode outlives the text object, so keep it away from the visible footer.
+    canvas.saveState()
     line_index = 0
     for value in logical_text:
         for line in value.splitlines() or [""]:
@@ -183,6 +185,7 @@ def _draw_logical_text_layer(canvas, logical_text, page_height):
             text_object.textLine()
             canvas.drawText(text_object)
             line_index += 1
+    canvas.restoreState()
 
 
 def text(value, fallback="-"):
