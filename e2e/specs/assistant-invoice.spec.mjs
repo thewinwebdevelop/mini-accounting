@@ -1,3 +1,4 @@
+import { DatabaseSync } from 'node:sqlite';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createTestSession, sessionCookie } from '../fixtures/auth.fixture.mjs';
@@ -94,6 +95,23 @@ for (const mode of ['manual', 'automatic']) test(`assistant invoice ${mode}: imp
     expect(response.status()).toBe(403);
   }
   await noLine.close();
+  if (mode === 'automatic') {
+    // Simulate JSONB key order in the isolated local fixture, including nested step objects.
+    const db = new DatabaseSync(join(app.rootDir, 'data', 'line-workflow.sqlite'));
+    try {
+      const state = JSON.parse(db.prepare('SELECT data FROM workflow_state WHERE id=1').get().data);
+      const snapshot = state.batches[id].templateSnapshot;
+      const reverseKeys = obj => Object.fromEntries(Object.entries(obj).reverse());
+      const reordered = reverseKeys(snapshot);
+      reordered.documentSteps = snapshot.documentSteps.map(reverseKeys);
+      state.batches[id].templateSnapshot = reordered;
+      db.prepare('UPDATE workflow_state SET data=? WHERE id=1').run(JSON.stringify(state));
+    } finally {
+      db.close();
+    }
+    await page.reload();
+    await expect(page.locator('[name=vendorName]')).toHaveValue('Reviewed Cowork Vendor');
+  }
   await page.getByRole('button', {
     name: mode === 'manual' ? 'ยืนยันและดำเนินการเอง' : 'ยืนยันและทำทุกขั้นตอนอัตโนมัติ',
     exact: true
@@ -170,4 +188,32 @@ test('assistant invoice PDF keeps original evidence and review after reload', as
   expect(await original.body()).toEqual(pdf);
   const saved = JSON.parse(await readFile(join(app.rootDir, 'data/line-intakes/index.json'), 'utf8'));
   expect(saved.find(item => item.id === review.files[0].id).mediaKind).toBe('pdf');
+});
+
+test('automatic invoice rejects a changed step sequence before creating documents', async ({ ownerPage: page, localApp }) => {
+  const response = await page.request.post('/api/assistant-invoice-imports', {
+    data: {
+      requestId: crypto.randomUUID(), templateId: 'director_expense_transfer', extraction,
+      files: [{ name: 'invoice.png', dataBase64: png.toString('base64') }]
+    }
+  });
+  expect(response.ok()).toBeTruthy();
+  const { batch: { id } } = await response.json();
+  const db = new DatabaseSync(join(localApp.rootDir, 'data', 'line-workflow.sqlite'));
+  try {
+    const state = JSON.parse(db.prepare('SELECT data FROM workflow_state WHERE id=1').get().data);
+    state.batches[id].templateSnapshot.documentSteps.reverse();
+    db.prepare('UPDATE workflow_state SET data=? WHERE id=1').run(JSON.stringify(state));
+  } finally {
+    db.close();
+  }
+  await page.goto('/line-workflow-review?batchId=' + id);
+  await expect(page.locator('[name=vendorName]')).toHaveValue('Assistant Vendor');
+  await page.locator('#automatic').click();
+  await expect(page.locator('[data-status]')).toContainText('Workflow เปลี่ยนแล้ว');
+  await page.reload();
+  await expect(page.locator('[name=documentNo]')).toHaveValue('COW-101');
+  const { batch } = await page.request.get('/api/line-workflow-batches/' + id).then(r => r.json());
+  expect(batch.confirmedRevision).toBeUndefined();
+  expect(batch.transactionNo).toBeUndefined();
 });

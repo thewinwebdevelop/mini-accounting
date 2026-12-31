@@ -1,5 +1,7 @@
 "use strict";
 
+const { isDeepStrictEqual } = require("node:util");
+
 const {
   createLineWorkflowStore
 } = require('./line-workflow-store.logic.js');
@@ -470,7 +472,8 @@ function createLineWorkflowController(o) {
       }
       if (b.confirmedRevision === undefined) {
         const current = (await templates()).find(t => t.templateId === b.templateSnapshot.templateId);
-        if (!current || current.active === false || JSON.stringify(current) !== JSON.stringify(b.templateSnapshot)) fail(409, 'Workflow เปลี่ยนแล้ว กรุณาเริ่มรายการใหม่');
+        // Compare the persisted JSON shape. JSONB reorders object keys, but step order matters.
+        if (!current || current.active === false || !isDeepStrictEqual(JSON.parse(JSON.stringify(current)), b.templateSnapshot)) fail(409, 'Workflow เปลี่ยนแล้ว กรุณาเริ่มรายการใหม่');
         const context = buildReviewedWorkflowContext({
           edits: b.reviewedContext || {}
         });
