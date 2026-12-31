@@ -99,10 +99,10 @@ function safeImagePath(objectPath) {
 function imageExtension(file = {}) {
   const contentType = String(file.type || "").toLowerCase();
   const originalName = String(file.originalName || "").toLowerCase();
-  const fromName = originalName.match(/\.(png|jpe?g|webp|gif)$/)?.[0];
-  const fromType = ({ "image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif" })[contentType];
+  const fromName = originalName.match(/\.(png|jpe?g|webp|gif|heic|heif|avif)$/)?.[0];
+  const fromType = ({ "image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif", "image/heic": ".heic", "image/heif": ".heif", "image/avif": ".avif" })[contentType];
   const extension = fromName || fromType;
-  if (!file.buffer?.length || ![".png", ".jpg", ".jpeg", ".webp", ".gif"].includes(extension)) throw inventoryError("INVENTORY_IMAGE_INVALID");
+  if (!file.buffer?.length || ![".png", ".jpg", ".jpeg", ".webp", ".gif", ".heic", ".heif", ".avif"].includes(extension)) throw inventoryError("INVENTORY_IMAGE_INVALID");
   return extension === ".jpeg" ? ".jpg" : extension;
 }
 

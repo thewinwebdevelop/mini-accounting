@@ -106,7 +106,17 @@ export class InventoryPage {
   async uploadImages(productId, stockSkuId) {
     await this.page.goto(`/inventory-product-detail?productId=${encodeURIComponent(productId)}`);
     await expect(this.page.locator(`#skuDetailRows [data-sku-form="${stockSkuId}"]`)).toBeVisible();
-    await this.page.locator("#productImageInput").setInputFiles({ name: "product.png", mimeType: "image/png", buffer: Buffer.from("e2e-product-image") });
+    const rejectedUpload = await this.page.request.post(`/api/inventory/products/${encodeURIComponent(productId)}/image`, {
+      multipart: { image: { name: "unsupported.bmp", mimeType: "image/bmp", buffer: Buffer.from("e2e-invalid-image") } },
+    });
+    expect(rejectedUpload.ok()).toBe(false);
+    expect((await rejectedUpload.json()).error).toContain("รองรับเฉพาะรูปภาพ");
+
+    await this.page.locator("#productImageInput").setInputFiles({ name: "unsupported.bmp", mimeType: "image/bmp", buffer: Buffer.from("e2e-invalid-image") });
+    await this.page.locator("#productImageForm").evaluate((form) => form.requestSubmit());
+    await expect(this.page.locator("#productDetailStatus")).toContainText("รองรับเฉพาะรูปภาพ");
+
+    await this.page.locator("#productImageInput").setInputFiles({ name: "product.heic", mimeType: "image/heic", buffer: Buffer.from("e2e-product-image") });
     await this.page.locator("#productImageForm").evaluate((form) => form.requestSubmit());
     await expect(this.page.locator("#productDetailStatus")).toContainText("อัปโหลดรูปสินค้าแม่แล้ว");
     const skuForm = this.page.locator(`#skuDetailRows [data-sku-form="${stockSkuId}"]`);

@@ -119,7 +119,7 @@ window.addEventListener("DOMContentLoaded", () => {
             : `<div class="sku-image-preview image-placeholder" aria-hidden="true">IMG</div>`}
           <div class="field">
             <label for="skuImage${sku.id}">รูป Stock SKU</label>
-            <input id="skuImage${sku.id}" name="image" type="file" accept="image/png,image/jpeg,image/webp,image/gif">
+            <input id="skuImage${sku.id}" name="image" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/heic,image/heif,image/avif">
             <div class="actions">
               <button class="button secondary" type="button" data-sku-image-upload="${sku.id}">อัปโหลดรูป SKU</button>
             </div>
