@@ -12,6 +12,9 @@ const {
   buildWorkflowDocumentPayload
 } = require('./workflow-document.logic.js');
 const {
+  assertStepEvidence,
+  evidenceHeading,
+  evidenceIdsForStep,
   evidenceKeyForStep,
   payloadForStep
 } = require('./line-workflow-review.logic.js');
@@ -269,7 +272,9 @@ function createLineWorkflowNativeServices(options) {
   }
   function reviewView(target, state) {
     const { payload, stored, status, rawFiles } = target;
-    const evidence = Object.values(payload.evidenceFiles || {}).flat().map(f => f?.originalName || f?.storedName).filter(Boolean);
+    const evidence = Object.entries(payload.evidenceFiles || {}).flatMap(([key, files]) => (files || []).map(f => ({
+      name: f?.originalName || f?.storedName, heading: evidenceHeading(target.kind, key)
+    }))).filter(f => f.name);
     const at = state.steps.findIndex(s => s.documentNo === target.no);
     return {
       ...approvalView(target),
@@ -284,7 +289,7 @@ function createLineWorkflowNativeServices(options) {
       ...present(stored, ['updatedAt']),
       totals: payload.totals,
       lines: (payload.expenseLines || payload.lines || []).map(l => present(l, ['description', 'category', 'quantity', 'unitCost', 'amountBeforeVat', 'vatAmount', 'withholdingTax', 'lineTotal', 'netPayment'])),
-      evidence: evidence.length ? evidence : rawFiles.map(f => f?.name || f?.storedName).filter(Boolean)
+      evidence: evidence.length ? evidence : rawFiles.map(f => ({ name: f?.name || f?.storedName })).filter(f => f.name)
     };
   }
   async function reviewOf(batch, documentNo) {
@@ -322,7 +327,7 @@ function createLineWorkflowNativeServices(options) {
     delete data.evidenceFiles;
     await validateStock(data.lines || data.expenseLines || []);
     const uploads = [];
-    for (const id of batch.evidenceIds) {
+    for (const id of evidenceIdsForStep(batch, step.stepId)) {
       const item = await intakeStore.getForUser(id, batch.lineUserId);
       const f = await intakeStore.readOriginal(item);
       uploads.push({
@@ -381,6 +386,23 @@ function createLineWorkflowNativeServices(options) {
       if (!file || file.sha256 !== expected) reject(409, CHANGED);
       return { documentNo: target.no, fileName, sha256: file.sha256, dataBase64: file.bytes.toString('base64') };
     },
+    // Runs a change to the batch's files while no step is being prepared. A step
+    // that already has a document keeps the files that document was made with.
+    async withOpenSteps({
+      batch: { id },
+      work
+    }) {
+      return perBatch({ id }, async () => {
+        const batch = await store.get(id);
+        const state = await progress(batch);
+        if (state) {
+          assertOpen(state);
+          assertDocumentAccess(actor, state.tx, ACTIONS.DOCUMENT_EDIT);
+          if (state.tx.completedAt) reject(409, 'Workflow นี้ปิดแล้ว เพิ่มไฟล์ไม่ได้');
+        }
+        return work({ batch, lockedStepIds: (state?.steps || []).filter(s => s.documentNo).map(s => s.stepId) });
+      });
+    },
     // Fills the current step from the confirmed invoice and submits it, which
     // renders its PDF. Repeating returns the same document.
     async prepareStep({
@@ -412,6 +434,7 @@ function createLineWorkflowNativeServices(options) {
             reject(400, `${e.message}\nให้เจ้าของยืนยันรายการของเอกสารนี้ แล้วส่งเป็น changes.lines`);
           }
           assertValidStep(kind, data);
+          assertStepEvidence(batch, step);
           if (paysRequester(kind, templateId) && !data.requesterName?.trim()) reject(400, 'ระบุผู้เบิกก่อนสร้างใบสำคัญจ่าย');
           const carried = carriedContext(partial, kind);
           if (Object.keys(carried).length) await store.reviseContext({ id, actor, changes: carried });

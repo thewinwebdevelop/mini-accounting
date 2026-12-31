@@ -485,6 +485,9 @@ test("expense MCP runs the whole loop, approves only the reviewed version and su
   // The company settings live in the cloud only. Every PDF must be rendered with them.
   const company={legalName:"หจก. ทดสอบ คลาวด์",taxId:"0503500000001",branch:"สำนักงานใหญ่",address:"1 ถนนทดสอบ เชียงใหม่"};
   cloudState.companySettings=[{setting_key:"default",legal_name:company.legalName,tax_id:company.taxId,branch:company.branch,address:company.address}];
+  // Bytes after the PNG end marker keep the synthetic files distinct.
+  const synthetic=n=>Buffer.concat([Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=","base64"),Buffer.from([n])]).toString("base64");
+  const storedFiles=doc=>Object.values(cloudState.documents.get(stableSourceKey("document",`${doc.documentKind}:${doc.documentNo}`)).payload.evidenceFiles||{}).flat().map(x=>x.originalName);
   const isPdf=async(doc,app,p)=>{
     expect(cloudState.documents.get(stableSourceKey("document",`${doc.documentKind}:${doc.documentNo}`)).payload.company).toMatchObject(company);
     for(const {fileName,sha256} of doc.pdfFiles){
@@ -507,8 +510,9 @@ test("expense MCP runs the whole loop, approves only the reviewed version and su
     const imported=await call({action:"import",templateId:"director_expense_transfer",extraction:{fields:{accountingMonth:"2026-12",expenseDate:"2026-12-01",
       documentNo:"CLOUD-LOOP-1",vendorName:"Shop",description:"Office paper",requesterName:"Owner",businessPurpose:"Office"},
       lines:[{description:"Paper",quantity:"1",unitCost:"100",amountBeforeVat:"100",vatAmount:"7"}]},
-      files:[{name:"invoice.png",dataBase64:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}]});
+      files:[{name:"invoice.png",evidenceType:"receipt",evidenceSteps:[1],dataBase64:synthetic(1)},{name:"driver-slip.png",evidenceType:"vendorPaymentSlip",evidenceSteps:[2],dataBase64:synthetic(2)}]});
     batchId=imported.batchId;
+    expect(imported.evidence.map(x=>x.steps)).toEqual([[1],[2]]);
     const draft=await call({action:"draft",revision:imported.revision,documentNo:"CLOUD-LOOP-1",confirmManual:true});
     transactionNo=draft.transactionNo;
     no=draft.steps[0].documentNo;
@@ -558,6 +562,7 @@ test("expense MCP runs the whole loop, approves only the reviewed version and su
     expect(approved).toMatchObject({approved:{documentNo:no,status:"completed",alreadyApproved:false},completedSteps:1,nextAction:"ask_owner_approval"});
     receipt=approved.document;
     expect(receipt).toMatchObject({documentKind:"substitute_receipt",status:"pending_approval",netPayment:"107.00",canApprove:true});
+    expect([storedFiles({documentKind:"expense_request",documentNo:no}),storedFiles(receipt)]).toEqual([["invoice.png"],["driver-slip.png"]]);
     const payload=documents.get(key).payload;
     expect(payload).toMatchObject({status:"completed",totals:{grossAmount:"107.00",netPayment:"107.00"}});
     expect(payload.statusHistory.filter(h=>h.toStatus==="approved")).toMatchObject([{via:"mcp",actorUserId:"owner-1",reviewToken:revised.reviewToken}]);
@@ -579,8 +584,15 @@ test("expense MCP runs the whole loop, approves only the reviewed version and su
     const again=(await on({action:"review"})).document;
     expect(again.reviewToken).toBe(receipt.reviewToken);
     await isPdf(again,restarted,next);
-    const voucher=await on(approveBody(receipt));
-    expect(voucher.continueError).toBeUndefined();
+    // No file was assigned to the voucher, so it waits for the refund slip.
+    const waiting=await on(approveBody(receipt));
+    expect(waiting).toMatchObject({completedSteps:2,nextAction:"prepare_step",currentStep:{status:"not_started"}});
+    expect(waiting.document).toBeUndefined();
+    expect(waiting.continueError).toBeUndefined();
+    const added=await on({action:"evidence",files:[{name:"refund-slip.png",evidenceType:"reimbursementSlip",evidenceSteps:[3],dataBase64:synthetic(3)}]});
+    expect(added.evidenceByStep.map(x=>x.files.map(y=>y.name))).toEqual([["invoice.png"],["driver-slip.png"],["refund-slip.png"]]);
+    const voucher=await on({action:"prepare"});
+    expect(storedFiles(voucher.document)).toEqual(["refund-slip.png"]);
     await isPdf(voucher.document,restarted,next);
     expect(voucher.document).toMatchObject({documentKind:"payment_voucher",status:"pending_approval",payeeName:"Owner",expenseVendorName:"Real Shop"});
     const end=await on(approveBody(voucher.document));

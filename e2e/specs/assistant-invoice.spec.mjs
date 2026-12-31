@@ -314,6 +314,62 @@ test('assistant import files each evidence in its own category on the expense fo
   await expect(page.locator('[data-evidence-card="fullTaxInvoice"] [data-upload-count]')).toHaveText('0 ไฟล์');
 });
 
+test('each step on the web keeps only the files assigned to it', async ({ ownerPage: page, localApp }) => {
+  const send = data => page.request.post('/api/expense-assistant', { headers: { 'x-expense-key': localApp.expenseKey }, data });
+  const call = async data => { const r = await send(data); expect(r.status(), await r.text()).toBe(200); return r.json(); };
+  // Bytes after the PNG end marker keep the synthetic files distinct.
+  const file = (name, n, evidenceType, evidenceSteps) => ({ name, evidenceType, evidenceSteps, dataBase64: Buffer.concat([png, Buffer.from([n])]).toString('base64') });
+  const imported = await call({ action: 'import', templateId: 'director_expense_transfer',
+    extraction: { ...extraction, fields: { ...extraction.fields, documentNo: 'STEP-FILES' } }, files: [file('receipt.png', 1, 'receipt', [1])] });
+  const { batchId } = imported;
+
+  // Every step at once is refused while the substitute receipt has no evidence, and nothing is confirmed.
+  await page.goto('/line-workflow-review?batchId=' + batchId);
+  await expect(page.locator('[name=documentNo]')).toHaveValue('STEP-FILES');
+  await page.locator('#automatic').click();
+  await expect(page.locator('[data-status]')).toContainText('ขั้น 2 ใบรับรองแทนใบเสร็จต้องมีหลักฐาน');
+  await page.reload();
+  const { batch } = await page.request.get('/api/line-workflow-batches/' + batchId).then(r => r.json());
+  expect(batch.confirmedRevision).toBeUndefined();
+
+  const { transactionNo } = await call({ action: 'draft', documentNo: 'STEP-FILES', batchId, revision: batch.revision, confirmManual: true });
+  const { document: first } = await call({ action: 'prepare', batchId });
+  await page.goto(`/expense-request?requestNo=${first.documentNo}`);
+  await page.reload();
+  await expect(page.locator('[data-evidence-card="receipt"] [data-file-list]')).toContainText('A1_receipt');
+  const approve = async path => {
+    for (const action of ['approve', 'complete']) {
+      const r = await page.request.post(`/api/${path}/${action}`, { data: {} });
+      expect(r.ok(), await r.text()).toBe(true);
+    }
+  };
+  await approve(`expense-requests/${first.documentNo}`);
+  const added = await call({ action: 'evidence', batchId, files: [file('driver-slip.png', 2, 'vendorPaymentSlip', [2]), file('refund.png', 3, 'reimbursementSlip', [3])] });
+
+  // Step 2 is filled on the web instead: the form attaches the same single file.
+  const receiptStep = added.steps[1];
+  await page.goto(`/substitute-receipt?transactionNo=${transactionNo}&workflowTemplateId=director_expense_transfer&receiptType=general_expense&workflowStepId=${receiptStep.stepId}`);
+  await expect(page.locator('[data-invoice-evidence-note]')).toContainText('1 ไฟล์');
+  await page.locator('#saveDraft').click();
+  await expect(page.locator('#substituteReceiptStatus')).toContainText('บันทึกแบบร่าง');
+  await page.reload();
+  const { steps } = await call({ action: 'status', batchId });
+  await page.goto(`/substitute-receipt?receiptNo=${steps[1].documentNo}`);
+  await page.reload();
+  await expect(page.locator('body')).toContainText('B1_payment-slip_001.png');
+  await expect(page.locator('body')).not.toContainText('B4_other-evidence');
+  const second = (await call({ action: 'prepare', batchId })).document;
+  expect(second.evidence).toEqual([{ name: 'driver-slip.png', heading: 'B1 สลิป/Statement/หลักฐานชำระเงิน' }]);
+
+  // The voucher gets only the refund slip.
+  await approve(`substitute-receipts/${second.documentNo}`);
+  const third = (await call({ action: 'prepare', batchId })).document;
+  expect(third.evidence.map(x => x.name)).toEqual(['refund.png']);
+  await page.goto(`/workflow-document?documentKind=payment_voucher&documentNo=${third.documentNo}`);
+  await page.reload();
+  await expect(page.locator('#existingEvidenceFiles a')).toHaveText(['reimbursementslip_001.png']);
+});
+
 test('expense MCP imports the same bill again only after its workflow is cancelled', async ({ ownerPage: page, localApp }) => {
   test.setTimeout(120000);
   const post = data => page.request.post('/api/expense-assistant', { headers: { 'x-expense-key': localApp.expenseKey }, data });

@@ -3,12 +3,40 @@
 const {
   randomUUID
 } = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
 const fail = (statusCode, message) => {
   throw Object.assign(new Error(message), {
     statusCode,
     code: 'LINE_WORKFLOW_STATE_ERROR'
   });
 };
+// Puts files on workflow steps and returns the changed fields. A file is known by
+// its content, so sending it again replaces its category and steps. Steps in
+// lockedStepIds already have a document: what is on them stays, nothing is added.
+function placeEvidence(b, { files, lockedStepIds = [], maxFiles }) {
+  if (!['needs_review', 'ready', 'manual'].includes(b.state)) fail(409, 'รายการนี้เพิ่มไฟล์ไม่ได้ในสถานะปัจจุบัน');
+  const all = b.templateSnapshot.documentSteps.map(s => s.stepId);
+  const evidenceIds = [...b.evidenceIds];
+  const evidenceHashes = [...b.evidenceHashes || []];
+  const evidenceTypes = { ...b.evidenceTypes };
+  const evidenceSteps = { ...b.evidenceSteps };
+  for (const f of files) {
+    const at = evidenceHashes.indexOf(f.hash);
+    const id = at < 0 ? f.evidenceId : evidenceIds[at];
+    const locked = at < 0 ? [] : (evidenceSteps[id] || all).filter(s => lockedStepIds.includes(s));
+    const refused = f.stepIds.filter(s => lockedStepIds.includes(s) && !locked.includes(s)).map(s => all.indexOf(s) + 1);
+    if (refused.length) fail(409, `ขั้น ${refused.join(', ')} มีเอกสารแล้ว เพิ่มไฟล์ผ่านคำสั่งนี้ไม่ได้ ให้แก้หลักฐานของเอกสารนั้นบนหน้าเว็บ`);
+    if (locked.length && f.evidenceType !== (evidenceTypes[id] || 'receipt')) fail(409, 'ไฟล์นี้อยู่ในเอกสารที่สร้างแล้ว เปลี่ยนประเภทหลักฐานไม่ได้');
+    if (at < 0) {
+      if (evidenceIds.length >= maxFiles) fail(400, 'เกินจำนวนไฟล์ที่รับได้');
+      evidenceIds.push(id);
+      evidenceHashes.push(f.hash);
+    }
+    evidenceTypes[id] = f.evidenceType;
+    evidenceSteps[id] = all.filter(s => locked.includes(s) || f.stepIds.includes(s));
+  }
+  return { evidenceIds, evidenceHashes, evidenceTypes, evidenceSteps };
+}
 const key = s => JSON.stringify([s.channelId, s.conversationId, s.lineUserId]);
 function transition(state, method, a) {
   state.batches ||= {};
@@ -122,8 +150,16 @@ function transition(state, method, a) {
           evidenceIds: [...b.evidenceIds, a.evidenceId],
           evidenceHashes: [...b.evidenceHashes, a.hash],
           ...(a.evidenceType ? { evidenceTypes: { ...b.evidenceTypes, [a.evidenceId]: a.evidenceType } } : {}),
+          ...(a.stepIds ? { evidenceSteps: { ...b.evidenceSteps, [a.evidenceId]: a.stepIds } } : {}),
           primaryEvidenceId: b.primaryEvidenceId || a.evidenceId
         });
+      }
+    case 'placeEvidence':
+      {
+        const b = owned(a.id, a.actor);
+        const patch = placeEvidence(b, a);
+        // Repeating the same call keeps the revision the caller already has.
+        return isDeepStrictEqual({ ...b, ...patch }, b) ? b : update(b, patch);
       }
     case 'queueScan':
       {
@@ -303,7 +339,7 @@ function transition(state, method, a) {
 }
 function bindStore(invoke) {
   const store = {};
-  for (const method of ['get', 'queueScan', 'nextJob', 'appendEvidence', 'findActive', 'findByTransaction', 'findExpenseInvoices', 'findAssistantImport', 'beginAssistantImport', 'begin', 'update', 'confirm', 'reviseContext', 'acceptEvent', 'finishEvent', 'claimJob', 'checkpoint', 'renew', 'progress', 'finishJob', 'failJob', 'resume']) store[method] = a => invoke(method, a);
+  for (const method of ['get', 'queueScan', 'nextJob', 'appendEvidence', 'findActive', 'findByTransaction', 'findExpenseInvoices', 'findAssistantImport', 'beginAssistantImport', 'begin', 'update', 'confirm', 'reviseContext', 'placeEvidence', 'acceptEvent', 'finishEvent', 'claimJob', 'checkpoint', 'renew', 'progress', 'finishJob', 'failJob', 'resume']) store[method] = a => invoke(method, a);
   store.get = id => invoke('get', typeof id === 'string' ? {
     id
   } : id);
@@ -319,5 +355,6 @@ function bindStore(invoke) {
 }
 module.exports = {
   transition,
+  placeEvidence,
   bindStore
 };

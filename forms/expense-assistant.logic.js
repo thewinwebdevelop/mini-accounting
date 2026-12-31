@@ -1,6 +1,6 @@
 "use strict";
 const {createHash,timingSafeEqual} = require("node:crypto");
-const {buildReviewedWorkflowContext,validateReviewedWorkflowContext} = require("./line-workflow-review.logic.js");
+const {buildReviewedWorkflowContext,validateReviewedWorkflowContext,evidenceIdsForStep,evidenceKeyForStep,evidenceHeading} = require("./line-workflow-review.logic.js");
 const {getDocumentTypeDefinition} = require("./workflow.logic.js");
 const {paysRequester} = require("./expense-step.logic.js");
 const {EVIDENCE_LABELS,getEvidenceRef} = require("./expense-request.logic.js");
@@ -42,6 +42,14 @@ function matchesExpenseKey(key,expected) {
     timingSafeEqual(createHash("sha256").update(key).digest(),Buffer.from(expected,"hex"));
 }
 
+// What each step's document gets when it is created, for checking before its PDF exists.
+function evidenceByStep({batch:b,files}) {
+  return b.templateSnapshot.documentSteps.map((s,i)=>({step:i+1,documentKind:s.documentKind,
+    documentName:getDocumentTypeDefinition(s.documentKind)?.label || s.documentKind,
+    files:evidenceIdsForStep(b,s.stepId).map(id=>({name:files.find(f=>f.id===id)?.name,
+      heading:evidenceHeading(s.documentKind,evidenceKeyForStep(b,id,s.documentKind))}))}));
+}
+
 function summary(view) {
   const {batch:b,edits} = view;
   const context = buildReviewedWorkflowContext({edits});
@@ -53,8 +61,9 @@ function summary(view) {
     warnings:b.extractedContext?.warnings,errors,files:view.files.map(f=>f.name),
     evidence:view.files.map(f=>{
       const evidenceType = b.evidenceTypes?.[f.id] || "receipt";
-      return {name:f.name,evidenceType,ref:getEvidenceRef(evidenceType),label:EVIDENCE_LABELS[evidenceType]};
-    }),
+      return {name:f.name,evidenceType,ref:getEvidenceRef(evidenceType),label:EVIDENCE_LABELS[evidenceType],
+        steps:b.templateSnapshot.documentSteps.flatMap((s,i)=>evidenceIdsForStep(b,s.stepId).includes(f.id) ? [i+1] : [])};
+    }),evidenceByStep:evidenceByStep(view),
     reviewUrl:"/line-workflow-review?batchId="+b.id,workflowUrl:view.workflowUrl,
     transactionNo:b.transactionNo,steps:b.steps,error:b.error};
 }
@@ -73,10 +82,17 @@ const STEP_ACTIONS = ["prepare","pdf"];
 const OWNER_ACTIONS = ["review","approve","revise","complete","sync_sheet","sync_drive"];
 const TOKEN = /^[a-f0-9]{64}$/;
 
+// The next step has no document yet and no file was assigned to it. Its evidence, such as
+// a refund slip, often exists only by now, and cannot be added once the document is made.
+const awaitsEvidence = (batch,flow) => flow.nextAction === "prepare_step" && flow.currentStep?.status === "not_started" &&
+  !evidenceIdsForStep(batch,flow.currentStep.stepId).length;
+const noEvidenceMessage = ({step,label,documentKind}) => `ขั้น ${step} ${label} ยังไม่มีไฟล์หลักฐาน ถ้ามีไฟล์ให้เพิ่มด้วย expense_add_evidence ก่อน แล้วเรียก expense_prepare_step` +
+  (documentKind === "substitute_receipt" ? " ขั้นนี้ต้องมีอย่างน้อย 1 ไฟล์" : " ถ้าขั้นนี้ไม่มีไฟล์ให้เรียก expense_prepare_step ได้เลย");
+
 async function statusView({view,workflow,actor}) {
   const flow = await workflow.native(actor).workflowStatus({batch:view.batch});
   if (!flow) return {nextAction:"review_import",nextStep:"ตรวจข้อมูลบิลกับเจ้าของ แล้วสร้างร่างแรก"};
-  return {...flow,nextStep:NEXT_MESSAGE[flow.nextAction]};
+  return {...flow,nextStep:awaitsEvidence(view.batch,flow) ? noEvidenceMessage(flow.currentStep) : NEXT_MESSAGE[flow.nextAction]};
 }
 
 // Preparing uses the restricted actor. Decisions use the real account, so its
@@ -88,7 +104,7 @@ async function stepAction({actor,approver,body,view,workflow}) {
   if (documentNo !== undefined && (typeof documentNo !== "string" || !documentNo)) reject(400,"ระบุเลขที่เอกสาร");
   const worker = workflow.native(actor);
   const owner = approver && workflow.native(approver);
-  const answer = async data => ({batchId:batch.id,...data,...(await statusView({view,workflow,actor})),workflowUrl:view.workflowUrl});
+  const answer = async data => ({batchId:batch.id,evidenceByStep:evidenceByStep(view),...data,...(await statusView({view,workflow,actor})),workflowUrl:view.workflowUrl});
   // Whether the account may approve is only known when the switch is on.
   const reviewed = doc => (owner || worker).reviewDocument({batch,documentNo:doc.documentNo});
 
@@ -114,6 +130,8 @@ async function stepAction({actor,approver,body,view,workflow}) {
     // and the status shows where to continue.
     const result = {approved};
     try {
+      const flow = await worker.workflowStatus({batch});
+      if (awaitsEvidence(batch,flow)) return answer(result);
       const doc = await worker.prepareStep({batch});
       if (doc) result.document = await reviewed(doc);
       else if (!(await worker.workflowStatus({batch})).completedAt) await owner.completeWorkflow({batch});
@@ -183,16 +201,23 @@ async function expenseAssistant({actor,body,workflow,templates,profile,approver}
       return {existing:true,batchId:other.id,state:other.state,transactionNo:other.transactionNo,
         reviewUrl:"/line-workflow-review?batchId="+other.id,warning:"เลขบิลซ้ำ ตรวจผู้ขายและชุดเดิมก่อนดำเนินการ"};
     }
-    const view = await workflow.importAssistant({actor,body:{requestId,templateId,extraction,files}});
+    const view = await workflow.importAssistant({actor,body:{requestId,templateId,extraction,files}}).catch(error=>{
+      if (error.statusCode !== 409 || !own || own.state === "collecting") throw error;
+      reject(409,`บิลนี้นำเข้าแล้วด้วยข้อมูลหรือไฟล์ที่ไม่ตรงกับครั้งนี้ ชุดเดิมคือ batchId ${own.id} ตรวจด้วย expense_status หากต้องเพิ่มไฟล์หรือเปลี่ยนขั้นของไฟล์ให้ใช้ expense_add_evidence`);
+    });
     return {...summary(view),...(restartedFrom && {restartedFrom})};
   }
   const deciding = OWNER_ACTIONS.includes(action);
-  if (!["status","draft",...STEP_ACTIONS].includes(action) && !deciding || !/^[a-f0-9-]{36}$/.test(id)) reject(400,"คำสั่งไม่ถูกต้อง");
+  if (!["status","draft","evidence",...STEP_ACTIONS].includes(action) && !deciding || !/^[a-f0-9-]{36}$/.test(id)) reject(400,"คำสั่งไม่ถูกต้อง");
   if (deciding && !approver) reject(404,"ระบบยังไม่ได้เปิดการอนุมัติเอกสารผ่าน MCP");
   const view = await lookup(id);
   const b = view.batch;
   if (b.source !== "assistant" || b.ownerUserId !== actor.userId || !allowed(b.templateSnapshot)) reject(403,"ไม่มีสิทธิ์");
   if (action==="status") return {...summary(view),...(await statusView({view,workflow,actor}))};
+  if (action==="evidence") {
+    const added = await workflow.addEvidence({id,actor,files:body.files});
+    return {...summary(added),...(await statusView({view:added,workflow,actor}))};
+  }
   if (deciding || STEP_ACTIONS.includes(action)) return stepAction({actor,approver,body,view,workflow});
   if (body.confirmManual !== true || b.revision !== body.revision || b.confirmedRevision !== undefined ||
       !["needs_review","ready"].includes(b.state) || body.documentNo !== view.edits.documentNo)
