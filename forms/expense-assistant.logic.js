@@ -3,6 +3,7 @@ const {createHash,timingSafeEqual} = require("node:crypto");
 const {buildReviewedWorkflowContext,validateReviewedWorkflowContext} = require("./line-workflow-review.logic.js");
 const {getDocumentTypeDefinition} = require("./workflow.logic.js");
 const {paysRequester} = require("./expense-step.logic.js");
+const {EVIDENCE_LABELS,getEvidenceRef} = require("./expense-request.logic.js");
 
 const allowed = t => /^(director|outsource)_expense_(cash|transfer)$/.test(t?.templateId) &&
   t.documentSteps?.[0]?.documentKind === "expense_request" &&
@@ -50,6 +51,10 @@ function summary(view) {
     businessPurpose:edits.businessPurpose,requesterName:edits.requesterName,
     netPayment:(context.lines.reduce((n,l)=>n+Math.round(Number(l.netPayment)*100),0)/100).toFixed(2),
     warnings:b.extractedContext?.warnings,errors,files:view.files.map(f=>f.name),
+    evidence:view.files.map(f=>{
+      const evidenceType = b.evidenceTypes?.[f.id] || "receipt";
+      return {name:f.name,evidenceType,ref:getEvidenceRef(evidenceType),label:EVIDENCE_LABELS[evidenceType]};
+    }),
     reviewUrl:"/line-workflow-review?batchId="+b.id,workflowUrl:view.workflowUrl,
     transactionNo:b.transactionNo,steps:b.steps,error:b.error};
 }

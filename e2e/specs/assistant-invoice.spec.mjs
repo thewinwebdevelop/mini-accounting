@@ -284,3 +284,31 @@ test('expense MCP import opens an owned review and creates only a manual draft',
   await expect(page.locator('#progress')).toContainText('แบบร่าง');
   expect((await call(data).then(res=>res.json())).transactionNo).toBe(result.transactionNo);
 });
+
+test('assistant import files each evidence in its own category on the expense form', async ({ ownerPage: page }) => {
+  const wanted = [['receipt', 'A1_receipt'], ['otherEvidence', 'A6_other-evidence'], ['businessEvidence', 'A5_business-evidence'], ['vendorPaymentSlip', 'A3_vendor-payment-slip'], ['reimbursementSlip', 'A4_reimbursement-slip']];
+  const data = {
+    requestId: crypto.randomUUID(),
+    templateId: 'director_expense_transfer',
+    extraction: { ...extraction, fields: { ...extraction.fields, documentNo: 'COW-EVIDENCE' } },
+    // Bytes after the PNG end marker keep the synthetic files distinct.
+    files: wanted.map(([evidenceType], i) => ({ name: `${evidenceType}.png`, evidenceType, dataBase64: Buffer.concat([png, Buffer.from([i])]).toString('base64') }))
+  };
+  const bad = await page.request.post('/api/assistant-invoice-imports', { data: { ...data, files: [{ ...data.files[0], evidenceType: 'unknown' }] } });
+  expect(bad.status()).toBe(400);
+  const response = await page.request.post('/api/assistant-invoice-imports', { data });
+  expect(response.ok(), await response.text()).toBe(true);
+  const { batch } = await response.json();
+  await page.goto('/line-workflow-review?batchId=' + batch.id);
+  await page.getByRole('button', { name: 'ยืนยันและดำเนินการเอง', exact: true }).click();
+  await expect(page.locator('[data-status]')).toContainText('ดำเนินการเอง', { timeout: 30000 });
+  const b = (await page.request.get(`/api/line-workflow-batches/${batch.id}`).then(r => r.json())).batch;
+  await page.goto(`/expense-request?requestNo=${b.steps[0].documentNo}&transactionNo=${b.transactionNo}&workflowStepId=${b.steps[0].stepId}`);
+  await page.reload();
+  for (const [key, stored] of wanted) {
+    const card = page.locator(`[data-evidence-card="${key}"]`);
+    await expect(card.locator('[data-upload-count]')).toHaveText('1 ไฟล์');
+    await expect(card.locator('[data-file-list]')).toContainText(stored);
+  }
+  await expect(page.locator('[data-evidence-card="fullTaxInvoice"] [data-upload-count]')).toHaveText('0 ไฟล์');
+});
