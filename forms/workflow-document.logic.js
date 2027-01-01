@@ -386,6 +386,11 @@ function buildWorkflowDocumentPayload(data = {}, options = {}) {
     submittedBy: cleanText(data.submittedBy),
     approvedAt: cleanText(data.approvedAt),
     approvedBy: cleanText(data.approvedBy),
+    approverSnapshot: data.approverSnapshot ? {
+      userId: cleanText(data.approverSnapshot.userId),
+      name: cleanText(data.approverSnapshot.name),
+      position: cleanText(data.approverSnapshot.position),
+    } : undefined,
     completedAt: cleanText(data.completedAt),
     completedBy: cleanText(data.completedBy),
     company: data.company ? {

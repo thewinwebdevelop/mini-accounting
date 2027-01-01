@@ -7,7 +7,7 @@ from reportlab.lib.units import mm
 from reportlab.platypus import Paragraph, Spacer
 
 from pdf_common import (
-    document_header, detail_grid, totals_table, signature_table as shared_signatures,
+    document_header, detail_grid, totals_table, signature_table as shared_signatures, approver_role,
     amount,
     baht,
     build_audit_packet_with_annexes,
@@ -25,7 +25,7 @@ from substitute_receipt_pdf import build_substitute_receipt_outputs
 def signature_table(payload):
     return shared_signatures([
         ("ผู้ขอเบิก", payload.get("requesterName")),
-        ("ผู้ตรวจเอกสารบัญชี", ""), ("ผู้อนุมัติ", ""), ("ผู้จ่ายเงิน", ""),
+        ("ผู้ตรวจเอกสารบัญชี", ""), approver_role(payload), ("ผู้จ่ายเงิน", ""),
     ], compact=True)
 
 

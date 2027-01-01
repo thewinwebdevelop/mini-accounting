@@ -333,8 +333,18 @@ def signature_cell(role, name="", compact=False):
     ]
 
 
+def approver_role(payload):
+    """The approver locked at approval. Blank on documents approved without one."""
+    snapshot = payload.get("approverSnapshot") or {}
+    return ("ผู้อนุมัติ", snapshot.get("name"), snapshot.get("position"))
+
+
 def signature_table(roles, width=182 * mm, preparer_position=False, preparer_position_value="", compact=False):
-    cells = [signature_cell(role, name, compact=compact) for role, name in roles]
+    """Each role is (role, name) or (role, name, position)."""
+    cells = [signature_cell(role, name, compact=compact) for role, name, *_ in roles]
+    for cell, (_, _, *position) in zip(cells, roles):
+        if position and position[0]:
+            cell.append(paragraph(f"ตำแหน่ง: {position[0]}", "DocCaptionCenter"))
     if preparer_position:
         position = text(preparer_position_value, "")
         cells[0].append(paragraph(f"ตำแหน่ง: {position}" if position else "ตำแหน่ง........................................", "DocCaptionCenter"))

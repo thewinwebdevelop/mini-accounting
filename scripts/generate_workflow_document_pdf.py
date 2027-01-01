@@ -8,7 +8,7 @@ from reportlab.lib.units import mm
 from reportlab.platypus import Spacer
 
 from pdf_common import (
-    document_header, detail_grid, totals_table, signature_table,
+    document_header, detail_grid, totals_table, signature_table, approver_role,
     build_doc,
     amount,
     baht,
@@ -36,7 +36,7 @@ def document_title(payload):
 
 
 def _signature_table(payload, stock_cost_settlement):
-    roles = [("ผู้จัดทำ", payload.get("requesterName")), ("ผู้อนุมัติ", "")]
+    roles = [("ผู้จัดทำ", payload.get("requesterName")), approver_role(payload)]
     if stock_cost_settlement:
         roles.append(("ผู้รับเงิน", payload.get("payeeName")))
     return signature_table(roles, compact=bool(payload.get("transferProof")))

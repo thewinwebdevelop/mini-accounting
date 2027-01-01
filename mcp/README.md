@@ -69,6 +69,7 @@ Rules the backend enforces:
 - `reviewToken` covers the stored document and the exact bytes of its PDFs. Any change returns 409 and stores nothing. A document without a rendered form PDF cannot be approved.
 - Repeating a successful call changes nothing. If the approval was stored but the next step failed, the response has `approved` and `continueError`.
 - The status history records `via: "mcp"`, the account id and the reviewToken. approvedBy ends with "(ผ่าน AI/MCP)".
+- When the owner has named approvers in /company-settings for an expense request, substitute receipt or payment voucher, EXPENSE_MCP_OWNER must be one of them on that date. Otherwise the review has `canApprove: false` with the reason in `approvalBlocked`, and the approval returns 403. The name and position printed on the document are stored in `approverSnapshot` at approval and never change afterwards; approvedBy stays the account name.
 - Completing through MCP never syncs Google, even when the template has syncGoogleDrive on. The web still follows that setting.
 - Only manual-mode expense batches imported by the same account are covered. Stock documents, cancellation, evidence of existing documents and payment stay on the web.
 

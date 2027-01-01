@@ -101,6 +101,38 @@ class WorkflowDocumentPdfTests(unittest.TestCase):
                 self.assertIn("ผู้ขายตามใบกำกับภาษี", extracted)
                 self.assertNotIn("ผู้ขาย/ผู้ให้บริการ", extracted)
 
+    def test_approver_prints_only_the_name_and_position_locked_at_approval(self):
+        snapshot = {"userId": "account-7", "name": "สมชาย ทดสอบ", "position": "ผู้จัดการทดสอบ"}
+        payload = {"documentKind": "payment_voucher", "requesterName": "ผู้จัดทำทดสอบ", "approvedBy": "LINE name",
+                   "lines": [{"description": "x", "quantity": 1, "unitCost": "10.00", "lineTotal": "10.00"}], "totals": {"grossAmount": "10.00"}}
+        named = self.pdf_text({**payload, "approverSnapshot": snapshot})
+        self.assertIn("(สมชาย ทดสอบ)", named)
+        self.assertIn("ตำแหน่ง: ผู้จัดการทดสอบ", named)
+        blank = self.pdf_text(payload)
+        self.assertNotIn("ตำแหน่ง:", blank)
+        # The signature and date lines stay empty for a hand-written signature.
+        date_line = "วันที่ ........../........../.........."
+        self.assertIn(date_line, blank)
+        self.assertEqual(named.count(date_line), blank.count(date_line))
+        for text in (named, blank):
+            self.assertNotIn("LINE name", text)
+            self.assertNotIn("account-7", text)
+
+    def test_every_governed_document_prints_the_approver(self):
+        import generate_expense_pdfs
+        import substitute_receipt_pdf
+        payload = {"requesterName": "ผู้ขอทดสอบ", "lines": [], "totals": {"grossAmount": "10.00"},
+                   "approverSnapshot": {"userId": "account-7", "name": "สมชาย ทดสอบ", "position": "ผู้จัดการทดสอบ"}}
+        for build in (generate_expense_pdfs.build_reimbursement_outputs, substitute_receipt_pdf.build_substitute_receipt_outputs):
+            with self.subTest(build.__name__), tempfile.TemporaryDirectory() as folder:
+                raw = Path(folder) / "raw"
+                raw.mkdir()
+                build(payload, Path(folder), raw)
+                text = "".join(page.extract_text() for page in PdfReader(str(next(Path(folder).glob("01_*.pdf")))).pages)
+                self.assertIn("(สมชาย ทดสอบ)", text)
+                self.assertIn("ตำแหน่ง: ผู้จัดการทดสอบ", text)
+                self.assertNotIn("account-7", text)
+
     def test_preparer_signature_prints_the_requester_name(self):
         for kind in DOCUMENT_KIND_LABELS:
             with self.subTest(kind=kind):

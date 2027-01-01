@@ -401,6 +401,33 @@ test("approval is off by default on both sides and needs an approving role",{tim
   }
 });
 
+test("MCP approves only for a named approver and stores the real name",{timeout:60000},async t=>{
+  const {createDocumentApprovers}=require("../forms/document-approver.logic.js");
+  const f=await approvalFixture(t,{role:"owner"});
+  const d=await f.draft("NAMED-1");
+  await f.submit(d.no);
+  const call=await f.client({SWEET_HOUSE_MCP_APPROVE:"1"});
+  const user=userId=>({userId,displayName:userId,status:"active",role:"owner"});
+  const approvers=createDocumentApprovers({rootDir:f.root,directory:{listUsers:()=>[],listPositions:()=>[],getUser:user}});
+  const add=(revision,userId,name)=>approvers.saveApprover(user("fixture"),{revision,approver:{userId,name,position:"Test position",documentKinds:["expense_request"],startDate:"2026-01-01",endDate:""}});
+  const review=async()=>(await call("expense_review_document",{batchId:d.batchId})).document;
+  const approve=r=>call("expense_approve_step",{batchId:d.batchId,documentNo:d.no,reviewToken:r.reviewToken,netPayment:r.netPayment,confirmApproval:true});
+
+  await add(0,"mock-other-approver","Other Person");
+  const blocked=await review();
+  assert.equal(blocked.canApprove,false);
+  assert.match(blocked.approvalBlocked,/ไม่ใช่ผู้มีสิทธิ์อนุมัติ/);
+  assert.match((await approve(blocked)).error,/ปฏิเสธสิทธิ์/);
+  assert.equal((await f.stored(d.no)).status,"pending_approval");
+
+  await add(1,"fixture","Real Name");
+  const allowed=await review();
+  assert.equal(allowed.canApprove,true);
+  assert.equal((await approve(allowed)).approved.status,"completed");
+  const saved=await f.stored(d.no);
+  assert.deepEqual([saved.approvedBy,saved.approverSnapshot],["Fixture Owner (ผ่าน AI/MCP)",{userId:"fixture",name:"Real Name",position:"Test position"}]);
+});
+
 test("approval binds to the reviewed version, runs once and records MCP audit",{timeout:60000},async t=>{
   const f=await approvalFixture(t,{role:"owner"});
   const d=await f.draft("APP-1");

@@ -8,7 +8,7 @@ from reportlab.lib.units import mm
 from reportlab.platypus import Spacer
 
 from pdf_common import (
-    document_header, detail_grid, totals_table, signature_table as shared_signatures,
+    document_header, detail_grid, totals_table, signature_table as shared_signatures, approver_role,
     amount,
     append_pdf,
     append_raw_annex,
@@ -84,7 +84,7 @@ def _substitute_signature_table(payload):
     prepared_by = payload.get("preparedBy") or payload.get("requesterName") or ""
     prepared_role = payload.get("preparedByRole") or payload.get("requesterRole") or ""
     return shared_signatures(
-        [("ผู้จ่ายเงิน/ผู้รับรอง", prepared_by), ("ผู้อนุมัติ", "")],
+        [("ผู้จ่ายเงิน/ผู้รับรอง", prepared_by), approver_role(payload)],
         preparer_position=bool(prepared_role),
         preparer_position_value=prepared_role,
     )

@@ -61,6 +61,11 @@ async function startUpstream({ role = "employee" } = {}) {
         }]));
       return;
     }
+    if (request.url.startsWith("/rest/v1/document_approver_revisions")) {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end("[]");
+      return;
+    }
     response.writeHead(404);
     response.end();
   });

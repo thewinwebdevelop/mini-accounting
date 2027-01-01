@@ -19,6 +19,7 @@ const {
   getGoogleDriveStatus,
   saveGoogleDriveConfig,
 } = require("./forms/google-drive.logic.js");
+const { createDocumentApprovers, createSupabaseDirectory } = require("./forms/document-approver.logic.js");
 const {
   getCompanySettings,
   saveCompanySettings,
@@ -285,6 +286,15 @@ const authMode = String(runtimeEnv.SWEET_HOUSE_AUTH_MODE || "disabled").trim().t
 const sessionAuthMode = authMode === "line" || authMode === "mock";
 const mockAuthConfig = parseMockAuthConfig(process.env);
 const mockProfileStore = mockAuthConfig.enabled ? buildMockProfileStore(mockAuthConfig) : null;
+
+// Kept where the accounts are. Without a sign-in there is nobody to check.
+function documentApprovers() {
+  if (!sessionAuthMode) return null;
+  if (authMode === "mock") return createDocumentApprovers({ rootDir, directory: mockProfileStore });
+  const client = createSupabaseAdminClient();
+  return createDocumentApprovers({ rootDir, client, directory: createSupabaseDirectory(client) });
+}
+const authorizeApproval = async (actor, documentKind) => await documentApprovers()?.authorize(actor, documentKind) || null;
 const sessionSecret = String(runtimeEnv.SWEET_HOUSE_SESSION_SECRET || "");
 const sessionTtlSeconds = Math.max(300, Number(runtimeEnv.SWEET_HOUSE_SESSION_TTL_SECONDS || 43200));
 const cookieSecure = /^(1|true|yes)$/i.test(String(runtimeEnv.SWEET_HOUSE_COOKIE_SECURE || ""))
@@ -394,7 +404,7 @@ const lineWorkflow = createLineWorkflowController({
     }, hydrateTransaction: ensureLocalCloudWorkflowTransaction,
     persistTransaction: persistCloudWorkflowTransactionMutation, persistDocument: persistCloudDocumentMutation,
     companySettingsResolver: resolveCompanySettings, vendorResolver, inventoryCloudRepository, validateStock: assertKnownStockSkuReferences,
-    syncSheets: syncTransactionSheets, syncDrive: syncTransactionDrive }),
+    syncSheets: syncTransactionSheets, syncDrive: syncTransactionDrive, authorizeApproval }),
 });
 
 async function assertKnownStockSkuReferences(lines = []) {
@@ -876,6 +886,8 @@ async function filterOwnedDocumentList(request, records, { numberField, load }) 
 }
 
 async function bindLineOwner(request, payload, { numberField, documentKind, loadExisting }) {
+  // The printed approver is set by an approval only, never by the browser.
+  delete payload.approverSnapshot;
   if (!sessionAuthMode) return payload;
   const documentNo = String(payload?.[numberField] ?? "").trim();
   if (!documentNo) return { ...payload, ownerUserId: String(request.auth?.userId || "").trim() };
@@ -1693,6 +1705,7 @@ async function handleSubstituteReceiptApprove(receiptNo, request, response) {
     const result = await approveSubstituteReceipt({
       rootDir,
       receiptNo,
+      approverSnapshot: await authorizeApproval(request.auth, "substitute_receipt"),
       approvedBy: actorForRequest(request, payload.approvedBy),
     });
     await persistCloudDocumentMutation({
@@ -1718,6 +1731,7 @@ async function handleExpenseRequestApprove(requestNo, request, response) {
     const result = await approveExpenseRequest({
       rootDir,
       requestNo,
+      approverSnapshot: await authorizeApproval(request.auth, "expense_request"),
       approvedBy: actorForRequest(request, payload.approvedBy),
     });
     await persistCloudDocumentMutation({
@@ -2114,6 +2128,7 @@ async function handleWorkflowDocumentSubmission(request, response) {
         submittedBy: existingDocument.payload?.submittedBy ?? "",
         approvedAt: existingDocument.payload?.approvedAt ?? "",
         approvedBy: existingDocument.payload?.approvedBy ?? "",
+        approverSnapshot: existingDocument.payload?.approverSnapshot,
         completedAt: existingDocument.payload?.completedAt ?? "",
         completedBy: existingDocument.payload?.completedBy ?? "",
         ownerUserId: existingDocument.payload?.ownerUserId ?? "",
@@ -2138,6 +2153,7 @@ async function handleWorkflowDocumentSubmission(request, response) {
         submittedBy: "",
         approvedAt: "",
         approvedBy: "",
+        approverSnapshot: undefined,
         completedAt: "",
         completedBy: "",
         ownerUserId: String(request.auth?.userId || "").trim(),
@@ -2199,7 +2215,7 @@ async function handleWorkflowDocumentAction(action, documentKind, documentNo, re
     await loadReceiptWithTransaction(documentKind, documentNo, () => getWorkflowDocument(rootDir, documentKind, documentNo));
     const actions = {
       submit: () => submitWorkflowDocument({ rootDir, documentKind, documentNo, submittedBy: actorForRequest(request, body.submittedBy) }),
-      approve: () => approveWorkflowDocument({ rootDir, documentKind, documentNo, approvedBy: actorForRequest(request, body.approvedBy) }),
+      approve: async () => approveWorkflowDocument({ rootDir, documentKind, documentNo, approverSnapshot: await authorizeApproval(request.auth, documentKind), approvedBy: actorForRequest(request, body.approvedBy) }),
       reject: () => rejectWorkflowDocument({ rootDir, documentKind, documentNo, rejectedBy: actorForRequest(request, body.rejectedBy), reason: body.reason }),
     };
     const result = await actions[action]();
@@ -4661,6 +4677,23 @@ const server = createServer(async (request, response) => {
       sendJson(response, 200, await require("./forms/consignment-periods.logic.js").ledger(rootDir, loanClient, input));
     } catch (error) {
       sendJson(response, error.statusCode || 500, { error: error.statusCode ? error.message : "โหลดหรือบันทึกทะเบียนฝากขายไม่สำเร็จ" });
+    }
+    return;
+  }
+
+  // Who may approve documents, and the position list. Both are the owner's.
+  if (url.pathname === "/api/document-approvers" || (url.pathname === "/api/company-positions" && request.method === "POST")) {
+    try {
+      response.setHeader("Cache-Control", "no-store");
+      const approvers = documentApprovers();
+      if (!approvers) return sendJson(response, 404, { error: "ต้องเปิดการเข้าสู่ระบบก่อนตั้งค่าผู้มีสิทธิ์อนุมัติ" });
+      if (!["GET", "POST"].includes(request.method)) return sendJson(response, 405, {});
+      const input = request.method === "POST" ? await readJsonBody(request) : undefined;
+      sendJson(response, 200, !input ? await approvers.read(request.auth)
+        : url.pathname === "/api/company-positions" ? await approvers.addPosition(request.auth, input)
+          : await approvers.saveApprover(request.auth, input));
+    } catch (error) {
+      sendJson(response, error.statusCode || 500, { error: error.statusCode ? error.message : "โหลดหรือบันทึกผู้มีสิทธิ์อนุมัติไม่สำเร็จ" });
     }
     return;
   }
