@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 import pdfplumber
+from pypdf import PdfReader
 
 from substitute_receipt_pdf import baht_text, build_substitute_receipt_outputs
 
@@ -88,10 +89,12 @@ class SubstituteReceiptPdfTests(unittest.TestCase):
             output_paths, _ = build_substitute_receipt_outputs(payload, str(output_dir), str(raw_dir))
             with pdfplumber.open(output_paths[0]) as pdf:
                 rendered = "\n".join(page.extract_text() or "" for page in pdf.pages)
+            # pdfplumber joins text by position, and the searchable copy shares lines with the signatures.
+            in_order = "\n".join(page.extract_text() or "" for page in PdfReader(output_paths[0]).pages)
         self.assertIn("หมายเหตุเพิ่มเติม", rendered)
         self.assertIn("จ่ายเงินสด 500 บาท และโอนเงิน 2,000 บาท", rendered)
         self.assertNotIn("หมายเหตุ: -", rendered)
-        self.assertRegex(rendered, r"2026-09-04\s*ถึงวันที่\s*2026-09-04")
+        self.assertRegex(in_order, r"2026-09-04\s*ถึงวันที่\s*2026-09-04")
 
     def test_pdf_omits_vendor_address_and_payment_reference(self):
         payload = {
