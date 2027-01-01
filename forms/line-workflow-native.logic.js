@@ -39,6 +39,9 @@ const reject = (statusCode, message) => {
     statusCode
   });
 };
+// Names the files, so the reader knows what to look for and never takes the packet as complete.
+const packetProblem = ({ generated, problemFiles = [] }) => !generated ? 'สร้างไฟล์ชุดรวมเอกสารไม่สำเร็จ' :
+  `ชุดรวมเอกสารยังไม่สมบูรณ์ ไฟล์ที่มีปัญหา: ${problemFiles.map(f => `${f.name} (${[f.documentNo, f.reason].filter(Boolean).join(' ')})`).join(', ')}`;
 const APPROVAL_PENDING = ['submitted', 'pending_approval'];
 const APPROVAL_DONE = ['approved', 'received', 'completed'];
 const CANCELLED = ['cancellation_pending', 'cancelled'];
@@ -267,7 +270,8 @@ function createLineWorkflowNativeServices(options) {
         ...present(tx, ['completedAt', 'completedBy']),
         googleSheet: sheet,
         googleDrive: drive,
-        nextAction: !cancelled && !tx.completedAt && batch.mode === 'manual' && setNextAction({ batch, steps }) || nextAction({ mode: batch.mode, cancelled, completedAt: tx.completedAt, current, sheet, drive })
+        ...(tx.packet?.complete === false && { packetProblem: packetProblem(tx.packet), problemFiles: tx.packet.problemFiles }),
+        nextAction: !cancelled && !tx.completedAt && batch.mode === 'manual' && setNextAction({ batch, steps }) || nextAction({ mode: batch.mode, cancelled, completedAt: tx.completedAt, current, sheet, drive, inSet: isSet(batch) })
       }
     };
   }
@@ -516,7 +520,7 @@ function createLineWorkflowNativeServices(options) {
         if (bytes.subarray(0, 5).toString() !== '%PDF-' || !bytes.subarray(-32).includes('%%EOF'))
           reject(409, 'Workflow ปิดแล้ว แต่ไฟล์ชุดรวมเอกสารยังไม่พร้อม รอสักครู่แล้วลองใหม่ ถ้ายังไม่ได้ให้เปิดรายการนี้บนหน้าเว็บแล้วกดรีเฟรชสถานะเพื่อสร้างไฟล์');
         if (offset === undefined && bytes.length > PACKET_MAX_BYTES) reject(413, 'ไฟล์ชุดรวมเอกสารใหญ่เกินกว่าจะส่งผ่าน MCP ให้ดาวน์โหลดจากหน้าเว็บ');
-        return { transactionNo: batch.transactionNo, completedAt: state.tx.completedAt, fileName, sha256: sha256(bytes), ...filePart(bytes, offset) };
+        return { transactionNo: batch.transactionNo, completedAt: state.tx.completedAt, ...present(state.view, ['packetProblem', 'problemFiles']), fileName, sha256: sha256(bytes), ...filePart(bytes, offset) };
       });
     },
     // Runs a change to the batch's files while no step is being prepared. A step
@@ -751,6 +755,46 @@ function createLineWorkflowNativeServices(options) {
         return (await progress(batch)).view;
       });
     },
+    // Records a closed monthly set in Google without asking again. Only what is not
+    // recorded yet is done, so repeating is safe, and a failure never reopens the set.
+    async recordSet({
+      batch
+    }) {
+      return perBatch(batch, async () => {
+        let state = await progress(batch);
+        assertOpen(state);
+        assertDocumentAccess(actor, state.tx, ACTIONS.ACCOUNTING_SYNC);
+        if (!isSet(batch)) reject(409, 'ลงอัตโนมัติได้เฉพาะชุดรายเดือน');
+        if (!state.tx.completedAt) reject(409, 'ต้องปิดชุดให้เสร็จก่อนจึงจะลงได้');
+        if (state.view.googleDrive === 'synced' && state.view.googleSheet === 'synced') return { recorded: true, problems: [] };
+        const no = batch.transactionNo;
+        if (!state.tx.packet?.complete || (await logic.missingWorkflowFiles(rootDir, no)).length) {
+          const run = () => logic.refreshWorkflowTransaction({ rootDir, transactionNo: no, companySettingsResolver });
+          await run();
+          await persistTransaction(no, { retryMutation: run });
+          state = await progress(batch);
+        }
+        if (!state.tx.packet?.complete) return { recorded: false, problems: [{ target: 'files', message: packetProblem(state.tx.packet || {}) }] };
+
+        const problems = [];
+        const attempt = async (target, label, sync) => {
+          try {
+            const result = await sync(no);
+            if (result.syncStatus !== 'synced') throw Object.assign(new Error(result.message || result.error || ''), { statusCode: 409 });
+            return true;
+          } catch (e) {
+            // Provider details stay on the server.
+            console.error(`ลง ${label} ของ ${no} ไม่สำเร็จ: ${e.message}`);
+            problems.push({ target, message: /^[\u0E00-\u0E7F]/.test(e.message) ? e.message : `ลง ${label} ไม่สำเร็จ` });
+            return false;
+          }
+        };
+        // Drive first: the row in the sheet carries the link to the folder.
+        const uploaded = state.view.googleDrive !== 'synced' && await attempt('googleDrive', 'Google Drive', syncDrive);
+        if (uploaded || state.view.googleSheet !== 'synced') await attempt('googleSheet', 'Google Sheet', syncSheets);
+        return { recorded: !problems.length, problems };
+      });
+    },
     async syncWorkflow({
       batch,
       target
@@ -769,7 +813,7 @@ function createLineWorkflowNativeServices(options) {
         }
         if (result.syncStatus !== 'synced') reject(409, result.message || result.error || 'ซิงก์ไม่สำเร็จ');
         return {
-          ...present(result, ['syncStatus', 'spreadsheetUrl', 'sheetName', 'rowNumber', 'driveFolderUrl', 'syncedAt']),
+          ...present(result, ['syncStatus', 'spreadsheetUrl', 'sheetName', 'rowNumber', 'billSheetName', 'billRowCount', 'driveFolderUrl', 'syncedAt']),
           ...(await progress(batch)).view
         };
       });

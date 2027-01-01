@@ -51,6 +51,8 @@ print(json.dumps([dict(width=float(p.mediabox.width), height=float(p.mediabox.he
     const request = new ExpenseRequestPage(authenticatedPage);
     await request.open();
     await request.fill({ title: "E2E expense lifecycle", purpose: "Lifecycle fixture", vendor: "Fixture Supplies", beforeVat: "210" });
+    // Page 2 of the combined PDF is the evidence itself, so the request needs a file.
+    await authenticatedPage.locator('[name="evidence_receipt"]').setInputFiles({ name: "receipt.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAwAAAAMCAIAAADZF8uwAAAAF0lEQVR4nGNkYPjPQAgwEVQxqmgAggAAzeIBF5UyoZcAAAAASUVORK5CYII=", "base64") });
     await request.saveDraft();
     const number = (await request.detail()).requestNo;
     await request.submit();

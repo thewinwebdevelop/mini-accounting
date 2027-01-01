@@ -82,9 +82,10 @@ for i,n in enumerate(sys.argv[3:]): Image.new("RGB",(s,s),(i%250,i//250*40+90,su
   };
   const create=async(title,more={})=>ok("set_create",{templateId:"director_expense_transfer",title,accountingMonth:"2026-09",businessPurpose:"ค่าใช้จ่ายประจำเดือน",requesterName:"Owner",...more});
   let cookie;
+  const session=async()=>({cookie:cookie??=(await fetch(base+"/api/auth/mock-session",{method:"POST",headers:{origin:base}})).headers.get("set-cookie").split(";")[0]});
   // The web form sends its values as one "payload" field beside the files.
   const web=async(path,body)=>{
-    cookie??=(await fetch(base+"/api/auth/mock-session",{method:"POST",headers:{origin:base}})).headers.get("set-cookie").split(";")[0];
+    await session();
     const form=new FormData();
     if(body) form.set("payload",JSON.stringify(body));
     const r=await fetch(base+path,{...(body&&{method:"POST",body:form}),headers:{cookie,origin:base}});
@@ -96,7 +97,7 @@ for i,n in enumerate(sys.argv[3:]): Image.new("RGB",(s,s),(i%250,i//250*40+90,su
     const dir=join(root,s.payload.folderPath||s.folderPath,"raw");
     return Object.fromEntries(await Promise.all((await readdir(dir).catch(()=>[])).sort().map(async n=>[n,sha(await readFile(join(dir,n)))])));
   };
-  return {root,base,log:()=>Buffer.concat(log).toString(),key,docsKey,post,docsTeam,connect,run,ok,refused,pictures,folder,create,web,request,rawOf};
+  return {root,base,log:()=>Buffer.concat(log).toString(),key,docsKey,post,docsTeam,connect,run,ok,refused,pictures,folder,create,web,session,request,rawOf};
 }
 export const bill=(n,more={})=>({documentNo:`B-${n}`,vendorName:`ร้าน ${n}`,expenseDate:"2026-09-05",category:"วัสดุแพ็คสินค้า",purpose:`ใช้งาน ${n}`,
   amountBeforeVat:"100.00",vatAmount:"7.00",paidAmount:"107.00",...more});

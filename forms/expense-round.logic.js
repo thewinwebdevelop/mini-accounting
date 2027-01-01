@@ -70,6 +70,8 @@ async function expenseRound({ actor, workflow, accountingMonth, signing, now = (
         const change = await signing.accountChange({ userId: batch.ownerUserId, setId: batch.id });
         if (change) notes.push(change);
       }
+      if (status === "paid" && !(view.googleSheet === "synced" && view.googleDrive === "synced")) notes.push("โอนเงินแล้ว แต่ยังลง Google Sheet หรือ Google Drive ไม่ครบ");
+      if (view?.packetProblem) notes.push(view.packetProblem);
       return { ...about, templateName: batch.templateSnapshot.name, requesterName: set.requesterName, status, statusLabel: LABELS[status], billCount: bills.length, netPayment: total,
         account: account ? withAccount(account) : null, transferDate: paidOn || "", ...(batch.slip?.status === "waiting" && { slipDate: batch.slip.date }),
         transactionNo: batch.transactionNo || "", requestNo: view?.steps[0].documentNo || "", voucherNo: view?.steps.at(-1).documentNo || "",

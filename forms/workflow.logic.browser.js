@@ -640,6 +640,14 @@ function renderTransactionHeader(transaction) {
 // hidden until transaction.pdfFiles actually carries it, matching how every
 // other conditional element on this page already behaves.
 function renderWorkflowPacketLink(link, transaction) {
+  const problem = document.querySelector("#workflowPacketProblem");
+  if (problem) {
+    const packet = transaction.packet;
+    problem.hidden = packet?.complete !== false;
+    problem.textContent = problem.hidden ? "" : !packet.generated
+      ? "สร้างไฟล์ชุดรวมเอกสารไม่สำเร็จ กดรีเฟรชสถานะเพื่อลองใหม่"
+      : `ชุดรวมเอกสารยังไม่สมบูรณ์ ไฟล์ที่หายหรือเปิดไม่ได้: ${(packet.problemFiles || []).map((file) => `${file.documentNo} ${file.name} (${file.reason})`).join(", ")}`;
+  }
   if (!link) return;
   const packetFile = (transaction.pdfFiles || []).find((file) => file.name === WORKFLOW_PACKET_PDF_FILE_NAME);
   if (packetFile) {
@@ -1264,8 +1272,13 @@ async function completeTransaction() {
     body: JSON.stringify({}),
   });
 
-  renderTransaction(transaction, transaction.childDocuments || []);
-  return transaction;
+  const { record } = transaction;
+  if (!record) {
+    renderTransaction(transaction, transaction.childDocuments || []);
+    return transaction;
+  }
+  // A monthly set was also recorded in Google, so read what it says now.
+  return { ...await loadTransactionDetail(), record };
 }
 
 // The manual fallback the drive-sync section shows when the template's
@@ -1430,7 +1443,9 @@ function initTransactionPage() {
       if (transactionCancellationInFlight || cancellationLocked()) return;
       clearStatusBox(statusBox);
       completeTransaction()
-        .then(() => setStatusBox(statusBox, "ปิดงานธุรกรรมเรียบร้อยแล้ว", "success"))
+        .then(({ record }) => (!record || record.recorded
+          ? setStatusBox(statusBox, record ? "ปิดงานธุรกรรมและลง Google Sheet กับ Google Drive เรียบร้อยแล้ว" : "ปิดงานธุรกรรมเรียบร้อยแล้ว", "success")
+          : setStatusBox(statusBox, `ปิดงานธุรกรรมแล้ว แต่ยังลง Google Sheet หรือ Google Drive ไม่ครบ: ${record.problems.map((problem) => problem.message).join(" · ")}`, "error")))
         .catch((error) => setStatusBox(statusBox, error.message, "error"));
     });
   }

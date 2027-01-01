@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "../fixtures/playwright.fixture.mjs";
 import { SubstituteReceiptPage } from "../pages/substitute-receipt.page.mjs";
@@ -221,6 +221,51 @@ test.describe("workflow local journeys", () => {
     await ownerPage.locator("#refreshTransactionButton").click();
     await expect(ownerPage.locator("#workflowPacketLink")).toBeVisible();
     await expect(ownerPage.locator("#childDocumentFiles .file-link").first()).toHaveAttribute("href", /workflow-documents/);
+  });
+
+  test("names an unreadable evidence file as a gap in the combined PDF until it is readable again, and says when a closed set was not recorded", async ({ ownerPage: page, localApp }) => {
+    const templates = new WorkflowTemplatePage(page);
+    await templates.open();
+    const template = await templates.editSteps([{ documentKind: "purchase_order" }]);
+    await templates.save();
+    const list = new WorkflowTransactionsPage(page);
+    await list.open();
+    const { transactionNo } = await list.createTransaction({ template, month: "2026-10", title: "Broken evidence workflow" });
+    const transaction = new WorkflowTransactionPage(page, transactionNo);
+    const problem = page.locator("#workflowPacketProblem");
+    await transaction.startCurrentStep();
+    await page.locator('input[name="evidence_evidence"]').setInputFiles({ name: "quotation.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4 cut off") });
+    await transaction.completeCurrentChild({ title: "Broken evidence order" });
+    await transaction.returnToTransaction();
+
+    // The answer for a monthly set also says whether Google was written.
+    const route = `**/api/workflow-transactions/${transactionNo}/complete`;
+    await page.route(route, async (request) => {
+      const response = await request.fetch();
+      await request.fulfill({ response, json: { ...await response.json(), record: { recorded: false, problems: [{ target: "googleDrive", message: "ลง Google Drive ไม่สำเร็จ" }] } } });
+    });
+    await page.locator("#completeTransactionButton").click();
+    await expect(page.locator("#transactionStatus")).toContainText("ปิดงานธุรกรรมแล้ว แต่ยังลง Google Sheet หรือ Google Drive ไม่ครบ: ลง Google Drive ไม่สำเร็จ");
+    await expect(page.locator("#transactionStatus")).toHaveClass(/error/);
+    await page.unroute(route);
+
+    const detail = await transaction.detail();
+    const [raw] = detail.childDocuments[0].rawFiles;
+    expect(detail.packet).toMatchObject({ complete: false, problemFiles: [{ name: raw.name }] });
+    await expect(problem).toContainText(raw.name);
+    await page.reload();
+    await expect(problem).toContainText("ชุดรวมเอกสารยังไม่สมบูรณ์");
+    await expect(problem).toContainText(raw.name);
+
+    const documents = path.join(localApp.rootDir, "documents");
+    const stored = (await readdir(documents, { recursive: true })).find((file) => file.includes(detail.childDocuments[0].documentNo) && file.endsWith(path.join("raw", raw.name)));
+    await writeFile(path.join(documents, stored), await readFile("output/pdf/document-examples-2026-09-23/generated/99_workflow_packet.pdf"));
+    await page.locator("#refreshTransactionButton").click();
+    await expect(problem).toBeHidden();
+    await page.reload();
+    await expect(page.locator("#workflowPacketLink")).toBeVisible();
+    await expect(problem).toBeHidden();
+    expect((await transaction.detail()).packet).toMatchObject({ complete: true, problemFiles: [] });
   });
 
   test("cancels a valid completed-child transaction and repeats cancellation idempotently", async ({ ownerPage, localApp }) => {

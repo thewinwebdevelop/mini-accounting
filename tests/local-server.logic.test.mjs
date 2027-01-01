@@ -2245,7 +2245,9 @@ test("saveExpenseSubmission includes the reimbursement PDF inside the audit pack
     const reimbursementPdf = result.pdfFiles.find((file) => file.name === "01_ใบเบิกจ่าย.pdf");
     const auditPacket = result.pdfFiles.find((file) => file.name === "02_ชุดรวมส่งตรวจ_audit-packet.pdf");
     assert.equal(auditPacket.annexedRawFiles, 0);
-    assert.ok(auditPacket.pageCount > reimbursementPdf.pageCount);
+    // No evidence, so the packet is the form and nothing else.
+    assert.equal(auditPacket.pageCount, reimbursementPdf.pageCount);
+    assert.deepEqual(auditPacket.problemFiles, []);
   } finally {
     await rm(rootDir, { recursive: true, force: true });
   }

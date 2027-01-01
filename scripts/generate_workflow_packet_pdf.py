@@ -4,16 +4,18 @@ import json
 import os
 import tempfile
 
-from pypdf import PdfWriter
+from pypdf import PdfReader, PdfWriter
 from reportlab.lib.units import mm
 
 from generate_workflow_document_pdf import DOCUMENT_KIND_LABELS
 from pdf_common import (
-    append_pdf,
-    document_header, detail_grid,
+    FORM_PAGES_KEY,
+    append_raw_annexes,
+    attachment_no,
     build_doc,
+    detail_grid,
+    document_header,
     paragraph,
-    pdf_page_count,
     styled_table,
 )
 
@@ -90,26 +92,33 @@ def build_child_document_table(child_documents):
     return styled_table(rows, compact=True, col_widths=[70 * mm, 56 * mm, 56 * mm])
 
 
-def build_file_table(child_documents, file_field, empty_message):
-    rows = [[paragraph("เอกสาร"), paragraph("เลขที่เอกสาร"), paragraph("ชื่อไฟล์")]]
-    for doc in child_documents:
-        label = document_kind_label(doc.get("documentKind"))
-        for file_entry in doc.get(file_field) or []:
-            rows.append([
-                paragraph(label),
-                paragraph(doc.get("documentNo")),
-                paragraph(file_entry.get("name")),
-            ])
+def evidence_table(files):
+    rows = [[paragraph(text) for text in ("เลขไฟล์แนบ", "เอกสาร", "ชื่อไฟล์", "ตรวจไฟล์")]]
+    for item in files:
+        rows.append([
+            paragraph(item["attachmentNo"]),
+            paragraph(item["documentNo"]),
+            paragraph(item["name"]),
+            paragraph(item.get("reason") or "ครบ"),
+        ])
     if len(rows) == 1:
-        rows.append([paragraph("-"), paragraph("-"), paragraph(empty_message)])
-    return styled_table(rows, compact=True, col_widths=[56 * mm, 40 * mm, 86 * mm])
+        rows.append([paragraph("-"), paragraph("-"), paragraph("ยังไม่มีไฟล์หลักฐาน"), paragraph("-")])
+    return styled_table(rows, compact=True, col_widths=[24 * mm, 40 * mm, 72 * mm, 46 * mm])
 
 
-def build_packet_story(transaction, child_documents):
+def completeness_note(files, problems):
+    if not problems:
+        return f"หลักฐานอยู่ครบ {len(files)} ไฟล์"
+    names = ", ".join(f"{item['name']} ({item['reason']})" for item in problems[:20])
+    more = f" และอีก {len(problems) - 20} ไฟล์" if len(problems) > 20 else ""
+    return f"ชุดเอกสารยังไม่สมบูรณ์ มีปัญหา {len(problems)} ไฟล์: {names}{more}"
+
+
+def build_packet_story(transaction, child_documents, files=(), problems=()):
     template_snapshot = transaction.get("templateSnapshot") or {}
     steps = transaction.get("steps") or []
 
-    story = [
+    return [
         document_header({**transaction, "documentNo": transaction.get("transactionNo")}, "ชุดรวมเอกสาร Workflow"),
         detail_grid([
             ("ชื่อธุรกรรม", transaction.get("title")),
@@ -117,16 +126,58 @@ def build_packet_story(transaction, child_documents):
             ("เดือนบัญชี", transaction.get("accountingMonth")),
             ("สถานะธุรกรรม", transaction_status_label(transaction.get("status"))),
         ]),
+        paragraph("ความครบถ้วนของชุดเอกสาร", "DocHeading"),
+        paragraph(completeness_note(files, problems)),
         paragraph("ขั้นตอนเอกสารตามลำดับ", "DocHeading"),
         build_step_table(steps),
         paragraph("เอกสารย่อยของธุรกรรมนี้", "DocHeading"),
         build_child_document_table(child_documents),
-        paragraph("ไฟล์ PDF ของเอกสารย่อย", "DocHeading"),
-        build_file_table(child_documents, "pdfFiles", "ยังไม่มีไฟล์ PDF"),
-        paragraph("ไฟล์ต้นฉบับ (raw) ของเอกสารย่อย", "DocHeading"),
-        build_file_table(child_documents, "rawFiles", "ยังไม่มีไฟล์ต้นฉบับ"),
+        paragraph("รายการไฟล์หลักฐาน", "DocHeading"),
+        evidence_table(files),
     ]
-    return story
+
+
+def is_audit_packet(file_entry):
+    return os.path.basename(file_entry.get("absolutePath") or file_entry.get("name") or "").endswith("_audit-packet.pdf")
+
+
+def append_child(writer, child, temp_dir):
+    """Adds one document and its evidence, drawn from the stored files and not from the
+    document's own packet: that one may carry an older summary page. Returns every
+    evidence file and the PDF files of the document that could not be added."""
+    problems = []
+    evidence_included = False
+    forms = [entry for entry in child.get("pdfFiles") or [] if not is_audit_packet(entry)]
+    if not forms:
+        problems.append({"name": f"PDF ของ {child.get('documentNo') or document_kind_label(child.get('documentKind'))}", "reason": "ไม่พบไฟล์"})
+    for entry in forms:
+        path = entry.get("absolutePath") or ""
+        try:
+            reader = PdfReader(path)
+            form_pages = int((reader.metadata or {}).get(FORM_PAGES_KEY) or 0)
+            pages = list(reader.pages)
+            if not pages:
+                raise ValueError("no pages")
+            for page in pages[:form_pages or len(pages)]:
+                writer.add_page(page)
+            # A certificate made before the page count was stored already carries its evidence.
+            evidence_included = evidence_included or (child.get("documentKind") == "substitute_receipt" and not form_pages)
+        except Exception:
+            problems.append({"name": entry.get("name") or os.path.basename(path), "reason": "เปิดไฟล์ PDF ไม่ได้" if os.path.isfile(path) else "ไม่พบไฟล์"})
+
+    stored = {entry.get("name"): entry.get("absolutePath") for entry in child.get("rawFiles") or []}
+    # What the document says it has, then anything else that is stored with it.
+    names = list(dict.fromkeys([*(child.get("expectedRawFiles") or []), *stored]))
+    raw_dir = child.get("rawDir") or next((os.path.dirname(path) for path in stored.values() if path), "")
+    evidence = append_raw_annexes(PdfWriter() if evidence_included else writer, child, raw_dir, names, temp_dir)
+    reasons = {item["name"]: item["reason"] for item in evidence}
+    files = [{
+        "name": name,
+        "attachmentNo": attachment_no(name, index),
+        "documentNo": child.get("documentNo"),
+        "reason": reasons.get(name),
+    } for index, name in enumerate(names, 1)]
+    return files, [{"documentNo": child.get("documentNo"), **item} for item in problems], evidence
 
 
 def build_packet_pdf(transaction, child_documents, output_path):
@@ -140,39 +191,28 @@ def build_packet_pdf(transaction, child_documents, output_path):
         key=lambda child: (step_order.get(child.get("workflowStepId"), 999999), child.get("documentNo") or ""),
     )
 
-    # Keep the existing packet URL/name stable, but make the file a real audit
-    # packet: one cover/index followed by one audit PDF for each child.  A
-    # child's audit packet already contains its own form and raw annexes, so
-    # choosing it over the bare form avoids duplicating evidence pages.  Older
-    # or lightweight documents without an audit packet fall back to all their
-    # available PDFs.
+    # One checklist in front, then each document followed by its evidence.
+    files, problems = [], []
     with tempfile.TemporaryDirectory() as temp_dir:
+        writer = PdfWriter()
+        for child in ordered_children:
+            child_files, document_problems, evidence_problems = append_child(writer, child, temp_dir)
+            files.extend(child_files)
+            problems.extend(document_problems + evidence_problems)
+
         cover_path = os.path.join(temp_dir, "workflow-summary.pdf")
         build_doc(
             cover_path,
             "ชุดรวมเอกสาร Workflow",
             packet_payload,
-            build_packet_story(transaction, ordered_children),
+            build_packet_story(transaction, ordered_children, files, problems),
         )
-
-        writer = PdfWriter()
-        append_pdf(writer, cover_path)
-        for child in ordered_children:
-            pdf_files = child.get("pdfFiles") or []
-            audit_files = [
-                file_entry for file_entry in pdf_files
-                if os.path.basename(file_entry.get("absolutePath") or file_entry.get("name") or "")
-                in {"02_ชุดรวมส่งตรวจ_audit-packet.pdf", "02_ชุดรวมเอกสาร_audit-packet.pdf"}
-            ]
-            selected_files = audit_files or pdf_files
-            for file_entry in selected_files:
-                file_path = file_entry.get("absolutePath")
-                if file_path and os.path.isfile(file_path):
-                    append_pdf(writer, file_path)
-
+        for index, page in enumerate(PdfReader(cover_path).pages):
+            writer.insert_page(page, index)
+        page_count = len(writer.pages)
         with open(output_path, "wb") as handle:
             writer.write(handle)
-    return output_path
+    return {"pageCount": page_count, "evidenceFileCount": len(files), "problemFiles": problems}
 
 
 def main():
@@ -191,14 +231,14 @@ def main():
     if output_dir:
         os.makedirs(output_dir, exist_ok=True)
 
-    build_packet_pdf(transaction, child_documents, args.output)
+    metadata = build_packet_pdf(transaction, child_documents, args.output)
 
     result = {
         "name": os.path.basename(args.output),
         "path": f"pdf/{os.path.basename(args.output)}",
         "absolutePath": args.output,
         "size": os.path.getsize(args.output),
-        "pageCount": pdf_page_count(args.output),
+        **metadata,
     }
     print(json.dumps(result, ensure_ascii=False))
 

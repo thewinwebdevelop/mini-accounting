@@ -12,10 +12,10 @@ test("sets stay off until both sides turn them on, and never add approving tools
   const setTools=["expense_set_create","expense_set_update","expense_set_save_bill","expense_set_remove","expense_set_move","expense_set_status","expense_set_create_draft"];
   assert.deepEqual((await names({SWEET_HOUSE_MCP_SETS:""})).filter(n=>n.includes("_set_")),[]);
   const deciding=["expense_set_duplicate","expense_set_approve","expense_set_pull_back","expense_set_close","expense_set_discard_slip"];
-  assert.deepEqual((await names({SWEET_HOUSE_MCP_WRITE:""})).filter(n=>n.includes("_set_")).sort(),deciding.toSorted());
+  assert.deepEqual((await names({SWEET_HOUSE_MCP_WRITE:""})).filter(n=>n.includes("_set_")).sort(),[...deciding,"expense_set_round"].sort());
   // A team that only prepares drafts gets no tool that decides anything.
   const preparing=await names({SWEET_HOUSE_MCP_APPROVE:""});
-  assert.deepEqual(preparing.filter(n=>n.includes("_set_")),setTools);
+  assert.deepEqual(preparing.filter(n=>n.includes("_set_")).sort(),[...setTools,"expense_set_round"].sort());
   assert.ok(!preparing.some(n=>/approve|complete|revise|sync|duplicate|close|pull_back|discard/.test(n)),preparing.join());
   const off=await fixture(t,{sets:"",approve:""});
   await off.refused(/ยังไม่ได้เปิดชุดหลายบิล/,"set_create",{templateId:"director_expense_transfer",title:"x",accountingMonth:"2026-09",businessPurpose:"y",requesterName:"z"});
