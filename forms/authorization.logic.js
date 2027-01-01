@@ -12,6 +12,7 @@ const ACTIONS = Object.freeze({
   STOCK_RECEIVE: "stock:receive",
   ACCOUNTING_SYNC: "accounting:sync",
   SETTINGS_MANAGE: "settings:manage",
+  DOCUMENT_APPROVER_MANAGE: "document-approver:manage",
 });
 
 const ROLE_PERMISSIONS = Object.freeze({
@@ -33,7 +34,8 @@ const ROLE_PERMISSIONS = Object.freeze({
     ACTIONS.STOCK_RECEIVE,
     ACTIONS.ACCOUNTING_SYNC,
   ]),
-  admin: new Set(Object.values(ACTIONS)),
+  // Only the owner decides who approves.
+  admin: new Set(Object.values(ACTIONS).filter((action) => action !== ACTIONS.DOCUMENT_APPROVER_MANAGE)),
 });
 
 function forbidden(message = "ไม่มีสิทธิ์ดำเนินการ") {

@@ -96,8 +96,8 @@ export async function createSupabaseRuntime({ configPath = process.env.E2E_SUPAB
     if (errors.length) throw new AggregateError(errors, 'E2E cleanup failed');
   }
   const secret = `e2e-secret-${randomUUID()}`;
-  const token = createTestSession({ userId, lineUserId: runId, role: 'admin', secret });
-  async function startApp({ movementDate, now } = {}) {
+  async function startApp({ movementDate, now, role = 'admin' } = {}) {
+    const token = createTestSession({ userId, lineUserId: runId, role, secret });
     const rootDir = await mkdtemp(path.join(os.tmpdir(), 'sweet-house-real-supabase-'));
     roots.push(rootDir);
     const env = { ...(now && { E2E_NOW: now, NODE_OPTIONS: `--import=${new URL('./app-clock.mjs', import.meta.url)}` }), PATH: process.env.PATH, NODE_ENV: 'test', CLOUD_RUN: '1', DATA_BACKEND_DOCUMENTS: 'supabase-read', SWEET_HOUSE_AUTH_MODE: 'line', SWEET_HOUSE_SESSION_SECRET: secret,

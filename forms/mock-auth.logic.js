@@ -72,7 +72,18 @@ function buildMockProfileStore(config) {
     pictureUrl: config.pictureUrl,
   };
 
+  const mockUser = () => ({
+    userId: config.userId, displayName: config.displayName, status: "active", role: config.role,
+  });
+  // A second account, so that refusing everyone but the approver can be tried locally.
+  const otherUser = { userId: "mock-other-approver", displayName: "Other Approver", status: "active", role: "accounting" };
+
   return {
+    listUsers: () => [mockUser(), otherUser],
+    getUser: userId => [mockUser(), otherUser].find(user => user.userId === userId) || null,
+    addPosition({ id, code, label }) {
+      positions.push({ id, code, label, status: "active", sortOrder: 10 * (positions.length + 1) });
+    },
     getProfile(userId) {
       if (String(userId || "") !== config.userId) return null;
       return { ...profile };

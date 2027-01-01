@@ -105,7 +105,7 @@
     .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
     .span-2 { grid-column: span 2; }
     label { display: grid; gap: 6px; color: var(--brand); font-size: 12px; font-weight: 800; }
-    input, textarea {
+    input, textarea, select {
       width: 100%;
       padding: 9px 10px;
       color: var(--ink);
@@ -113,7 +113,19 @@
       border: 1px solid #bcccdc;
       border-radius: 6px;
     }
-    input { min-height: 40px; }
+    input, select { min-height: 40px; }
+    .panel + .panel { margin-top: 16px; }
+    .panel h2 { margin: 0 0 4px; color: var(--brand-strong); font-size: 16px; }
+    .hint { margin: 0 0 12px; color: var(--muted); font-size: 12px; }
+    fieldset { margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; }
+    legend { padding: 0 4px; color: var(--brand); font-size: 12px; font-weight: 800; }
+    .check { display: flex; align-items: center; gap: 8px; padding: 4px 0; color: var(--ink); font-size: 14px; font-weight: 400; }
+    .check input { width: auto; min-height: 0; }
+    .panel h3 { margin: 0 0 8px; color: var(--brand); font-size: 14px; }
+    .position-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; margin-top: 12px; }
+    .approver { margin-bottom: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 6px; overflow-wrap: anywhere; }
+    .approver p { margin: 2px 0; }
+    .history { margin: 0; padding-left: 18px; overflow-wrap: anywhere; }
     textarea { min-height: 96px; resize: vertical; }
 
     .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
@@ -130,6 +142,9 @@
       text-decoration: none;
     }
     .button.primary { color: #ffffff; background: var(--accent); }
+    .button.secondary { color: var(--brand); background: #ffffff; border-color: #bcccdc; }
+    .button[hidden] { display: none; }
+    .button:disabled { opacity: 0.5; cursor: default; }
     .message { min-height: 22px; margin-top: 12px; color: var(--muted); font-weight: 800; }
     .message.error { color: var(--danger); }
 
@@ -224,6 +239,45 @@
         <div class="message" id="message"></div>
       </form>
     </section>
+
+    <section class="panel" id="approverPanel" aria-labelledby="approverTitle" hidden>
+      <h2 id="approverTitle">ผู้มีสิทธิ์อนุมัติ</h2>
+      <p class="hint">ชื่อและตำแหน่งในส่วนนี้ใช้พิมพ์ในช่อง "ลงชื่อผู้อนุมัติ" และไม่เปลี่ยนตามข้อมูลส่วนตัว เอกสารที่อนุมัติแล้วจะไม่เปลี่ยนตามการแก้ไขในหน้านี้</p>
+      <div id="approverList"></div>
+      <form id="approverForm">
+        <h3 id="approverFormTitle">เพิ่มผู้อนุมัติ</h3>
+        <div class="grid">
+          <label>ชื่อ-นามสกุลที่พิมพ์ในเอกสาร<input name="name" maxlength="100" required autocomplete="off"></label>
+          <label>ตำแหน่งที่พิมพ์ในเอกสาร<input name="position" maxlength="100" required autocomplete="off" list="positionOptions"></label>
+          <datalist id="positionOptions"></datalist>
+          <label class="span-2">บัญชีที่กดอนุมัติได้<select name="userId" required></select></label>
+          <fieldset class="span-2"><legend>ประเภทเอกสาร</legend><div id="approverKinds"></div></fieldset>
+          <label>วันที่เริ่มสิทธิ์<input name="startDate" type="date" required></label>
+          <label>วันที่สิ้นสุดสิทธิ์ (เว้นว่างได้)<input name="endDate" type="date"></label>
+        </div>
+        <div class="actions">
+          <button class="button primary" type="submit">บันทึกผู้อนุมัติ</button>
+          <button class="button secondary" type="button" id="cancelApproverEdit" hidden>ยกเลิกการแก้ไข</button>
+        </div>
+      </form>
+      <div class="message" id="approverMessage" role="status"></div>
+    </section>
+
+    <section class="panel" id="positionPanel" aria-labelledby="positionTitle" hidden>
+      <h2 id="positionTitle">รายการตำแหน่ง</h2>
+      <p class="hint">ใช้เป็นตัวเลือกในข้อมูลส่วนตัวและในช่องตำแหน่งผู้อนุมัติ</p>
+      <ul class="history" id="positionList"></ul>
+      <form id="positionForm" class="position-row">
+        <input name="label" maxlength="100" required aria-label="ชื่อตำแหน่งใหม่" placeholder="ชื่อตำแหน่งใหม่">
+        <button class="button primary" type="submit">เพิ่มตำแหน่ง</button>
+      </form>
+      <div class="message" id="positionMessage" role="status"></div>
+    </section>
+
+    <section class="panel" id="approverHistoryPanel" aria-labelledby="historyTitle" hidden>
+      <h2 id="historyTitle">ประวัติการแก้ไข</h2>
+      <ol class="history" id="approverHistory"></ol>
+    </section>
   </main>
 
   <script>
@@ -273,5 +327,6 @@
 
     loadSettings().catch((error) => setMessage(error.message, "error"));
   </script>
+  <script src="/document-approver.browser.js"></script>
 </body>
 </html>

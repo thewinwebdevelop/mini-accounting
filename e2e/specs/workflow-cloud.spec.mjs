@@ -530,6 +530,15 @@ test("expense MCP runs the whole loop, approves only the reviewed version and su
     expect(review).toMatchObject({documentNo:no,status:"pending_approval",netPayment:"107.00",canApprove:true});
     await isPdf(review,cloudRuntime,page);
 
+    // Another person is the named approver: the credential's account may no longer approve.
+    const named=(id,userId,name)=>({type:"approver",id,before:null,changedBy:"owner-1",changedAt:"2026-12-01T00:00:00.000Z",
+      after:{userId,name,position:"ตำแหน่งทดสอบ",documentKinds:["expense_request"],startDate:"2026-01-01",endDate:""}});
+    cloudState.approverRevisions=[named("a","accounting-1","บัญชี ทดสอบ")];
+    expect((await call({action:"review"})).document).toMatchObject({canApprove:false,approvalBlocked:expect.stringContaining("ไม่ใช่ผู้มีสิทธิ์อนุมัติ")});
+    expect((await raw(page,cloudRuntime,approveBody(review))).status()).toBe(403);
+    expect(cloudState.documents.get(key).payload.status).toBe("pending_approval");
+    cloudState.approverRevisions.push(named("b","owner-1","ชื่อจริง ผู้อนุมัติ"));
+
     // The account's current role decides, not the credential.
     const owner=cloudState.appUsers.get("owner-1");
     owner.app_user_roles={role_code:"employee"};
@@ -571,6 +580,10 @@ test("expense MCP runs the whole loop, approves only the reviewed version and su
     expect([storedFiles({documentKind:"expense_request",documentNo:no}),storedFiles(receipt)]).toEqual([["invoice.png"],["driver-slip.png"]]);
     const payload=documents.get(key).payload;
     expect(payload).toMatchObject({status:"completed",totals:{grossAmount:"107.00",netPayment:"107.00"}});
+    // The real name is stored next to the account name. Changing the setting later does not change it.
+    expect(payload).toMatchObject({approvedBy:"Owner (ผ่าน AI/MCP)",approverSnapshot:{userId:"owner-1",name:"ชื่อจริง ผู้อนุมัติ",position:"ตำแหน่งทดสอบ"}});
+    cloudState.approverRevisions.push({...named("b","owner-1","ชื่อใหม่"),before:{}});
+    expect(documents.get(key).payload.approverSnapshot.name).toBe("ชื่อจริง ผู้อนุมัติ");
     expect(payload.statusHistory.filter(h=>h.toStatus==="approved")).toMatchObject([{via:"mcp",actorUserId:"owner-1",reviewToken:revised.reviewToken}]);
 
     await page.goto(`/workflow-transaction?transactionNo=${transactionNo}`);

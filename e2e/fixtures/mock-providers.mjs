@@ -13,6 +13,7 @@ const ENDPOINTS = {
     ["POST", "/rest/v1/rpc/allocate_workflow_transaction_number", "none"], ["POST", "/rest/v1/rpc/allocate_accounting_document_number", "none"], ["POST", "/rest/v1/rpc/compare_and_swap_document", "none"], ["POST", "/rest/v1/rpc/commit_document_file_manifest", "none"], ["POST", "/rest/v1/documents", "on_conflict=source_key"], ["GET", "/rest/v1/documents", "query"],
     ["POST", "/rest/v1/document_files", "on_conflict=source_key"], ["GET", "/rest/v1/document_files", "query"], ["POST", "/rest/v1/storage_migration_records", "migration-conflict"], ["GET", "/rest/v1/storage_migration_records", "query"],
     ["GET", "/rest/v1/app_user_profiles", "query"], ["GET", "/rest/v1/company_positions", "query"],
+    ["GET", "/rest/v1/document_approver_revisions", "query"], ["POST", "/rest/v1/document_approver_revisions", "on_conflict=seq"], ["POST", "/rest/v1/rpc/add_company_position", "none"],
     ["GET", "/rest/v1/company_settings", "query"], ["GET", "/rest/v1/vendors", "query"], ["GET", "/rest/v1/inventory_products", "query"],
     ["GET", "/rest/v1/inventory_stock_skus", "query"], ["GET", "/rest/v1/inventory_stock_movements", "query"],
     ["GET", /^\/storage\/v1\/object\/[a-z0-9._-]+\/[A-Za-z0-9._~!$&'()*+,;=:@%/-]+$/, "none"], ["POST", /^\/storage\/v1\/object\/[a-z0-9._-]+\/[A-Za-z0-9._~!$&'()*+,;=:@%/-]+$/, "none"],
@@ -28,6 +29,7 @@ function matchEndpoint(provider, method, pathname, search) {
     if (allowedMethod !== method || (route instanceof RegExp ? !route.test(pathname) : route !== pathname)) continue;
     if (queryRule === "none" && search) continue;
     if (queryRule === "drive-credentials" && !/^\?credential_key=eq\.google-drive-(config|token)&select=payload&limit=1$/.test(search)) continue;
+    if (queryRule === "on_conflict=seq" && search !== "?on_conflict=seq") continue;
     if (queryRule === "on_conflict=source_key" && search !== "?on_conflict=source_key") continue;
     if (queryRule === "migration-conflict" && search !== "?on_conflict=migration_name%2Csource_key" && search !== "?on_conflict=migration_name,source_key") continue;
     if (queryRule === "intake" && ![...new URLSearchParams(search)].every(([key, value]) => key === "limit" || ["id", "event_id", "message_id", "status"].includes(key) && value.startsWith("eq."))) continue;
@@ -36,7 +38,7 @@ function matchEndpoint(provider, method, pathname, search) {
       if (queryRule === "migration-conflict" && search !== "?on_conflict=migration_name%2Csource_key" && search !== "?on_conflict=migration_name,source_key") continue;
       if (queryRule !== "migration-conflict") {
         const keys = [...new URLSearchParams(search).keys()];
-        const allowed = queryRule === "drive" ? ["fields", "pageSize", "q"] : queryRule === "drive-create" ? ["fields"] : ["upload", "upload-init"].includes(queryRule) ? ["fields", "uploadType"] : queryRule === "sheets" ? ["fields"] : queryRule === "sheets-values" ? ["valueInputOption", "insertDataOption"] : ["source_key", "document_source_key", "limit", "owner_user_id", "status", "document_kind", "accounting_month", "order", "or", "select", "user_id", "id", "setting_key"];
+        const allowed = queryRule === "drive" ? ["fields", "pageSize", "q"] : queryRule === "drive-create" ? ["fields"] : ["upload", "upload-init"].includes(queryRule) ? ["fields", "uploadType"] : queryRule === "sheets" ? ["fields"] : queryRule === "sheets-values" ? ["valueInputOption", "insertDataOption"] : ["source_key", "document_source_key", "limit", "offset", "owner_user_id", "status", "document_kind", "accounting_month", "order", "or", "select", "user_id", "id", "setting_key"];
         if (pathname === "/rest/v1/storage_migration_records" && queryRule === "query") allowed.push("migration_name");
         if (keys.some(key => !allowed.includes(key) && !(queryRule === "sheets-values" && key === "valueRenderOption"))) continue;
       }
@@ -84,6 +86,8 @@ function validBody(provider, method, pathname, body, endpoint, headers = {}) {
   if (provider === "supabase" && pathname.endsWith("allocate_accounting_document_number")) return exactKeys(value, ["p_document_kind", "p_accounting_month", "p_request_key", "p_allocate"], ["p_document_kind", "p_accounting_month", "p_request_key", "p_allocate"]);
   if (provider === "supabase" && pathname.endsWith("compare_and_swap_document")) return exactKeys(value, ["p_source_key", "p_expected_source_hash", "p_record"], ["p_source_key", "p_expected_source_hash", "p_record"]);
   if (provider === "supabase" && pathname.endsWith("commit_document_file_manifest")) return exactKeys(value, ["p_document_source_key", "p_expected_source_hash", "p_files"], ["p_document_source_key", "p_expected_source_hash", "p_files"]) && Array.isArray(value.p_files);
+  if (provider === "supabase" && pathname.endsWith("document_approver_revisions")) return exactKeys(value, ["seq", "entry"], ["seq", "entry"]);
+  if (provider === "supabase" && pathname.endsWith("add_company_position")) return exactKeys(value, ["p_seq", "p_entry", "p_id", "p_code", "p_label"], ["p_seq", "p_entry", "p_id", "p_code", "p_label"]);
   if (provider === "supabase" && pathname.endsWith("e2e_documents")) return exactKeys(value, ["documentNo", "title"], ["documentNo"]);
   if (provider === "supabase" && pathname.endsWith("e2e_reservations")) return exactKeys(value, ["requestKey", "transactionNo"], ["requestKey", "transactionNo"]);
   if (provider === "supabase" && pathname === "/rest/v1/app_users") return Object.keys(value).every(key => ["line_user_id", "display_name", "picture_url", "last_login_at", "updated_at"].includes(key));
@@ -182,10 +186,28 @@ export async function createMockProviders({ profile = "local", runId = "run", st
           const id = query.get("id")?.replace(/^eq\./, "");
           const lineUserId = query.get("line_user_id")?.replace(/^eq\./, "");
           const row = id ? [...state.appUsers.values()].find(candidate => candidate.id === id) : lineUserId && (state.appUsers.get(lineUserId) || [...state.appUsers.values()].find(candidate => candidate.line_user_id === lineUserId));
+          if (!id && !lineUserId) return json(response, 200, [...state.appUsers.values()]);
           return json(response, 200, row ? [row] : []);
         }
+        if (provider === "supabase" && parsed.pathname === "/rest/v1/document_approver_revisions") {
+          state.approverRevisions ||= [];
+          const value = parseJson(body);
+          if (method === "GET") return json(response, 200, state.approverRevisions.slice(Number(parsed.searchParams.get("offset") || 0)).map(entry => ({ entry })));
+          if (value.seq !== state.approverRevisions.length + 1) return json(response, 201, []);
+          state.approverRevisions.push(value.entry);
+          return json(response, 201, [value]);
+        }
+        if (provider === "supabase" && parsed.pathname === "/rest/v1/rpc/add_company_position") {
+          state.approverRevisions ||= [];
+          const value = parseJson(body);
+          if (value.p_seq !== state.approverRevisions.length + 1) return json(response, 200, false);
+          state.approverRevisions.push(value.p_entry);
+          (state.companyPositions ||= []).push({ id: value.p_id, code: value.p_code, label: value.p_label, status: "active", sort_order: 10 });
+          return json(response, 200, true);
+        }
+        if (provider === "supabase" && parsed.pathname === "/rest/v1/company_positions") return json(response, 200, state.companyPositions || []);
         if (provider === "supabase" && parsed.pathname === "/rest/v1/company_settings") return json(response, 200, state.companySettings || []);
-        if (provider === "supabase" && ["/rest/v1/app_user_profiles", "/rest/v1/company_positions"].includes(parsed.pathname)) return json(response, 200, []);
+        if (provider === "supabase" && parsed.pathname === "/rest/v1/app_user_profiles") return json(response, 200, []);
         if (endpoint.queryRule === "drive-credentials") {
           const key = parsed.searchParams.get("credential_key").slice(3);
           const payload = state.driveCredentials?.[key];

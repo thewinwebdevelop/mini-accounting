@@ -2539,6 +2539,7 @@ async function approveExpenseRequest({
   rootDir,
   requestNo,
   approvedBy = "",
+  approverSnapshot = null,
   audit = {},
   expenseRecorder = recordMonthlyExpense,
   now = () => new Date().toISOString(),
@@ -2549,6 +2550,8 @@ async function approveExpenseRequest({
     ...request.payload,
     folderPath: request.folderPath,
   };
+  // A repeated approval never changes the name that was locked first.
+  if (payload.status !== "approved") payload.approverSnapshot = approverSnapshot || undefined;
   const approvedAt = now();
   appendExpenseRequestStatus(payload, "approved", "approved", approvedBy, () => approvedAt, audit);
   payload.approvedAt = approvedAt;
@@ -2579,6 +2582,7 @@ async function approveSubstituteReceipt({
   rootDir,
   receiptNo,
   approvedBy = "",
+  approverSnapshot = null,
   audit = {},
   expenseRecorder = recordMonthlyExpense,
   now = () => new Date().toISOString(),
@@ -2589,6 +2593,8 @@ async function approveSubstituteReceipt({
     ...receipt.payload,
     folderPath: receipt.folderPath,
   };
+  // A repeated approval never changes the name that was locked first.
+  if (payload.status !== "approved") payload.approverSnapshot = approverSnapshot || undefined;
   const approvedAt = now();
   appendSubstituteReceiptStatus(payload, "approved", "approved", approvedBy, () => approvedAt, audit);
   payload.approvedAt = approvedAt;
@@ -3409,6 +3415,7 @@ async function saveWorkflowDocument({ rootDir, payload, uploads = [], vendorReso
       submittedBy: stored.submittedBy ?? "",
       approvedAt: stored.approvedAt ?? "",
       approvedBy: stored.approvedBy ?? "",
+      approverSnapshot: stored.approverSnapshot,
       completedAt: stored.completedAt ?? "",
       completedBy: stored.completedBy ?? "",
       createdAt: stored.createdAt ?? "",
@@ -3483,7 +3490,7 @@ async function receiveGoodsReceiptStock({ rootDir, payload, inventoryCloudReposi
   return movements;
 }
 
-async function transitionWorkflowDocument({ rootDir, documentKind, documentNo, targetStatus, stampAt, stampBy, actor = "", historyNote, reason = "", audit = {}, now, inventoryCloudRepository = null }) {
+async function transitionWorkflowDocument({ rootDir, documentKind, documentNo, targetStatus, stampAt, stampBy, actor = "", historyNote, reason = "", audit = {}, now, inventoryCloudRepository = null, approverSnapshot = null }) {
   return withWorkflowDocumentMutation(rootDir, documentKind, documentNo, async () => {
     const record = await getWorkflowDocument(rootDir, documentKind, documentNo);
     if (!record) throw new Error("ไม่พบเอกสาร");
@@ -3514,6 +3521,7 @@ async function transitionWorkflowDocument({ rootDir, documentKind, documentNo, t
     payload.statusLabel = WORKFLOW_DOCUMENT_STATUS_LABELS[targetStatus];
     payload[stampAt] = changedAt;
     payload[stampBy] = actor || "";
+    if (targetStatus === "approved") payload.approverSnapshot = approverSnapshot || undefined;
     if (targetStatus === "draft") {
       payload.rejectedAt = changedAt;
       payload.rejectedBy = actor || "";
@@ -3567,8 +3575,8 @@ async function submitWorkflowDocument({ rootDir, documentKind, documentNo, submi
   return transitionWorkflowDocument({ rootDir, documentKind, documentNo, targetStatus: "pending_approval", stampAt: "submittedAt", stampBy: "submittedBy", actor: submittedBy, historyNote: "submitted", now });
 }
 
-async function approveWorkflowDocument({ rootDir, documentKind, documentNo, approvedBy = "", audit = {}, now = () => new Date().toISOString() }) {
-  return transitionWorkflowDocument({ rootDir, documentKind, documentNo, targetStatus: "approved", stampAt: "approvedAt", stampBy: "approvedBy", actor: approvedBy, historyNote: "approved", audit, now });
+async function approveWorkflowDocument({ rootDir, documentKind, documentNo, approvedBy = "", approverSnapshot = null, audit = {}, now = () => new Date().toISOString() }) {
+  return transitionWorkflowDocument({ rootDir, documentKind, documentNo, targetStatus: "approved", stampAt: "approvedAt", stampBy: "approvedBy", actor: approvedBy, historyNote: "approved", audit, approverSnapshot, now });
 }
 
 async function rejectWorkflowDocument({ rootDir, documentKind, documentNo, rejectedBy = "", reason = "", audit = {}, now = () => new Date().toISOString() }) {

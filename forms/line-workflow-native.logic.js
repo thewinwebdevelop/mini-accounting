@@ -73,7 +73,8 @@ function createLineWorkflowNativeServices(options) {
     inventoryCloudRepository,
     validateStock = async () => {},
     syncSheets,
-    syncDrive
+    syncDrive,
+    authorizeApproval = async () => null
   } = options;
   const auth = action => assertPermission(actor, action);
   // Cloud numbers are idempotent per request key, so a retry reuses the same one.
@@ -180,7 +181,7 @@ function createLineWorkflowNativeServices(options) {
     transactionNo: payload.transactionNo,
     status,
     netPayment: amount,
-    ...present(payload, ['approvedAt', 'approvedBy'])
+    ...present(payload, ['approvedAt', 'approvedBy', 'approverSnapshot'])
   });
   const permitted = (payload, action) => {
     try {
@@ -296,6 +297,11 @@ function createLineWorkflowNativeServices(options) {
     const state = await progress(batch);
     const target = await approvalTarget(batch, documentNo || (state?.current?.status === 'not_started' ? undefined : state?.current?.documentNo));
     const view = reviewView(target, state);
+    // The owner may have named one approver for this kind of document.
+    if (view.canApprove) await authorizeApproval(actor, target.kind).catch(error => {
+      if (!error.statusCode) throw error;
+      Object.assign(view, { canApprove: false, approvalBlocked: error.message });
+    });
     const before = state.steps[view.step - 2];
     if (before?.completed && before.documentNo) {
       const { amount } = await loadTarget(batch, before.documentKind, before.documentNo);
@@ -481,7 +487,8 @@ function createLineWorkflowNativeServices(options) {
           if (!hasFormPdf(target.pdfs)) reject(409, 'เอกสารนี้ยังไม่มี PDF ให้ตรวจ');
           const current = deriveWorkflowProgress(tx, tx.childDocuments).steps.find(s => s.workflowStatus !== 'completed');
           if (current?.documentKind !== kind || payload.workflowStepId && payload.workflowStepId !== current.stepId) reject(409, 'เอกสารนี้ไม่ใช่ขั้นตอนปัจจุบัน');
-          const common = { rootDir, approvedBy: by, audit: { via: 'mcp', actorUserId: actor.userId, reviewToken } };
+          const approverSnapshot = await authorizeApproval(actor, kind);
+          const common = { rootDir, approvedBy: by, approverSnapshot, audit: { via: 'mcp', actorUserId: actor.userId, reviewToken } };
           await change(kind, no, () => kind === 'expense_request' ? logic.approveExpenseRequest({ ...common, requestNo: no })
             : kind === 'substitute_receipt' ? logic.approveSubstituteReceipt({ ...common, receiptNo: no })
               : logic.approveWorkflowDocument({ ...common, documentKind: kind, documentNo: no }));
@@ -663,19 +670,23 @@ function createLineWorkflowNativeServices(options) {
         status = record.status;
       }
       if (['submitted', 'pending_approval'].includes(status)) {
+        const approverSnapshot = await authorizeApproval(actor, kind);
         await run('approve', ACTIONS.DOCUMENT_APPROVE, () => kind === 'expense_request' ? logic.approveExpenseRequest({
           rootDir,
           requestNo: no,
-          approvedBy: who
+          approvedBy: who,
+          approverSnapshot
         }) : kind === 'substitute_receipt' ? logic.approveSubstituteReceipt({
           rootDir,
           receiptNo: no,
-          approvedBy: who
+          approvedBy: who,
+          approverSnapshot
         }) : logic.approveWorkflowDocument({
           rootDir,
           documentKind: kind,
           documentNo: no,
-          approvedBy: who
+          approvedBy: who,
+          approverSnapshot
         }));
         status = record.status;
       }
