@@ -1694,7 +1694,46 @@ async function saveSubstituteReceiptDraft({ rootDir, payload, uploads = [], vend
   return requestedNo ? withSubstituteReceiptMutation(rootDir, requestedNo, perform) : perform();
 }
 
-async function saveExpenseDraft({ rootDir, payload, uploads = [], vendorResolver, numberAllocator, companySettingsResolver }) {
+// A request made from a bill set changes only together with its bills.
+const SET_MANAGED_MESSAGE = "ใบเบิกนี้สร้างจากชุดหลายบิลผ่าน MCP ให้แก้บิลและส่งขออนุมัติผ่าน MCP";
+function assertNotSetManaged(stored, fromSet) {
+  if (stored?.expenseSet && !fromSet) throw createStateError("DOCUMENT_SET_MANAGED", SET_MANAGED_MESSAGE, 409);
+}
+
+// Makes the raw folder hold exactly these files. Files that are already right stay, so
+// changing one bill does not read every original again.
+async function replaceExpenseEvidence(rootDir, folderPath, sources) {
+  const rawDir = assertPathWithinDirectory(rootDir, path.join(rootDir, folderPath, "raw"), "ที่อยู่โฟลเดอร์เอกสารไม่ถูกต้อง");
+  await mkdir(rawDir, { recursive: true });
+  const counts = {};
+  const evidenceFiles = {};
+  for (const source of sources) {
+    const index = counts[source.evidenceKey] || 0;
+    counts[source.evidenceKey] = index + 1;
+    const storedName = buildRawFileName(source.evidenceKey, source.originalName, index);
+    const target = assertPathWithinDirectory(rawDir, path.join(rawDir, storedName), "ชื่อไฟล์แนบไม่ถูกต้อง");
+    const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
+    let bytes = await readFile(target).catch((error) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (!bytes || sha(bytes) !== source.sha256) {
+      bytes = await source.read().catch(() => null);
+      if (!bytes || sha(bytes) !== source.sha256) throw createStateError("EVIDENCE_FILE_MISSING", `อ่านไฟล์แนบ ${source.originalName} ไม่ได้ ให้ส่งไฟล์นี้ใหม่`, 409);
+      await writeFile(target, bytes);
+    }
+    (evidenceFiles[source.evidenceKey] ||= []).push({ evidenceKey: source.evidenceKey, originalName: source.originalName, storedName, size: bytes.length, type: source.type });
+  }
+  await removeOtherRawFiles(rawDir, evidenceFiles);
+  return evidenceFiles;
+}
+
+async function removeOtherRawFiles(rawDir, evidenceFiles) {
+  const keep = new Set(flattenEvidenceFiles(evidenceFiles).map((file) => file.storedName));
+  for (const name of await readdir(rawDir)) if (!keep.has(name)) await rm(path.join(rawDir, name), { force: true });
+}
+
+async function saveExpenseDraft({ rootDir, payload, uploads = [], evidence, fromSet = false, vendorResolver, numberAllocator, companySettingsResolver }) {
   assertLegacyDraftWriteId(payload.draftId, "expense_request");
   getMonthParts(payload.accountingMonth);
   const requestedNo = String(payload.requestNo || "");
@@ -1710,14 +1749,19 @@ async function saveExpenseDraft({ rootDir, payload, uploads = [], vendorResolver
     if (existing && existing.status !== "draft") throw createStateError("DOCUMENT_NOT_DRAFT", "เอกสารนี้ไม่อยู่ในสถานะแบบร่าง");
     const allocation = existing ? { requestNo: requestedNo, sequence: requestedNo.split("-").at(-1) } : await allocateExpenseRequestNumber(rootDir, payload.accountingMonth, numberAllocator, payload.idempotencyKey || payload.clientRequestId || "");
     const existingPayload = existing?.payload || {};
+    assertNotSetManaged(existingPayload, fromSet);
     const authoritativeRelation = existing ? { transactionNo: existingPayload.transactionNo || "", workflowTemplateId: existingPayload.workflowTemplateId || "", workflowStepId: existingPayload.workflowStepId || "" } : relation;
     const base = existing ? { ...existingPayload, ...payload, ...authoritativeRelation, requestNo: allocation.requestNo, folderPath: existing.folderPath } : { ...payload, ...relation, requestNo: allocation.requestNo, folderPath: "", createdAt: undefined, rawFiles: [] };
     const existingEvidenceFiles = existing?.evidenceFiles || {};
     const preparedUploads = prepareUploadRecords(uploads, existingEvidenceFiles);
-    const evidenceFiles = mergeEvidenceFiles(existingEvidenceFiles, preparedUploads.evidenceFiles);
+    let evidenceFiles = mergeEvidenceFiles(existingEvidenceFiles, preparedUploads.evidenceFiles);
     const company = typeof companySettingsResolver === "function" ? await companySettingsResolver() : await getCompanySettings(rootDir);
     const now = new Date().toISOString();
     const vendorPayload = await prepareDocumentVendorPayload(rootDir, base, existingPayload, { vendorResolver });
+    if (evidence) {
+      const folderPath = existing?.folderPath || buildExpensePayload({ ...vendorPayload, sequence: allocation.sequence }).folderPath;
+      evidenceFiles = await replaceExpenseEvidence(rootDir, folderPath, evidence);
+    }
     const draftPayload = buildExpensePayload({ ...vendorPayload, company, sequence: allocation.sequence, status: "draft", evidenceFiles, statusHistory: existingPayload.statusHistory || [], createdAt: existingPayload.createdAt || now });
     draftPayload.status = "draft";
     draftPayload.statusLabel = EXPENSE_NUMBERED_STATUS_LABELS.draft;
@@ -2075,7 +2119,7 @@ function numberedSubmissionResult(payload, pdfFiles, rawFiles) {
   };
 }
 
-async function saveExpenseSubmission({ rootDir, payload, uploads = [], vendorResolver, numberAllocator, companySettingsResolver }) {
+async function saveExpenseSubmission({ rootDir, payload, uploads = [], fromSet = false, vendorResolver, numberAllocator, companySettingsResolver }) {
   assertLegacyDraftWriteId(payload.draftId, "expense_request");
   if (payload.requestNo && !EXPENSE_NUMBER_PATTERN.test(String(payload.requestNo))) throw new Error("เลขที่ใบเบิกจ่ายไม่ถูกต้อง");
   if (!payload.requestNo) {
@@ -2086,6 +2130,7 @@ async function saveExpenseSubmission({ rootDir, payload, uploads = [], vendorRes
     const existing = await loadNumberedExpense(rootDir, payload.requestNo);
     if (!existing) throw createStateError("DOCUMENT_NOT_FOUND", "ไม่พบเอกสาร", 404);
     const stored = existing.payload || {};
+    assertNotSetManaged(stored, fromSet);
     await assertWorkflowMutationAllowed(rootDir, stored.transactionNo);
     const currentStatus = normalizeExpenseRequestStatus(stored.status || "pending_approval");
     const isPendingEdit = currentStatus === "pending_approval";
@@ -2120,8 +2165,10 @@ async function saveExpenseSubmission({ rootDir, payload, uploads = [], vendorRes
     const rawDir = path.join(absoluteFolderPath, "raw");
     await mkdir(rawDir, { recursive: true });
     for (const fileRecord of flattenEvidenceFiles(existingEvidenceFiles)) {
-      if (!existsSync(path.join(rawDir, fileRecord.storedName))) throw new Error("ไม่พบไฟล์แนบเดิม");
+      if (!existsSync(path.join(rawDir, fileRecord.storedName))) throw createStateError("EVIDENCE_FILE_MISSING", `ไม่พบไฟล์แนบเดิม ${fileRecord.originalName || fileRecord.storedName}`, 409);
     }
+    // A file taken out of a set may still be on another server's disk.
+    if (stored.expenseSet) await removeOtherRawFiles(rawDir, existingEvidenceFiles);
     for (const write of preparedUploads.writes) await writeFile(assertPathWithinDirectory(rawDir, path.join(rawDir, write.fileRecord.storedName), "ชื่อไฟล์แนบไม่ถูกต้อง"), write.buffer);
     await assertWorkflowMutationAllowed(rootDir, nextPayload.transactionNo);
     const dataPath = path.join(absoluteFolderPath, "data", "submission.json");
@@ -3069,6 +3116,22 @@ async function listWorkflowDocuments(rootDir, filters = {}) {
   }
 
   return records.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+}
+
+// Stored payloads of whole kinds, without listing each document's files.
+async function listDocumentPayloads(rootDir, documentKinds) {
+  const rows = withDocumentIndexDatabase(rootDir, (db) => queryDocumentIndexRows(db, { documentKinds }));
+  const records = [];
+  for (const row of rows) {
+    const fileName = { expense_request: "submission.json", substitute_receipt: "substitute-receipt.json" }[row.documentKind] || "workflow-document.json";
+    try {
+      records.push({ documentNo: row.documentNo, ...JSON.parse(await readFile(path.join(rootDir, row.folderPath, "data", fileName), "utf8")), documentKind: row.documentKind });
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      logIndexDriftWarning(row.documentNo, row.folderPath);
+    }
+  }
+  return records;
 }
 
 const WORKFLOW_DOCUMENT_LIST_MONTH_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -5821,6 +5884,7 @@ module.exports = {
   listWorkflowDocumentTypes,
   listWorkflowDocumentSummaries,
   listWorkflowDocuments,
+  listDocumentPayloads,
   listWorkflowTemplates,
   listWorkflowTransactions,
   listVendors,

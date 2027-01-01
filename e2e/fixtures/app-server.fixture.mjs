@@ -63,6 +63,7 @@ export async function createE2EEnvironment({ profile = "local", workerIndex = 0,
   const rootEnv = {
     EXPENSE_MCP_OWNER: "owner-1",
     EXPENSE_MCP_APPROVE: "1",
+    EXPENSE_SETS: "1",
     EXPENSE_MCP_HASH: createHash("sha256").update(expenseKey).digest("hex"),
     PATH: process.env.PATH,
     NODE_PATH: process.env.NODE_PATH,

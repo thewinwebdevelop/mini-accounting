@@ -66,6 +66,37 @@ async function collectFiles(rootDir, folderPath) {
   return files.sort();
 }
 
+// A set can hold close to 200 files. One at a time takes minutes; a few together stay
+// within memory and connection limits. The first failure stops the rest.
+const TRANSFERS = 4;
+async function mapFiles(items, work) {
+  const results = new Array(items.length);
+  let next = 0;
+  let failed = false;
+  await Promise.all(Array.from({ length: Math.min(TRANSFERS, items.length) }, async () => {
+    while (!failed && next < items.length) {
+      const at = next++;
+      try {
+        results[at] = await work(items[at]);
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    }
+  }));
+  return results;
+}
+
+async function hasSameBytes(filePath, sha256) {
+  if (!sha256) return false;
+  try {
+    return crypto.createHash("sha256").update(await readFile(filePath)).digest("hex") === sha256;
+  } catch (error) {
+    if (error.code === "ENOENT") return false;
+    throw error;
+  }
+}
+
 function createDocumentFileSynchronizer({
   rootDir,
   client,
@@ -84,10 +115,8 @@ function createDocumentFileSynchronizer({
     const absoluteRoot = path.resolve(rootDir);
     const files = await collectFiles(absoluteRoot, folderPath);
     const documentSourceKey = `document:${documentKind}:${documentNo}`;
-    const fileManifest = [];
-    const uploaded = [];
     try {
-      for (const absolutePath of files) {
+      const published = await mapFiles(files, async (absolutePath) => {
         const relativePath = path.relative(absoluteRoot, absolutePath).split(path.sep).join("/");
         const body = await readFile(absolutePath);
         const info = await stat(absolutePath);
@@ -104,13 +133,12 @@ function createDocumentFileSynchronizer({
           migrated_at: now(),
         };
         await uploadObject(storageClient, { objectPath, body, contentType: record.content_type });
-        uploaded.push({ ...record, objectPath });
         await request(client, "/rest/v1/storage_migration_records?on_conflict=migration_name,source_key", {
           method: "POST",
           headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
           body: record,
         });
-        fileManifest.push({
+        return { uploaded: { ...record, objectPath }, manifest: {
           source_key: `document_file:${relativePath}`,
           document_source_key: documentSourceKey,
           document_source_hash: sourceHash,
@@ -121,8 +149,10 @@ function createDocumentFileSynchronizer({
           content_type: record.content_type,
           original_name: path.basename(relativePath),
           migrated_at: record.migrated_at,
-        });
-      }
+        } };
+      });
+      const uploaded = published.map((file) => file.uploaded);
+      const fileManifest = published.map((file) => file.manifest);
       const committed = await request(client, "/rest/v1/rpc/commit_document_file_manifest", {
         method: "POST",
         body: { p_document_source_key: documentSourceKey, p_expected_source_hash: sourceHash, p_files: fileManifest },
@@ -192,7 +222,7 @@ function createDocumentFileSynchronizer({
       await restoreCancellationPlan({ dataDir, folderPath, rows, status: documentPayload.status });
     }
 
-    for (const row of Array.isArray(rows) ? rows : []) {
+    await mapFiles(Array.isArray(rows) ? rows : [], async (row) => {
       const objectPath = String(row.object_path || "");
       const sourceKey = String(row.source_key || "");
       const sourcePath = sourceKey.startsWith("document_file:") ? sourceKey.slice("document_file:".length) : "";
@@ -203,11 +233,13 @@ function createDocumentFileSynchronizer({
       // generated PDFs so the filesystem-oriented readers can expose the
       // same download links after a fresh Cloud Run instance starts.
       const isRuntimeFile = relativeToFolder.startsWith("raw/") || relativeToFolder.startsWith("pdf/");
-      if (!isRuntimeFile || relativeToFolder.includes("\\") || relativeToFolder.includes("..")) continue;
+      if (!isRuntimeFile || relativeToFolder.includes("\\") || relativeToFolder.includes("..")) return;
       const targetPath = path.resolve(folder, relativeToFolder);
-      if (!targetPath.startsWith(`${folder}${path.sep}`)) continue;
+      if (!targetPath.startsWith(`${folder}${path.sep}`)) return;
+      // Reading a large set again and again must not download it each time.
+      if (await hasSameBytes(targetPath, String(row.source_sha256 || ""))) return;
       await writeFile(targetPath, Buffer.from(await downloadObject(storageClient, objectPath)));
-    }
+    });
     return { folderPath, folder };
   }
 

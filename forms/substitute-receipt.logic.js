@@ -316,6 +316,8 @@ function buildSubstituteReceiptPayload(data = {}) {
     evidence,
     evidenceFiles,
     rawFiles: uploadedRawFiles.length ? uploadedRawFiles : data.rawFiles ?? [],
+    // Written by the server only: a possible repeat that the user confirmed.
+    ...(data.duplicateCheck && { duplicateCheck: data.duplicateCheck }),
     createdAt: data.createdAt || new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };

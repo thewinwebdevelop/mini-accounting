@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {createRequire} from "node:module";
 const require = createRequire(import.meta.url);
 const {expenseAssistant} = require("../forms/expense-assistant.logic.js");
+const {expenseRecords} = require("../forms/expense-duplicates.logic.js");
 const {transition,bindStore} = require("../forms/line-workflow-state.logic.js");
 
 const template = {templateId:"director_expense_transfer",name:"T",documentSteps:[{stepId:"s1",documentKind:"expense_request"}]};
@@ -12,6 +13,7 @@ function setup() {
   const store = bindStore(async (method,args) => structuredClone(transition(state,method,args)));
   const transactions = {};
   const workflow = {store,
+    duplicateRecords:async () => expenseRecords({batches:await store.listExpenseBatches({})}),
     native:() => ({workflowStatus:async ({batch}) => {
       if (!batch.transactionNo) return null;
       if (!transactions[batch.transactionNo]) throw Object.assign(new Error("read failed"),{statusCode:503});

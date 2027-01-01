@@ -18,6 +18,7 @@ const {
   evidenceKeyForStep,
   payloadForStep
 } = require('./line-workflow-review.logic.js');
+const { LOCKED, isSet, isCompleteDocsTemplate, attachments, requestFields, setDigest, checkSet } = require('./expense-set.logic.js');
 const {
   ACTIONS,
   assertPermission,
@@ -42,6 +43,15 @@ const CANCELLED = ['cancellation_pending', 'cancelled'];
 const CHANGED = 'เอกสารเปลี่ยนหลังจากที่ตรวจ กรุณาดู PDF ล่าสุดและขอคำยืนยันใหม่';
 // Cloud Run refuses responses over 32 MiB, and base64 adds a third.
 const PACKET_MAX_BYTES = 23 * 1024 * 1024;
+const PART_BYTES = 16 * 1024 * 1024;
+// A caller that sends an offset gets the file in parts and joins them. size and sha256
+// always describe the whole file.
+function filePart(bytes, offset) {
+  if (offset === undefined) return { size: bytes.length, dataBase64: bytes.toString('base64') };
+  if (!Number.isInteger(offset) || offset < 0 || offset >= bytes.length) reject(400, 'ตำแหน่งของไฟล์ไม่ถูกต้อง');
+  return { size: bytes.length, offset, dataBase64: bytes.subarray(offset, offset + PART_BYTES).toString('base64') };
+}
+const IMAGE_TYPES = { '.pdf': 'application/pdf', '.png': 'image/png' };
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 // One step action at a time per batch in this process. Other instances are held
 // off by the cloud compare-and-swap in persistDocument.
@@ -258,7 +268,7 @@ function createLineWorkflowNativeServices(options) {
   // Submitting renders the PDF. The resolvers give it the same company header as the web.
   function submitDocument(kind, no, submittedBy) {
     const common = { rootDir, vendorResolver, companySettingsResolver };
-    return kind === 'expense_request' ? logic.saveExpenseSubmission({ ...common, payload: { requestNo: no } })
+    return kind === 'expense_request' ? logic.saveExpenseSubmission({ ...common, payload: { requestNo: no }, fromSet: true })
       : kind === 'substitute_receipt' ? logic.saveSubstituteReceiptSubmission({ ...common, payload: { receiptNo: no }, createStockMovements: false })
         : logic.submitWorkflowDocument({ rootDir, documentKind: kind, documentNo: no, submittedBy });
   }
@@ -272,6 +282,19 @@ function createLineWorkflowNativeServices(options) {
     const run = () => logic.refreshWorkflowTransaction({ rootDir, transactionNo: batch.transactionNo, regeneratePacket: false });
     await run();
     await persistTransaction(batch.transactionNo, { retryMutation: run });
+  }
+  // ---- Bill sets. The request is a copy of the set; it is only ever written from the bills. ----
+  const isSetRequest = (batch, kind) => isSet(batch) && kind === 'expense_request';
+  const inStep = (batch, payload) => payload.expenseSet?.digest === setDigest(batch);
+  const setRequestData = batch => ({ ...payloadForStep(batch.confirmedContext, batch.templateSnapshot.documentSteps[0]), ...requestFields(batch), evidenceFiles: undefined });
+  const setEvidence = batch => attachments(batch).map(({ id, evidenceKey, hash, name }) => ({
+    evidenceKey, originalName: name, sha256: hash, type: IMAGE_TYPES[path.extname(name).toLowerCase()] || 'image/jpeg',
+    read: async () => (await intakeStore.readOriginal(await intakeStore.getForUser(id, batch.lineUserId))).bytes
+  }));
+  async function syncSetRequest(batch, no) {
+    await get('expense_request', no);
+    await change('expense_request', no, () => logic.saveExpenseDraft({ rootDir, vendorResolver, companySettingsResolver, fromSet: true,
+      payload: { ...setRequestData(batch), requestNo: no }, evidence: setEvidence(batch) }));
   }
   function reviewView(target, state) {
     const { payload, stored, status, rawFiles } = target;
@@ -291,7 +314,8 @@ function createLineWorkflowNativeServices(options) {
       ...present(payload, ['requestTitle', 'title', 'receiptTitle', 'requesterName', 'requesterRole', 'paymentTargetName', 'payeeName', 'payeeTaxId', 'expenseVendorName', 'paymentBankName', 'paymentAccountNo', 'paymentChannel', 'paymentReference', 'expenseDate', 'documentDate', 'receiptDate', 'accountingMonth', 'businessPurpose', 'rejectionReason']),
       ...present(stored, ['updatedAt']),
       totals: payload.totals,
-      lines: (payload.expenseLines || payload.lines || []).map(l => present(l, ['description', 'category', 'quantity', 'unitCost', 'amountBeforeVat', 'vatAmount', 'withholdingTax', 'lineTotal', 'netPayment'])),
+      lines: (payload.expenseLines || payload.lines || []).map(l => present(l, ['description', 'category', 'quantity', 'unitCost', 'amountBeforeVat', 'vatAmount', 'withholdingTax', 'lineTotal', 'netPayment', 'billId', 'date', 'purpose', 'vendor', 'billNo', 'billAmount', 'paidAmount', 'note', 'attachmentNos'])),
+      ...present(payload.expenseSet, ['billCount', 'categoryTotals']),
       evidence: evidence.length ? evidence : rawFiles.map(f => ({ name: f?.name || f?.storedName })).filter(f => f.name)
     };
   }
@@ -335,9 +359,11 @@ function createLineWorkflowNativeServices(options) {
       data.vendorSnapshot = {name:data.requesterName};
     }
     delete data.evidenceFiles;
+    const fromSet = isSetRequest(batch, step.documentKind);
+    if (fromSet) Object.assign(data, requestFields(batch));
     await validateStock(data.lines || data.expenseLines || []);
     const uploads = [];
-    for (const id of evidenceIdsForStep(batch, step.stepId)) {
+    for (const id of fromSet ? [] : evidenceIdsForStep(batch, step.stepId)) {
       const item = await intakeStore.getForUser(id, batch.lineUserId);
       const f = await intakeStore.readOriginal(item);
       uploads.push({
@@ -351,6 +377,7 @@ function createLineWorkflowNativeServices(options) {
       rootDir,
       payload: data,
       uploads,
+      ...(fromSet && { fromSet, evidence: setEvidence(batch) }),
       vendorResolver,
       companySettingsResolver,
       numberAllocator: async () => number
@@ -389,17 +416,19 @@ function createLineWorkflowNativeServices(options) {
       batch,
       documentNo,
       fileName,
-      sha256: expected
+      sha256: expected,
+      offset
     }) {
       const target = await approvalTarget(batch, documentNo);
       const file = target.pdfs.find(f => f.fileName === fileName);
       if (!file || file.sha256 !== expected) reject(409, CHANGED);
-      return { documentNo: target.no, fileName, sha256: file.sha256, dataBase64: file.bytes.toString('base64') };
+      return { documentNo: target.no, fileName, sha256: file.sha256, ...filePart(file.bytes, offset) };
     },
     // The file behind the web page's packet button, read as it is stored. Never
     // rendered here and never replaced by another PDF when it is missing.
     async readPacketPdf({
-      batch
+      batch,
+      offset
     }) {
       return perBatch(batch, async () => {
         const state = await progress(batch);
@@ -416,8 +445,8 @@ function createLineWorkflowNativeServices(options) {
         // A file that is still being written has no end marker yet.
         if (bytes.subarray(0, 5).toString() !== '%PDF-' || !bytes.subarray(-32).includes('%%EOF'))
           reject(409, 'Workflow ปิดแล้ว แต่ไฟล์ชุดรวมเอกสารยังไม่พร้อม รอสักครู่แล้วลองใหม่ ถ้ายังไม่ได้ให้เปิดรายการนี้บนหน้าเว็บแล้วกดรีเฟรชสถานะเพื่อสร้างไฟล์');
-        if (bytes.length > PACKET_MAX_BYTES) reject(413, 'ไฟล์ชุดรวมเอกสารใหญ่เกินกว่าจะส่งผ่าน MCP ให้ดาวน์โหลดจากหน้าเว็บ');
-        return { transactionNo: batch.transactionNo, completedAt: state.tx.completedAt, fileName, sha256: sha256(bytes), size: bytes.length, dataBase64: bytes.toString('base64') };
+        if (offset === undefined && bytes.length > PACKET_MAX_BYTES) reject(413, 'ไฟล์ชุดรวมเอกสารใหญ่เกินกว่าจะส่งผ่าน MCP ให้ดาวน์โหลดจากหน้าเว็บ');
+        return { transactionNo: batch.transactionNo, completedAt: state.tx.completedAt, fileName, sha256: sha256(bytes), ...filePart(bytes, offset) };
       });
     },
     // Runs a change to the batch's files while no step is being prepared. A step
@@ -436,6 +465,35 @@ function createLineWorkflowNativeServices(options) {
         }
         return work({ batch, lockedStepIds: (state?.steps || []).filter(s => s.documentNo).map(s => s.stepId) });
       });
+    },
+    // Changes the bills of one or more sets while their requests are still drafts, then
+    // writes each request again from its bills. Repeating finishes a request left behind.
+    async changeSets({
+      ids,
+      work
+    }) {
+      const sorted = [...new Set(ids)].sort();
+      const requests = {};
+      const run = async () => {
+        for (const id of sorted) {
+          const state = await progress(await store.get(id));
+          if (!state) continue;
+          assertOpen(state);
+          assertDocumentAccess(actor, state.tx, ACTIONS.DOCUMENT_EDIT);
+          const { status, documentNo } = state.steps[0];
+          if (state.tx.completedAt || !['draft', 'not_started'].includes(status)) reject(409, LOCKED);
+          requests[id] = documentNo;
+        }
+        const result = await work();
+        for (const id of sorted) if (requests[id]) {
+          const batch = await store.get(id);
+          if (inStep(batch, (await get('expense_request', requests[id])).payload)) continue;
+          await syncSetRequest(batch, requests[id]);
+          await refreshProgress(batch);
+        }
+        return result;
+      };
+      return sorted.reduceRight((next, id) => () => perBatch({ id }, next), run)();
     },
     // Fills the current step from the confirmed invoice and submits it, which
     // renders its PDF. Repeating returns the same document.
@@ -475,8 +533,18 @@ function createLineWorkflowNativeServices(options) {
           const number = await nextNumber(kind, context.invoice.accountingMonth, `line:${batch.jobId}:${step.stepId}:number`);
           no = (await createStep({ batch, step, context, number })).documentNo;
         }
-        const target = await loadTarget(batch, kind, no);
+        let target = await loadTarget(batch, kind, no);
         if (target.status === 'draft') {
+          if (isSetRequest(batch, kind)) {
+            const { errors } = checkSet(batch);
+            if (errors.length) reject(400, errors.join('\n'));
+            if (!inStep(batch, target.payload)) {
+              await syncSetRequest(batch, no);
+              target = await loadTarget(batch, kind, no);
+            }
+          } else if (kind === 'expense_request' && isCompleteDocsTemplate(batch.templateSnapshot) &&
+              !batch.evidenceIds.some(e => ['receipt', 'fullTaxInvoice'].includes(batch.evidenceTypes?.[e] || 'receipt')))
+            reject(400, 'ไม่มีทั้งใบกำกับภาษีและใบเสร็จ ใช้ชุดเอกสารครบไม่ได้');
           if (target.payload.rejectionReason) reject(409, `เอกสารนี้ไม่ได้รับอนุมัติ (${target.payload.rejectionReason}) ให้แก้ด้วยคำสั่งแก้เอกสารก่อนส่งใหม่`);
           assertDocumentAccess(actor, target.payload, ACTIONS.DOCUMENT_SUBMIT);
           assertValidStep(kind, target.payload);
@@ -511,6 +579,7 @@ function createLineWorkflowNativeServices(options) {
           if (reviewToken !== target.reviewToken) reject(409, CHANGED);
           if (!target.amount || twoDecimals(netPayment) !== target.amount) reject(409, 'ยอดที่ยืนยันไม่ตรงกับยอดในเอกสาร');
           if (!hasFormPdf(target.pdfs)) reject(409, 'เอกสารนี้ยังไม่มี PDF ให้ตรวจ');
+          if (isSetRequest(batch, kind) && !inStep(batch, payload)) reject(409, 'ใบเบิกไม่ตรงกับบิลในชุด ให้ตีกลับเพื่อแก้แล้วส่งขออนุมัติใหม่');
           const current = deriveWorkflowProgress(tx, tx.childDocuments).steps.find(s => s.workflowStatus !== 'completed');
           if (current?.documentKind !== kind || payload.workflowStepId && payload.workflowStepId !== current.stepId) reject(409, 'เอกสารนี้ไม่ใช่ขั้นตอนปัจจุบัน');
           const approverSnapshot = await authorizeApproval(actor, kind);
@@ -545,7 +614,11 @@ function createLineWorkflowNativeServices(options) {
         if (CANCELLED.includes(tx.status)) reject(409, 'Workflow นี้ถูกยกเลิกหรืออยู่ระหว่างการยกเลิก');
         if (APPROVAL_DONE.includes(target.status)) reject(409, 'เอกสารนี้อนุมัติไปแล้ว แก้ผ่านคำสั่งนี้ไม่ได้');
         const templateId = batch.templateSnapshot.templateId;
+        const fromSet = isSetRequest(batch, kind);
+        if (fromSet && ['lines', 'documentDate', 'payeeName', 'payeeTaxId'].some(k => changes?.[k] !== undefined))
+          reject(400, 'รายการ วันที่ และผู้ขายของชุดหลายบิลมาจากบิล ให้ตีกลับบนหน้าเว็บ แล้วแก้ที่บิลด้วย expense_set_save_bill');
         const wanted = normalizeChanges(changes, kind, templateId);
+        const carried = carriedContext(changesToContext(wanted), kind);
         const changesHash = canonicalHash([reason, wanted]);
         const last = (payload.statusHistory || []).filter(h => h.toStatus === 'draft').at(-1);
         const retry = last?.via === 'mcp' && last.reviewToken === reviewToken && last.changesHash === changesHash;
@@ -564,6 +637,12 @@ function createLineWorkflowNativeServices(options) {
               : kind === 'substitute_receipt' ? logic.rejectSubstituteReceipt({ ...common, receiptNo: no })
                 : logic.rejectWorkflowDocument({ ...common, documentKind: kind, documentNo: no }));
           }
+          if (fromSet) {
+            await syncSetRequest(await store.reviseContext({ id: batch.id, actor, changes: carried, request: true }), no);
+            await submitStep(kind, no);
+            await refreshProgress(batch);
+            return reviewOf(await store.get(batch.id), no);
+          }
           const draft = (await get(kind, no)).payload;
           const common = { rootDir, vendorResolver, companySettingsResolver };
           const month = { accountingMonth: stored.accountingMonth || payload.accountingMonth };
@@ -573,7 +652,6 @@ function createLineWorkflowNativeServices(options) {
               : logic.saveWorkflowDocument({ ...common, payload: buildWorkflowDocumentPayload({ ...draft, ...patch, company }) }));
           await submitStep(kind, no);
         }
-        const carried = carriedContext(changesToContext(wanted), kind);
         if (Object.keys(carried).length) await store.reviseContext({ id: batch.id, actor, changes: carried });
         await refreshProgress(batch);
         return reviewOf(batch, no);

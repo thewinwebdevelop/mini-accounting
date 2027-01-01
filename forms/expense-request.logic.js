@@ -204,6 +204,9 @@ function buildExpensePayload(data = {}) {
     completedAt: String(data.completedAt ?? "").trim(),
     completedBy: String(data.completedBy ?? "").trim(),
     expenseLines: data.expenseLines,
+    // Written by the server only: the bill set behind this request, and a repeat the user confirmed.
+    ...(data.expenseSet && { expenseSet: data.expenseSet }),
+    ...(data.duplicateCheck && { duplicateCheck: data.duplicateCheck }),
     totals,
     evidence,
     evidenceFiles: data.evidenceFiles ?? {},

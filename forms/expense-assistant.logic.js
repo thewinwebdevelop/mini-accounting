@@ -4,8 +4,11 @@ const {buildReviewedWorkflowContext,validateReviewedWorkflowContext,evidenceIdsF
 const {getDocumentTypeDefinition} = require("./workflow.logic.js");
 const {paysRequester} = require("./expense-step.logic.js");
 const {EVIDENCE_LABELS,getEvidenceRef} = require("./expense-request.logic.js");
+const {isSet,isCompleteDocsTemplate,cleanInfo,setSummary,LOCKED} = require("./expense-set.logic.js");
+const {invoiceRecord,findDuplicates,describe} = require("./expense-duplicates.logic.js");
+const {ACTIONS,assertDocumentAccess} = require("./authorization.logic.js");
 
-const allowed = t => /^(director|outsource)_expense_(cash|transfer)$/.test(t?.templateId) &&
+const expenseTemplate = t => /^(director|outsource)_expense_(cash|transfer)$/.test(t?.templateId) &&
   t.documentSteps?.[0]?.documentKind === "expense_request" &&
   t.documentSteps.every(s => s.receiptType !== "stock_purchase" &&
     ["expense_request","payment_voucher","substitute_receipt","cash_spend_declaration","payee_acknowledgement"].includes(s.documentKind));
@@ -78,6 +81,9 @@ const NEXT_MESSAGE = {
   done:"เสร็จสิ้นทุกขั้นตอนแล้ว",
   none:"Workflow ถูกยกเลิก ไม่มีขั้นตอนถัดไป"
 };
+// These only prepare drafts. Accepting a possible repeat is the owner's decision, so it
+// needs the same switch as an approval.
+const SET_ACTIONS = ["set_create","set_update","set_save_bill","set_remove","set_move","set_status","set_duplicate","set_create_draft"];
 const STEP_ACTIONS = ["prepare","pdf"];
 const OWNER_ACTIONS = ["review","approve","revise","complete","sync_sheet","sync_drive"];
 const TOKEN = /^[a-f0-9]{64}$/;
@@ -110,7 +116,7 @@ async function stepAction({actor,approver,body,view,workflow}) {
 
   if (action === "pdf") {
     if (!documentNo || typeof body.fileName !== "string" || !TOKEN.test(body.sha256)) reject(400,"ระบุ PDF ที่ต้องการ");
-    return worker.readDocumentPdf({batch,documentNo,fileName:body.fileName,sha256:body.sha256});
+    return worker.readDocumentPdf({batch,documentNo,fileName:body.fileName,sha256:body.sha256,offset:body.offset});
   }
   if (action === "prepare") {
     const doc = await worker.prepareStep({batch,changes:body.changes});
@@ -159,8 +165,94 @@ async function batchStatus({workflow,actor,batch}) {
   return (await workflow.native(actor).workflowStatus({batch})).workflowStatus;
 }
 
-async function expenseAssistant({actor,body,workflow,templates,profile,approver}) {
+const ID = /^[a-f0-9-]{36}$/;
+const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
+// The set's bills and, once it has started, the same progress as any other workflow.
+async function setAnswer({batch,workflow,actor}) {
+  const flow = await statusView({view:workflow.sets.view(batch),workflow,actor});
+  const data = setSummary(batch);
+  const request = flow.steps?.[0];
+  const open = !request || ["draft","not_started"].includes(request.status);
+  if (!open) delete data.submitErrors;
+  const nextStep = !batch.transactionNo ? "เพิ่มบิลให้ครบ ตรวจ submitErrors และ warnings กับเจ้าของ แล้วสร้างร่างด้วย expense_set_create_draft"
+    : open && data.submitErrors.length ? "แก้ submitErrors ให้ครบก่อน แล้วเรียก expense_prepare_step" : flow.nextStep;
+  return {...data,...flow,billsLocked:!open,...(!open && {billsLockedReason:LOCKED}),
+    ...(!batch.transactionNo && {nextAction:"edit_set"}),nextStep,workflowUrl:workflow.sets.view(batch).workflowUrl};
+}
+async function setAction({actor,approver,body,workflow,list,canRead}) {
   const {action,batchId:id} = body;
+  const {sets,store} = workflow;
+  const answer = async (batch,more = {}) => ({...(await setAnswer({batch,workflow,actor})),...more});
+  if (action === "set_create") {
+    const set = {...cleanInfo(body),accountingMonth:body.accountingMonth};
+    if (!MONTH.test(set.accountingMonth || "")) reject(400,"ระบุเดือนบัญชีแบบ YYYY-MM");
+    for (const [name,label] of [["title","ชื่อชุด"],["businessPurpose","จุดประสงค์รวมของรอบ"],["requesterName","ผู้ขอเบิก"]]) if (!set[name]) reject(400,`ระบุ${label}`);
+    if (!(await list()).some(t=>t.templateId===body.templateId)) reject(400,"เลือก Workflow รายจ่ายที่เปิดใช้");
+    // The same heading always means the same set, so a repeated call never makes two.
+    const identity = ["set",body.templateId,set.accountingMonth,set.requesterName,set.title];
+    let requestId = importId(actor,identity);
+    let own = await store.findAssistantImport({actor,requestId});
+    while (own) {
+      const status = await batchStatus({workflow,actor,batch:own});
+      if (status === "cancellation_pending") reject(409,"ชุดเดิมยังยกเลิกไม่เสร็จ ยกเลิกให้สำเร็จบนหน้าเว็บก่อนสร้างใหม่");
+      if (status !== "cancelled") break;
+      requestId = importId(actor,[...identity,own.id]);
+      own = await store.findAssistantImport({actor,requestId});
+    }
+    return own ? answer(own,{existing:true}) : answer(await sets.create({actor,requestId,templateId:body.templateId,set}));
+  }
+  if (!ID.test(id)) reject(400,"ระบุชุดที่ต้องการ");
+  const batch = await store.getForActor(id,actor);
+  if (batch.source !== "assistant" || batch.ownerUserId !== actor.userId || !isSet(batch)) reject(409,"รายการนี้ไม่ใช่ชุดหลายบิล ให้ใช้คำสั่งของบิลเดี่ยว");
+  if (action === "set_status") {
+    const {files = []} = body;
+    if (!Array.isArray(files) || files.length > 300 || files.some(f=>typeof f?.name !== "string" || !TOKEN.test(f.sha256))) reject(400,"ตรวจรายชื่อไฟล์");
+    const missing = files.filter(f=>!batch.evidenceHashes.includes(f.sha256)).map(f=>f.name);
+    return answer(batch,files.length ? {filesChecked:files.length,filesSaved:files.length-missing.length,missingFiles:missing} : {});
+  }
+  if (action === "set_update") {
+    const info = cleanInfo(body.info);
+    if (!Object.keys(info).length) reject(400,"ระบุข้อมูลที่ต้องการแก้");
+    for (const name of ["title","businessPurpose","requesterName"]) if (info[name] === "") reject(400,`${name} เว้นว่างไม่ได้`);
+    return answer(await sets.edit({id,actor,canRead,change:{type:"info",info}}));
+  }
+  if (action === "set_save_bill") {
+    const saved = await sets.saveBill({id,actor,canRead,billId:body.billId,bill:body.bill,files:body.files});
+    return answer(saved.batch,saved.result);
+  }
+  if (action === "set_remove") {
+    const {billId,fileIds} = body;
+    if (typeof billId !== "string" || fileIds !== undefined && (!Array.isArray(fileIds) || !fileIds.length || fileIds.some(f=>typeof f !== "string"))) reject(400,"ระบุบิลหรือไฟล์ที่ต้องการลบ");
+    return answer(await sets.edit({id,actor,canRead,change:fileIds ? {type:"removeFiles",billId,fileIds:[...new Set(fileIds)]} : {type:"removeBill",billId}}));
+  }
+  if (action === "set_move") {
+    const {billIds,toBatchId} = body;
+    if (!ID.test(toBatchId) || !Array.isArray(billIds) || !billIds.length || billIds.some(b=>typeof b !== "string")) reject(400,"ระบุบิลและชุดปลายทาง");
+    const moved = await sets.move({id,toId:toBatchId,actor,canRead,billIds});
+    return {from:await answer(moved.from),to:await answer(moved.to)};
+  }
+  if (action === "set_duplicate") {
+    if (!approver) reject(404,"ระบบยังไม่ได้เปิดการบันทึกคำตัดสินของเจ้าของผ่าน MCP");
+    const {billId,matchIds,reason} = body;
+    if (body.confirmOwnerDecision !== true || !Array.isArray(matchIds) || typeof reason !== "string" || !reason.trim() || reason.length > 500)
+      reject(400,"ต้องให้เจ้าของดูรายการเดิมและตัดสินก่อน แล้วระบุเหตุผล");
+    return answer(await sets.edit({id,actor,canRead,change:{type:"duplicateDecision",billId,matchIds,reason:reason.trim(),at:new Date().toISOString()}}));
+  }
+  if (body.confirmManual !== true || batch.confirmedRevision === undefined && body.revision !== batch.revision) reject(409,"ชุดเปลี่ยนแล้ว อ่านสถานะล่าสุดก่อนสร้างร่าง");
+  return answer(await sets.start({id,actor,expectedRevision:body.revision}));
+}
+
+async function expenseAssistant({actor,body,workflow,templates,profile,approver,sets=false}) {
+  const {action,batchId:id} = body;
+  const allowed = t => expenseTemplate(t) || sets && isCompleteDocsTemplate(t);
+  const canRead = record => {
+    try {
+      assertDocumentAccess(approver || actor,record,ACTIONS.DOCUMENT_READ);
+      return true;
+    } catch {
+      return false;
+    }
+  };
   const active = async () => (await templates()).filter(t=>t.active!==false);
   const list = async () => (await active()).filter(allowed);
   if (action === "catalog") {
@@ -174,6 +266,10 @@ async function expenseAssistant({actor,body,workflow,templates,profile,approver}
       requesterName:[person?.firstName,person?.lastName].filter(Boolean).join(" "),requesterRole:person?.companyPositionLabel};
   }
   const lookup = id => workflow.api({actor,id,method:"GET"});
+  if (SET_ACTIONS.includes(action)) {
+    if (!sets) reject(404,"ระบบยังไม่ได้เปิดชุดหลายบิลผ่าน MCP");
+    return setAction({actor,approver,body,workflow,list,canRead});
+  }
   if (action === "import") {
     const {templateId,extraction,files} = body;
     if (!(await list()).some(t=>t.templateId===templateId)) reject(400,"เลือก Workflow รายจ่ายที่เปิดใช้");
@@ -185,6 +281,13 @@ async function expenseAssistant({actor,body,workflow,templates,profile,approver}
     // Once a workflow is cancelled the next id follows from its batch, so repeats and
     // simultaneous requests still meet in the same new batch.
     const {store} = workflow;
+    const decision = body.duplicateDecision;
+    if (decision !== undefined) {
+      if (!approver) reject(404,"ระบบยังไม่ได้เปิดการบันทึกคำตัดสินของเจ้าของผ่าน MCP");
+      if (decision?.confirmOwnerDecision !== true || !Array.isArray(decision.matchIds) || !decision.matchIds.length || typeof decision.reason !== "string" || !decision.reason.trim() || decision.reason.length > 500)
+        reject(400,"ต้องให้เจ้าของดูรายการเดิมและตัดสินก่อน แล้วระบุเหตุผล");
+      identity.push("allowed",...[...new Set(decision.matchIds.map(String))].sort());
+    }
     let requestId = importId(actor,identity);
     let own = await store.findAssistantImport({actor,requestId});
     let restartedFrom;
@@ -196,19 +299,30 @@ async function expenseAssistant({actor,body,workflow,templates,profile,approver}
       requestId = importId(actor,[...identity,own.id]);
       own = await store.findAssistantImport({actor,requestId});
     }
-    if (!own) for (const other of await store.findExpenseInvoices({actor,documentNo:identity[1]})) {
-      if (await batchStatus({workflow,actor,batch:other}) === "cancelled") continue;
-      return {existing:true,batchId:other.id,state:other.state,transactionNo:other.transactionNo,
-        reviewUrl:"/line-workflow-review?batchId="+other.id,warning:"เลขบิลซ้ำ ตรวจผู้ขายและชุดเดิมก่อนดำเนินการ"};
+    if (!own) {
+      const target = invoiceRecord({id:requestId,ownerUserId:actor.userId,extractedContext:extraction});
+      const matches = [];
+      for (const r of findDuplicates(target,await workflow.duplicateRecords())) {
+        if (decision?.matchIds.includes(r.id)) continue;
+        const batch = r.batchId && r.ownerUserId === actor.userId && await store.get(r.batchId);
+        if (batch && await batchStatus({workflow,actor,batch}) === "cancelled") continue;
+        matches.push({...describe(r,canRead),...(batch && {batchId:batch.id,state:batch.state,...(!isSet(batch) && {reviewUrl:"/line-workflow-review?batchId="+batch.id})})});
+      }
+      if (matches.length) {
+        const first = matches.find(m=>m.batchId && m.state) || matches[0];
+        return {existing:true,...first,duplicates:matches,
+          warning:"บิลนี้อาจเคยเบิกแล้ว ยังไม่ได้นำเข้า แสดงรายการเดิมให้เจ้าของดูและรอคำตัดสินก่อน"};
+      }
     }
-    const view = await workflow.importAssistant({actor,body:{requestId,templateId,extraction,files}}).catch(error=>{
+    const view = await workflow.importAssistant({actor,body:{requestId,templateId,extraction,files},
+      ...(decision && {duplicateDecision:{matchIds:decision.matchIds,reason:decision.reason.trim(),decidedAt:new Date().toISOString()}})}).catch(error=>{
       if (error.statusCode !== 409 || !own || own.state === "collecting") throw error;
       reject(409,`บิลนี้นำเข้าแล้วด้วยข้อมูลหรือไฟล์ที่ไม่ตรงกับครั้งนี้ ชุดเดิมคือ batchId ${own.id} ตรวจด้วย expense_status หากต้องเพิ่มไฟล์หรือเปลี่ยนขั้นของไฟล์ให้ใช้ expense_add_evidence`);
     });
     return {...summary(view),...(restartedFrom && {restartedFrom})};
   }
   const deciding = OWNER_ACTIONS.includes(action);
-  if (!["status","draft","evidence","packet",...STEP_ACTIONS].includes(action) && !deciding || !/^[a-f0-9-]{36}$/.test(id)) reject(400,"คำสั่งไม่ถูกต้อง");
+  if (!["status","draft","evidence","packet",...STEP_ACTIONS].includes(action) && !deciding || !ID.test(id)) reject(400,"คำสั่งไม่ถูกต้อง");
   if (deciding && !approver) reject(404,"ระบบยังไม่ได้เปิดการอนุมัติเอกสารผ่าน MCP");
   const owned = b => b.source === "assistant" && b.ownerUserId === actor.userId && allowed(b.templateSnapshot);
   if (action==="packet") {
@@ -221,7 +335,21 @@ async function expenseAssistant({actor,body,workflow,templates,profile,approver}
     }
     // A 403 would make the client blame its key.
     if (!batch || !owned(batch)) reject(404,"ไม่พบรายการนี้ในรายการที่สร้างผ่านบัญชี MCP รายจ่าย จึงดาวน์โหลดชุดรวมเอกสารผ่าน MCP ไม่ได้");
-    return {batchId:batch.id,...(await workflow.native(actor).readPacketPdf({batch}))};
+    return {batchId:batch.id,...(await workflow.native(actor).readPacketPdf({batch,offset:body.offset}))};
+  }
+  const stored = sets && await workflow.store.getForActor(id,actor);
+  if (stored && isSet(stored)) {
+    if (!owned(stored)) reject(403,"ไม่มีสิทธิ์");
+    if (action==="status") return setAnswer({batch:stored,workflow,actor});
+    if (action==="evidence") return setAnswer({batch:(await workflow.addEvidence({id,actor,files:body.files})).batch,workflow,actor});
+    if (action==="draft") reject(409,"ชุดหลายบิลให้สร้างร่างด้วย expense_set_create_draft");
+    let batch = stored;
+    if (action==="prepare" && batch.transactionNo) {
+      const flow = await workflow.native(actor).workflowStatus({batch});
+      // Another copy of a bill may have appeared since it was saved.
+      if (flow.steps[0].status === "draft" && flow.workflowStatus === "in_progress") batch = await workflow.sets.edit({id,actor,canRead,change:{type:"info",info:{}}});
+    }
+    return stepAction({actor,approver,body,view:workflow.sets.view(batch),workflow});
   }
   const view = await lookup(id);
   const b = view.batch;

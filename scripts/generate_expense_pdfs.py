@@ -2,9 +2,10 @@
 import argparse
 import json
 import os
+from copy import copy
 
 from reportlab.lib.units import mm
-from reportlab.platypus import Paragraph, Spacer
+from reportlab.platypus import Paragraph, Spacer, TableStyle
 
 from pdf_common import (
     document_header, detail_grid, totals_table, signature_table as shared_signatures, approver_role,
@@ -12,7 +13,7 @@ from pdf_common import (
     baht,
     build_audit_packet_with_annexes,
     build_doc,
-    evidence_rows,
+    evidence_rows, file_names,
     money_paragraph,
     paragraph,
     pdf_page_count,
@@ -38,9 +39,19 @@ def build_reimbursement_story(payload):
             ("ผู้รับเงิน/ผู้ขาย", payload.get("paymentTargetName")),
             ("ประเภทคำขอ", payload.get("requestTypeLabel")),
             ("วัตถุประสงค์ทางธุรกิจ", payload.get("businessPurpose")),
+            *([
+                ("ชื่อชุด", payload.get("requestTitle")),
+                ("เดือนบัญชี / จำนวนบิล", f"{payload.get('accountingMonth') or '-'} / {len(lines)} บิล"),
+            ] if payload.get("expenseSet") else []),
         ]),
         paragraph("รายการค่าใช้จ่าย", "DocHeading"),
     ]
+
+    if payload.get("expenseSet"):
+        # Kept with a table longer than a page, the heading would leave the first page empty.
+        story[-1].style = copy(story[-1].style)
+        story[-1].style.keepWithNext = 0
+        return story + bill_tables(payload) + [reimbursement_summary(payload), signature_table(payload)]
 
     # Not every entry channel asks for a category. Show the column only when there is one.
     has_category = any(str(line.get("category") or "").strip() for line in lines)
@@ -79,6 +90,37 @@ def build_reimbursement_story(payload):
         signature_table(payload),
     ])
     return story
+
+
+def bill_tables(payload):
+    """One row per bill of a set, then the total of each category."""
+    rows = [[paragraph(label) for label in (
+        "ลำดับ", "วันที่", "หมวด", "จุดประสงค์", "ผู้ขาย", "เลขบิล", "ยอดจ่าย", "หมายเหตุ", "ไฟล์แนบ")]]
+    for index, line in enumerate(payload.get("expenseLines") or [], 1):
+        rows.append([
+            paragraph(index),
+            paragraph(line.get("date")),
+            paragraph(line.get("category")),
+            paragraph(line.get("purpose")),
+            paragraph(line.get("vendor")),
+            paragraph(line.get("billNo") or "-"),
+            money_paragraph(line.get("paidAmount")),
+            paragraph(line.get("note") or "-"),
+            paragraph(", ".join(line.get("attachmentNos") or []) or "-"),
+        ])
+    totals = [[paragraph("หมวด"), paragraph("จำนวนบิล"), paragraph("ยอดจ่าย")]] + [
+        [paragraph(row.get("category")), paragraph(row.get("billCount")), money_paragraph(row.get("amount"))]
+        for row in payload["expenseSet"].get("categoryTotals") or []
+    ]
+    bills = styled_table(rows, col_widths=[width * mm for width in (10, 19, 21, 30, 28, 22, 18, 17, 17)],
+                         align_right_cols=[6], compact=True)
+    # Nine columns need the room that wider tables leave empty.
+    bills.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 3), ("RIGHTPADDING", (0, 0), (-1, -1), 3)]))
+    return [
+        bills,
+        paragraph("สรุปยอดแยกหมวด", "DocHeading"),
+        styled_table(totals, col_widths=[92 * mm, 40 * mm, 50 * mm], align_right_cols=[2], compact=True),
+    ]
 
 
 def reimbursement_summary(payload):
@@ -124,7 +166,7 @@ def build_audit_story(payload, raw_dir):
             [paragraph("ใบกำกับภาษีเต็มรูปครบถ้วน"), paragraph(evidence.get("fullTaxInvoice", {}).get("status", "รอตรวจ")), paragraph("ตรวจชื่อผู้ซื้อ เลขผู้เสียภาษี สาขา เลขที่ วันที่ รายการ และ VAT")],
             [paragraph("หลักฐานชำระเงินครบ"), paragraph("รอตรวจ"), paragraph("ตรวจสลิปจ่ายผู้ขาย/โอนคืนพนักงานตามประเภทคำขอ")],
             [paragraph("หัก ณ ที่จ่าย"), paragraph("รอตรวจ"), paragraph("พิจารณาจากประเภทค่าใช้จ่ายและผู้รับเงิน")],
-            [paragraph("ไฟล์ raw ถูกจัดเก็บ"), paragraph("มี" if raw_files else "รอดำเนินการ"), paragraph(", ".join(raw_files) if raw_files else "ยังไม่มีไฟล์ raw")],
+            [paragraph("ไฟล์ raw ถูกจัดเก็บ"), paragraph("มี" if raw_files else "รอดำเนินการ"), paragraph(file_names(raw_files) if raw_files else "ยังไม่มีไฟล์ raw")],
         ], col_widths=[55 * mm, 32 * mm, 95 * mm]),
         Paragraph("สารบัญไฟล์ raw", styles["DocHeading"]),
     ]

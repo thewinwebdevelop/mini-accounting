@@ -785,6 +785,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     await companyPositionLoader?.loadInto(form.elements.requesterRole, { selectedValue: payloadWithState.requesterRole || payloadWithState.preparedByRole });
     fillForm(payloadWithState);
     renderLegacyEvidence(payload.evidenceFiles || receipt.evidenceFiles || {}, receipt.rawFiles || []);
+    window.ExpenseDuplicate?.renderNotice(form, payload.duplicateCheck);
     if (payload.transactionNo !== workflowContext.transactionNo) await loadStockReceivingRule(payload.transactionNo);
     setStatus(`โหลดเอกสาร ${escapeHtml(state.receiptNo)} แล้ว`, "success");
   }
@@ -811,6 +812,16 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
   }
 
+  // Like `api`, but asks about possible duplicates before sending again.
+  async function submitReceipt(payload) {
+    const { response, result } = await window.ExpenseDuplicate.submit((confirmedDuplicateIds) => fetch("/api/substitute-receipts", {
+      method: "POST",
+      body: buildMultipartPayload(confirmedDuplicateIds.length ? { ...payload, confirmedDuplicateIds } : payload),
+    }));
+    if (!response.ok) throw new Error(result.error || "บันทึกข้อมูลไม่สำเร็จ");
+    return result;
+  }
+
   function buildMultipartPayload(payload) {
     const body = new FormData();
     body.append("payload", JSON.stringify(payload));
@@ -824,7 +835,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     const payload = collectPayload();
     delete payload.draftId;
     const isPendingEdit = state.status === "pending_approval";
-    const result = await api(isPendingEdit ? "/api/substitute-receipts" : "/api/substitute-receipt-drafts", {
+    const result = isPendingEdit ? await submitReceipt(payload) : await api("/api/substitute-receipt-drafts", {
       method: "POST",
       body: buildMultipartPayload(payload),
     });
@@ -859,10 +870,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     const errors = logic.validateSubstituteReceipt(payload);
     if (errors.length) throw new Error(errors.join("\n"));
 
-    const result = await api("/api/substitute-receipts", {
-      method: "POST",
-      body: buildMultipartPayload(payload),
-    });
+    const result = await submitReceipt(payload);
     const status = adoptExpectedStatus(result, "pending_approval");
 
     if (!/^SR-\d{4}-(0[1-9]|1[0-2])-\d{4}$/.test(String(result.receiptNo || "")) || (result.receiptNo !== state.receiptNo && state.receiptNo)) throw new Error("เซิร์ฟเวอร์ส่งเลขเอกสารไม่ตรงกัน");
@@ -954,7 +962,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
     const mode = action === "approve" ? "approve" : "submit";
     const model = buildReviewModel(mode);
-    model.onConfirm = () => runMutation(action === "approve" ? approveReceipt : submitForApproval);
+    model.onConfirm = () => runMutation(action === "approve" ? approveReceipt : submitForApproval).catch((error) => setStatus(error.message, "error"));
     model.onReject = (reason) => runMutation(() => rejectReceipt(reason));
     reviewModal.open(model);
   }

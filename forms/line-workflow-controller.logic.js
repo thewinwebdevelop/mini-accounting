@@ -17,6 +17,8 @@ const {
 } = require('./line-workflow-review.logic.js');
 const { placeEvidence } = require('./line-workflow-state.logic.js');
 const { EVIDENCE_LABELS } = require('./expense-request.logic.js');
+const expenseSets = require('./expense-set.logic.js');
+const { billRecord, expenseRecords, findDuplicates, describe } = require('./expense-duplicates.logic.js');
 const {
   executeLineWorkflowBatch
 } = require('./line-workflow-execution.logic.js');
@@ -335,7 +337,8 @@ function createLineWorkflowController(o) {
   // Authenticated imports use app ownership; their synthetic storage scope is never a LINE recipient.
   async function importAssistant({
     body,
-    actor
+    actor,
+    duplicateDecision
   }) {
     if (!enabled) fail(404, 'Feature disabled');
     assertPermission(actor, ACTIONS.DOCUMENT_CREATE);
@@ -365,7 +368,8 @@ function createLineWorkflowController(o) {
       actor,
       requestId: body.requestId,
       digest,
-      template
+      template,
+      duplicateDecision
     });
     if (b.state !== 'collecting') return view(b.id, actor);
     return withIntakeLock(async () => {
@@ -404,22 +408,132 @@ function createLineWorkflowController(o) {
     if ((await store.getForActor(id, actor)).source !== 'assistant') fail(403, 'ไม่มีสิทธิ์เข้าถึงรายการ');
     const files = await readFiles(sent);
     if (files.some(f => !f.evidenceType || !f.evidenceSteps)) fail(400, 'ระบุประเภทหลักฐานและขั้นให้ครบทุกไฟล์');
+    const inSet = expenseSets.isSet(await store.get(id));
+    if (inSet && files.some(f => f.evidenceSteps.includes(1))) fail(400, 'ไฟล์ของใบเบิกต้องผูกกับบิล ให้ใช้ expense_set_save_bill');
     await nativeFactory({
       actor,
       store
     }).withOpenSteps({
       batch: { id },
       work: ({ batch, lockedStepIds }) => withIntakeLock(async () => {
-        const placed = files.map(({ hash, evidenceType, evidenceSteps }) => ({ hash, evidenceType, stepIds: stepIdsOf(batch.templateSnapshot, evidenceSteps) }));
+        // A bill's file always stays in the request.
+        const ofBill = hash => inSet && batch.bills.some(x => x.evidenceIds.includes(batch.evidenceIds[batch.evidenceHashes.indexOf(hash)]));
+        const placed = files.map(({ hash, name, evidenceType, evidenceSteps }) => ({ hash, name, evidenceType, stepIds: stepIdsOf(batch.templateSnapshot, ofBill(hash) ? [1, ...evidenceSteps] : evidenceSteps) }));
+        const limit = inSet ? expenseSets.SET_MAX_FILES : maxFiles;
         // Refuse before anything is stored. The store checks again when it writes.
-        placeEvidence(batch, { files: placed, lockedStepIds, maxFiles });
+        placeEvidence(batch, { files: placed, lockedStepIds, maxFiles: limit });
         for (const [i, f] of files.entries()) {
           if (!batch.evidenceHashes?.includes(f.hash)) placed[i].evidenceId = (await storeOriginal(batch, `assistant:${id}:add:${f.hash}`, f)).item.id;
         }
-        await store.placeEvidence({ id, actor, files: placed, lockedStepIds, maxFiles });
+        await store.placeEvidence({ id, actor, files: placed, lockedStepIds, maxFiles: limit });
       })
     });
-    return view(id, actor);
+    return inSet ? setView(await store.get(id)) : view(id, actor);
+  }
+  // ---- One request for many bills. Only assistant batches made by createSet get here. ----
+  // Names come from the batch: reading every original again would take one query per file.
+  const setView = batch => ({
+    batch,
+    files: batch.evidenceIds.map(id => ({ id, name: batch.evidenceNames[id] })),
+    workflowUrl: workflowUrlOf(batch)
+  });
+  async function getSet(id, actor) {
+    if (!enabled) fail(404, 'Feature disabled');
+    assertPermission(actor, ACTIONS.DOCUMENT_CREATE);
+    const batch = await store.getForActor(id, actor);
+    if (batch.source !== 'assistant' || !expenseSets.isSet(batch)) fail(409, 'รายการนี้ไม่ใช่ชุดหลายบิล');
+    return batch;
+  }
+  const duplicateRecords = async () => expenseRecords({ batches: await store.listExpenseBatches({}), documents: await (o.expenseDocuments?.() || []) });
+  // Checks every bill again, as the other side of a repeat may have arrived or been cancelled.
+  async function markDuplicates(id, actor, canRead) {
+    const batch = await store.get(id);
+    const records = await duplicateRecords();
+    const found = Object.fromEntries(batch.bills.map(bill => [bill.billId, findDuplicates(billRecord(batch, bill), records)
+      .map(r => describe(r, canRead)).sort((x, y) => x.id < y.id ? -1 : 1)]));
+    return store.changeSet({ id, actor, change: { type: 'duplicates', found } });
+  }
+  // All set changes go through here: the draft request is rewritten from its bills afterwards.
+  async function changeSets({ ids, actor, canRead, work }) {
+    for (const id of ids) await getSet(id, actor);
+    return nativeFactory({ actor, store }).changeSets({ ids, work: async () => {
+      const result = await work();
+      for (const id of ids) await markDuplicates(id, actor, canRead);
+      return result;
+    } });
+  }
+  async function createSet({ actor, requestId, templateId, set }) {
+    if (!enabled) fail(404, 'Feature disabled');
+    assertPermission(actor, ACTIONS.DOCUMENT_CREATE);
+    const template = (await templates()).find(t => t.templateId === templateId && t.active !== false);
+    if (!template) fail(400, 'กรุณาเลือก workflow ที่เปิดใช้งานในระบบ');
+    return store.beginSet({ actor, requestId, template, set });
+  }
+  // Files are kept one by one, so one that cannot be read never loses the others.
+  async function saveSetBill({ id, actor, billId, bill, files: sent = [], canRead }) {
+    await getSet(id, actor);
+    if (!Array.isArray(sent) || sent.length > maxFiles) fail(400, `ส่งได้ครั้งละไม่เกิน ${maxFiles} ไฟล์ เรียกซ้ำเพื่อส่งไฟล์ที่เหลือ`);
+    if (sent.reduce((n, f) => n + String(f?.dataBase64 || '').length, 0) > Math.ceil(20 * 1024 * 1024 / 3) * 4) fail(400, 'ไฟล์รวมกันเกิน 20 MiB ต่อครั้ง ให้แบ่งส่ง');
+    const missingFiles = [];
+    const read = [];
+    for (const f of sent) {
+      if (!f?.evidenceType) fail(400, 'ระบุประเภทหลักฐานให้ครบทุกไฟล์');
+      try {
+        read.push(...await readFiles([f]));
+      } catch (error) {
+        if (!error.statusCode) throw error;
+        missingFiles.push({ name: path.basename(String(f.name || 'invoice')), reason: error.message });
+      }
+    }
+    const result = { filesSent: sent.length, filesSaved: 0, missingFiles, duplicateFiles: [] };
+    await changeSets({ ids: [id], actor, canRead, work: () => withIntakeLock(async () => {
+      const batch = await store.get(id);
+      const files = read.map(f => ({ hash: f.hash, name: f.name, evidenceType: f.evidenceType, evidenceId: f.hash, stepIds: stepIdsOf(batch.templateSnapshot, f.evidenceSteps || [1]) }));
+      const change = list => ({ type: 'bill', billId, bill, files: list, missing: missingFiles.map(f => f.name) });
+      // Refuse before anything is stored. The store checks again when it writes.
+      expenseSets.changeSet(batch, change(files));
+      const kept = [];
+      for (const [i, f] of files.entries()) {
+        if (batch.evidenceHashes.includes(f.hash) || kept.some(k => k.hash === f.hash)) result.duplicateFiles.push(f.name);
+        else try {
+          f.evidenceId = (await storeOriginal(batch, `assistant:${id}:add:${f.hash}`, read[i])).item.id;
+        } catch (error) {
+          console.warn('[line-workflow] original not stored', error.code || error.message);
+          missingFiles.push({ name: f.name, reason: 'บันทึกไฟล์ไม่สำเร็จ ส่งไฟล์นี้ใหม่' });
+          continue;
+        }
+        kept.push(f);
+      }
+      await store.changeSet({ id, actor, change: change(kept) });
+      result.filesSaved = kept.length;
+    }) });
+    return { batch: await store.get(id), result };
+  }
+  async function editSet({ id, actor, change, canRead }) {
+    await changeSets({ ids: [id], actor, canRead, work: () => store.changeSet({ id, actor, change }) });
+    return store.get(id);
+  }
+  async function moveSetBills({ id, toId, actor, billIds, canRead }) {
+    await changeSets({ ids: [id, toId], actor, canRead, work: () => store.moveSetBills({ id, toId, actor, billIds }) });
+    return { from: await store.get(id), to: await store.get(toId) };
+  }
+  // Starts the workflow and its draft request. Repeating continues a start that was cut off.
+  async function startSet({ id, actor, expectedRevision }) {
+    const b = await getSet(id, actor);
+    if (b.confirmedRevision === undefined) {
+      if (!b.bills.length) fail(400, 'ชุดนี้ยังไม่มีบิล');
+      for (const [name, label] of [['businessPurpose', 'จุดประสงค์รวมของรอบ'], ['requesterName', 'ผู้ขอเบิก']]) if (!b.set[name]) fail(400, `ระบุ${label}`);
+      await assertTemplateUnchanged(b);
+      await store.confirm({ id, expectedRevision, mode: 'manual', context: expenseSets.setContext(b), actor });
+    } else if (b.state === 'paused') await store.resume({ id, actor });
+    await executeLineWorkflowBatch({ batchId: id, store, native: nativeFactory({ actor, store }) });
+    return store.get(id);
+  }
+  const workflowUrlOf = b => b.transactionNo ? `/workflow-transaction?transactionNo=${encodeURIComponent(b.transactionNo)}` : '';
+  async function assertTemplateUnchanged(b) {
+    const current = (await templates()).find(t => t.templateId === b.templateSnapshot.templateId);
+    // Compare the persisted JSON shape. JSONB reorders object keys, but step order matters.
+    if (!current || current.active === false || !isDeepStrictEqual(JSON.parse(JSON.stringify(current)), b.templateSnapshot)) fail(409, 'Workflow เปลี่ยนแล้ว กรุณาเริ่มรายการใหม่');
   }
   async function view(id, actor) {
     let b = await store.getForActor(id, actor);
@@ -463,7 +577,7 @@ function createLineWorkflowController(o) {
         ...b.extractedContext?.fields,
         lines: b.extractedContext?.lines || []
       },
-      workflowUrl: b.transactionNo ? `/workflow-transaction?transactionNo=${encodeURIComponent(b.transactionNo)}` : '',
+      workflowUrl: workflowUrlOf(b),
       stockStepId: (plannedStockReceivingStep(b.templateSnapshot) || b.templateSnapshot?.documentSteps?.find(s => s.receiptType === 'stock_purchase'))?.stepId || '',
       canAutomatic: ['owner', 'accounting', 'admin'].includes(actor.role)
     };
@@ -487,6 +601,7 @@ function createLineWorkflowController(o) {
       };
     }
     if (method === 'GET') return view(id, actor);
+    if (expenseSets.isSet(b)) fail(409, 'ชุดหลายบิลแก้ผ่าน MCP เท่านั้น');
     if (action === 'primary') {
       // Data the assistant read belongs to the whole invoice, not to this file, so
       // choosing another file, or none, keeps it. LINE reads its data from the file.
@@ -537,9 +652,7 @@ function createLineWorkflowController(o) {
         if (b.templateSnapshot.documentSteps.some(s => s.receiptType === 'stock_purchase')) assertPermission(actor, ACTIONS.STOCK_RECEIVE);
       }
       if (b.confirmedRevision === undefined) {
-        const current = (await templates()).find(t => t.templateId === b.templateSnapshot.templateId);
-        // Compare the persisted JSON shape. JSONB reorders object keys, but step order matters.
-        if (!current || current.active === false || !isDeepStrictEqual(JSON.parse(JSON.stringify(current)), b.templateSnapshot)) fail(409, 'Workflow เปลี่ยนแล้ว กรุณาเริ่มรายการใหม่');
+        await assertTemplateUnchanged(b);
         const context = buildReviewedWorkflowContext({
           edits: b.reviewedContext || {}
         });
@@ -731,6 +844,8 @@ function createLineWorkflowController(o) {
     chat,
     importAssistant,
     addEvidence,
+    sets: { view: setView, create: createSet, saveBill: saveSetBill, edit: editSet, move: moveSetBills, start: startSet },
+    duplicateRecords,
     api,
     work,
     store,

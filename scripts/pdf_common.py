@@ -425,6 +425,12 @@ def totals_table(rows, width=182 * mm, note=""):
     return table
 
 
+def file_names(files):
+    """A table row cannot be taller than a page, and the packet lists every file below."""
+    shown = ", ".join(files[:20])
+    return f"{shown} และอีก {len(files) - 20} ไฟล์ ตามสารบัญไฟล์ raw" if len(files) > 20 else shown
+
+
 def evidence_rows(payload):
     evidence = payload.get("evidence") or {}
     rows = []
@@ -434,7 +440,7 @@ def evidence_rows(payload):
             paragraph(item.get("ref")),
             paragraph(item.get("label")),
             paragraph(item.get("status")),
-            paragraph(", ".join(files) if files else "-"),
+            paragraph(file_names(files) if files else "-"),
         ])
     return rows
 
