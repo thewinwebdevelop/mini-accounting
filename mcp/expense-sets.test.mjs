@@ -9,7 +9,7 @@ import {fixture,bill,pdfText,approval,approvalOfSet,today,transfer,sha,logic} fr
 test("sets stay off until both sides turn them on, and never add approving tools",{timeout:60000},async t=>{
   const on=await fixture(t);
   const names=async env=>(await (await on.connect(env)).listTools()).tools.map(x=>x.name);
-  const setTools=["expense_set_create","expense_set_update","expense_set_save_bill","expense_set_remove","expense_set_move","expense_set_status","expense_set_create_draft"];
+  const setTools=["expense_set_create","expense_set_update","expense_set_save_bill","expense_set_remove","expense_set_move","expense_set_arrange","expense_set_status","expense_set_create_draft"];
   assert.deepEqual((await names({SWEET_HOUSE_MCP_SETS:""})).filter(n=>n.includes("_set_")),[]);
   const deciding=["expense_set_duplicate","expense_set_approve","expense_set_pull_back","expense_set_close","expense_set_discard_slip"];
   assert.deepEqual((await names({SWEET_HOUSE_MCP_WRITE:""})).filter(n=>n.includes("_set_")).sort(),[...deciding,"expense_set_round"].sort());
@@ -36,7 +36,7 @@ test("a set is built, corrected, moved between and locked once it is submitted",
   let s=await f.ok("set_save_bill",{...A,billId:"KFC-09",paths:[files[3]],evidenceTypes:["vendorPaymentSlip"],bill:{note:"จ่ายด้วย QR"}});
   // Adding files and one value keeps everything else.
   assert.deepEqual([s.filesSent,s.filesSaved,s.missingFiles,s.fileCount,s.netPayment],[1,1,[],4,"321.00"]);
-  assert.deepEqual(s.bills[2].files.map(x=>[x.name,x.attachmentNo,x.steps]),[["kfc9.png","A1-003",[1]],["slip9.png","A3-001",[1]]]);
+  assert.deepEqual(s.bills[2].files.map(x=>[x.name,x.attachmentNo,x.shownOnStep]),[["kfc9.png","A1-003",2],["slip9.png","A3-001",2]]);
   assert.equal(s.bills[2].documentNo,"B-09");
   // The same file again is not stored twice.
   s=await f.ok("set_save_bill",{...A,billId:"KFC-09",paths:[files[3]],evidenceTypes:["vendorPaymentSlip"]});

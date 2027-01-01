@@ -3,6 +3,7 @@ import logging
 import os
 import re
 import tempfile
+from contextlib import contextmanager
 from copy import copy
 from datetime import datetime, timedelta, timezone
 from xml.sax.saxutils import escape, unescape
@@ -275,11 +276,24 @@ def build_doc(path, title, payload, story, page_size=A4, footer_label=None):
         canvas.drawRightString(page_width - (14 * mm), 9 * mm, f"หน้า {document.page}")
         canvas.restoreState()
 
-    doc.build(story, onFirstPage=footer, onLaterPages=footer)
+    with replacing(path) as doc.filename:
+        doc.build(story, onFirstPage=footer, onLaterPages=footer)
 
 
 def pdf_page_count(path):
     return len(PdfReader(path).pages)
+
+
+@contextmanager
+def replacing(path):
+    """A finished file takes the place of the old one. Other links to the old one keep it."""
+    part = f"{path}.part"
+    try:
+        yield part
+        os.replace(part, path)
+    finally:
+        if os.path.exists(part):
+            os.remove(part)
 
 
 def append_pdf(writer, path):
@@ -571,8 +585,8 @@ def attachment_no(file_name, index):
     return f"{match.group(1)}-{match.group(2)}" if match else str(index)
 
 
-def stamp_text(payload, file_name, index):
-    label = re.sub(r"^A\d+: ", "", raw_file_ref(payload, file_name))
+def stamp_text(payload, file_name, index, label=None):
+    label = label or re.sub(r"^A\d+: ", "", raw_file_ref(payload, file_name))
     return " · ".join(part for part in (f"แนบ {attachment_no(file_name, index)}", label, document_no(payload)) if part and part != "-")
 
 
@@ -593,6 +607,10 @@ def draw_stamp(page_canvas, text, page_width, page_height, scale=1):
 def evidence_image(raw_path):
     """The picture as JPEG bytes, upright and no larger than a page needs."""
     try:
+        if os.stat(raw_path).st_mode & 0o777 == 0:
+            # Cloud Run keeps the original in Storage. See forms/stored-files.logic.js.
+            folder, name = os.path.split(raw_path)
+            raw_path = os.path.join(os.path.dirname(folder), "page-copies", f"{name}.jpg")
         with PillowImage.open(raw_path) as image:
             image.draft("RGB", (EVIDENCE_IMAGE_SIDE, EVIDENCE_IMAGE_SIDE))
             upright = image.getexif().get(0x0112, 1) == 1
@@ -661,11 +679,11 @@ def pdf_evidence_pages(raw_path, text):
         raise EvidenceProblem("เปิดไฟล์ PDF ไม่ได้") from error
 
 
-def append_raw_annex(writer, payload, raw_dir, file_name, temp_dir, index=1):
+def append_raw_annex(writer, payload, raw_dir, file_name, temp_dir, index=1, label=None):
     """Adds one evidence file. Returns why it could not be shown, or None."""
     raw_path = os.path.join(raw_dir, file_name)
     extension = os.path.splitext(file_name)[1].lower()
-    text = stamp_text(payload, file_name, index)
+    text = stamp_text(payload, file_name, index, label)
     problem = None
     try:
         if not os.path.isfile(raw_path):
@@ -686,30 +704,38 @@ def append_raw_annex(writer, payload, raw_dir, file_name, temp_dir, index=1):
     return problem
 
 
-def append_raw_annexes(writer, payload, raw_dir, raw_files, temp_dir):
+def annexes_of(payload, raw_dir, groups=None):
+    """The evidence after a document as (folder, file, label). The server names the folders,
+    because a document of a monthly set can show files that are stored with its request."""
+    if groups is None:
+        return [(raw_dir, name, None) for name in payload.get("rawFiles") or []]
+    return [(group["dir"], item["name"], item.get("label")) for group in groups for item in group["files"]]
+
+
+def append_raw_annexes(writer, payload, annexes, temp_dir):
     """Adds every evidence file in order and names the ones that could not be shown."""
     problems = []
-    for index, file_name in enumerate(raw_files, 1):
-        reason = append_raw_annex(writer, payload, raw_dir, file_name, temp_dir, index)
+    for index, (raw_dir, file_name, label) in enumerate(annexes, 1):
+        reason = append_raw_annex(writer, payload, raw_dir, file_name, temp_dir, index, label)
         if reason:
             problems.append({"name": file_name, "attachmentNo": attachment_no(file_name, index), "documentNo": document_no(payload), "reason": reason})
     return problems
 
 
-def build_audit_packet_with_annexes(path, payload, raw_dir, form_path):
+def build_audit_packet_with_annexes(path, payload, raw_dir, form_path, groups=None):
     """The document and its evidence. Only the workflow packet has a summary page."""
-    raw_files = payload.get("rawFiles") or []
+    annexes = annexes_of(payload, raw_dir, groups)
     with tempfile.TemporaryDirectory() as temp_dir:
         writer = PdfWriter()
         append_pdf(writer, form_path)
         form_pages = len(writer.pages)
-        problems = append_raw_annexes(writer, payload, raw_dir, raw_files, temp_dir)
+        problems = append_raw_annexes(writer, payload, annexes, temp_dir)
         page_count = len(writer.pages)
-        with open(path, "wb") as handle:
-            writer.write(handle)
+        with replacing(path) as part:
+            writer.write(part)
 
     return {
-        "annexedRawFiles": len(raw_files),
+        "annexedRawFiles": len(annexes),
         "problemFiles": problems,
         "includedFormPages": form_pages,
         "pageCount": page_count,

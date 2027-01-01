@@ -1411,10 +1411,17 @@
       if (!expenseSet) return;
       const lines = payload.expenseLines || [];
       const cells = (line) => [line.date, line.category, line.purpose || line.description, line.vendor, line.billNo];
+      // The document that shows each file, as in every PDF of the set.
+      const documents = { expense_request: "ใบเบิกนี้", substitute_receipt: "ใบรับรองแทนใบเสร็จรับเงิน", cash_spend_declaration: "ใบรับรองการจ่ายเงินสดส่วนตัว", payment_voucher: "ใบสำคัญจ่าย" };
+      const shown = {};
+      for (const { showOn, attachmentNo } of expenseSet.evidence || []) (shown[showOn] ||= []).push(attachmentNo);
+      const places = Object.entries(shown).sort((a, b) => b[1].length - a[1].length)
+        .map(([kind, numbers], index) => `${documents[kind] || kind} ${numbers.length} ไฟล์${index ? ` (${numbers.join(", ")})` : ""}`);
       bills.innerHTML = `<p class="hint">${expenseSet.refId ? `Ref ID ${escapeHtml(expenseSet.refId)} · ` : ""}ชุดหลายบิล ${lines.length} บิล แก้บิลและไฟล์ผ่านผู้ช่วยบัญชี (MCP) เท่านั้น หน้านี้ใช้ตรวจและอนุมัติ</p>
         <table><thead><tr><th>ลำดับ</th><th>วันที่</th><th>หมวด</th><th>จุดประสงค์</th><th>ผู้ขาย</th><th>เลขบิล</th><th class="amount">ยอดจ่าย</th><th>หมายเหตุ</th><th>ไฟล์แนบ</th></tr></thead>
         <tbody>${lines.map((line, index) => `<tr><td>${index + 1}</td>${cells(line).map((value) => `<td>${escapeHtml(value || "-")}</td>`).join("")}<td class="amount">${escapeHtml(line.paidAmount || "-")}</td><td>${escapeHtml(line.note || "-")}</td><td>${escapeHtml((line.attachmentNos || []).join(", ") || "-")}</td></tr>`).join("")}</tbody></table>
-        <p>${(expenseSet.categoryTotals || []).map((row) => `${escapeHtml(row.category)} ${escapeHtml(row.billCount)} บิล ${escapeHtml(row.amount)} บาท`).join(" · ")}</p>`;
+        <p>${(expenseSet.categoryTotals || []).map((row) => `${escapeHtml(row.category)} ${escapeHtml(row.billCount)} บิล ${escapeHtml(row.amount)} บาท`).join(" · ")}</p>
+        ${places.length ? `<p class="hint" id="expenseSetEvidence">หลักฐานแนบกับ: ${escapeHtml(places.join(" · "))}</p>` : ""}`;
     }
 
     function addLine() {

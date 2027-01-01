@@ -89,6 +89,7 @@ One expense request that covers many bills. SETS needs `EXPENSE_SETS=1` on the b
 | expense_set_create, expense_set_update | SETS | Starts a set or corrects its heading. The same heading returns the same set |
 | expense_set_save_bill | SETS | Adds or corrects one bill and appends its files, at most 20 files and 20 MiB per call and 200 files per set. Files that were not stored are named in `missingFiles` |
 | expense_set_remove, expense_set_move | SETS | Removes a bill or files, or moves bills with their files to another set |
+| expense_set_arrange | SETS | Before submission: the order of the bills, the order of the files in a bill, and the one document that shows a file. Without it the evidence goes bill by bill (receipt, slip, photos) after the substitute receipt, or after the request in a set that has none. Every PDF, the checklist, the approver's page and the Drive names follow it. Attachment numbers follow the order |
 | expense_set_status | SETS | Bills, attachment numbers, category totals, `submitErrors` and `warnings`. A bill without a file is a submit error. With `paths` it compares every original with what is stored |
 | expense_set_round | SETS | Reads every monthly set of one accounting month, with its bills, problems and what was unpaid at month end, in one call |
 | expense_set_create_draft | SETS | Creates the transaction and the draft request. expense_prepare_step then prepares and submits every document before the voucher, and returns their PDFs with one `approval` |

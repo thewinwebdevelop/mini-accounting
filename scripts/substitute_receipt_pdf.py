@@ -14,6 +14,7 @@ from pdf_common import (
     approver_signer, certified_bill_table, prints_signers, set_reference_rows, submitted_signer,
     amount,
     append_pdf,
+    annexes_of,
     append_raw_annexes,
     build_doc,
     company_info,
@@ -21,6 +22,7 @@ from pdf_common import (
     paragraph,
     styled_table,
     text,
+    replacing,
 )
 
 RECEIPT_TYPE_LABELS = {
@@ -205,9 +207,9 @@ def build_substitute_receipt_story(payload):
     return story
 
 
-def build_substitute_receipt_outputs(payload, output_dir, raw_dir):
+def build_substitute_receipt_outputs(payload, output_dir, raw_dir, groups=None):
     receipt_path = os.path.join(output_dir, "01_ใบรับรองแทนใบเสร็จรับเงิน.pdf")
-    raw_files = payload.get("rawFiles") or []
+    annexes = annexes_of(payload, raw_dir, groups)
 
     with tempfile.TemporaryDirectory() as temp_dir:
         body_path = os.path.join(temp_dir, "receipt-body.pdf")
@@ -217,12 +219,12 @@ def build_substitute_receipt_outputs(payload, output_dir, raw_dir):
         append_pdf(writer, body_path)
         # The workflow packet takes only the certificate itself and adds the evidence once.
         writer.add_metadata({FORM_PAGES_KEY: str(len(writer.pages))})
-        problems = append_raw_annexes(writer, payload, raw_dir, raw_files, temp_dir)
+        problems = append_raw_annexes(writer, payload, annexes, temp_dir)
 
-        with open(receipt_path, "wb") as handle:
-            writer.write(handle)
+        with replacing(receipt_path) as part:
+            writer.write(part)
 
     metadata_by_path = {
-        receipt_path: {"annexedRawFiles": len(raw_files), "problemFiles": problems},
+        receipt_path: {"annexedRawFiles": len(annexes), "problemFiles": problems},
     }
     return [receipt_path], metadata_by_path

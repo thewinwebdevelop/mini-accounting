@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
@@ -46,6 +47,7 @@ const {
   getExpenseRequestFile,
   getSubstituteReceiptDraft,
   getLegacySubstituteReceiptDraftFile,
+  getPythonExecutable,
   getSubstituteReceiptFile,
   getSubmittedSubstituteReceipt,
   getWorkflowDocument,
@@ -89,6 +91,7 @@ const {
   syncWorkflowTransactionToDrive,
   syncWorkflowTransactionToSheets,
 } = require("./forms/local-server.logic.js");
+const { chunks, originalBytes, useStorage } = require("./forms/stored-files.logic.js");
 const {
   LIGHTWEIGHT_DOCUMENT_KINDS,
   buildWorkflowDocumentPayload,
@@ -340,6 +343,7 @@ const createCloudDocumentFileSynchronizer = filesRoot => createDocumentFileSynch
   rootDir: filesRoot,
   client: createSupabaseAdminClient({ url: runtimeEnv.SUPABASE_URL, serviceRoleKey: runtimeEnv.SUPABASE_SERVICE_ROLE_KEY }),
   storageClient: createSupabaseStorageClient({ url: runtimeEnv.SUPABASE_URL, serviceRoleKey: runtimeEnv.SUPABASE_SERVICE_ROLE_KEY, bucket: runtimeEnv.SUPABASE_STORAGE_BUCKET }),
+  standIns: true,
 });
 const documentFileSynchronizer = cloudRun ? createCloudDocumentFileSynchronizer(rootDir) : null;
 const customLabelStorageClient = cloudRun
@@ -504,8 +508,23 @@ async function resolveDocumentFileReference({ documentKind, documentNo, section,
 
 const cloudDocumentMutationContext = new AsyncLocalStorage();
 
+if (cloudRun) useStorage({
+  python: getPythonExecutable,
+  store: (root, file) => createCloudDocumentFileSynchronizer(root).store(path.resolve(root), file),
+  download: (objectPath, range) => downloadStorageObject(
+    createSupabaseStorageClient({ url: runtimeEnv.SUPABASE_URL, serviceRoleKey: runtimeEnv.SUPABASE_SERVICE_ROLE_KEY, bucket: runtimeEnv.SUPABASE_STORAGE_BUCKET }), objectPath, range),
+});
+
 // Files of earlier documents leave the memory of a Cloud Run server while nobody else is using it.
-const CLOUD_FILES_KEPT = 450 * 1024 * 1024; // more than the largest monthly set
+const CLOUD_FILES_KEPT = 60 * 1024 * 1024; // of the 512 MiB that the server has for everything
+// Drawing the PDFs of a large set takes most of that memory, so one set is worked on at a time.
+const SET_ACTIONS = ["set_create_draft", "prepare", "set_approve", "set_close", "packet"];
+let lastSetAction = Promise.resolve();
+const oneSetAtATime = (work) => {
+  const run = lastSetAction.then(work);
+  lastSetAction = run.catch(() => {});
+  return run;
+};
 let openRequests = 0;
 async function releaseCloudDocuments(options) {
   if (!cloudRun || !documentFileSynchronizer || openRequests > 1) return;
@@ -2070,7 +2089,7 @@ async function handleExpenseRequestFile(fileRoute, response) {
         fileName: fileRoute.fileName,
       }),
     });
-    const served = await documentFileAdapter.read({ file, localRead: () => readFile(file.absolutePath) });
+    const served = await documentFileAdapter.read({ file, localRead: () => originalBytes(file.absolutePath) });
     const body = Buffer.isBuffer(served) ? served : served.body;
     const contentType = (Buffer.isBuffer(served) ? "" : served.contentType) || mimeTypes[path.extname(file.absolutePath).toLowerCase()] || "application/octet-stream";
     response.writeHead(200, { "content-type": contentType });
@@ -2096,7 +2115,7 @@ async function handleSubstituteReceiptFile(fileRoute, response) {
         fileName: fileRoute.fileName,
       }),
     });
-    const served = await documentFileAdapter.read({ file, localRead: () => readFile(file.absolutePath) });
+    const served = await documentFileAdapter.read({ file, localRead: () => originalBytes(file.absolutePath) });
     const body = Buffer.isBuffer(served) ? served : served.body;
     const contentType = (Buffer.isBuffer(served) ? "" : served.contentType) || mimeTypes[path.extname(file.absolutePath).toLowerCase()] || "application/octet-stream";
     response.writeHead(200, { "content-type": contentType });
@@ -2138,7 +2157,7 @@ async function redrawCloudWorkflowDocumentPdfNow({ documentKind, documentNo, fil
       await rebuildDocumentIndex(workDir);
       redrawn = await refreshWorkflowDocumentCompanySettings({ rootDir: workDir, ...identity, companySettingsResolver: resolveCompanySettings });
       const file = await getWorkflowDocumentFile({ rootDir: workDir, ...identity, section: "pdf", fileName });
-      const bytes = await readFile(file.absolutePath);
+      const bytes = await originalBytes(file.absolutePath);
       await createDocumentDataAdapter({
         env: runtimeEnv,
         persistFiles: ({ folderPath, sourceHash }) => files.sync({ ...identity, folderPath, sourceHash }),
@@ -2197,7 +2216,7 @@ async function handleWorkflowDocumentFile(fileRoute, response) {
         fileName: fileRoute.fileName,
       }),
     });
-    const served = await documentFileAdapter.read({ file, localRead: () => readFile(file.absolutePath) });
+    const served = await documentFileAdapter.read({ file, localRead: () => originalBytes(file.absolutePath) });
     const body = Buffer.isBuffer(served) ? served : served.body;
     const contentType = (Buffer.isBuffer(served) ? "" : served.contentType) || mimeTypes[path.extname(file.absolutePath).toLowerCase()] || "application/octet-stream";
     response.writeHead(200, fileRoute.section === "pdf"
@@ -3055,13 +3074,17 @@ async function handleWorkflowTransactionFile(fileRoute, response) {
       section: fileRoute.section,
       fileName: fileRoute.fileName,
     });
-    const body = await readFile(file.absolutePath);
+    // A packet can be larger than the memory that is free, so it goes out in parts.
+    const parts = chunks(file.absolutePath);
+    const first = await parts.next();
     const contentType = mimeTypes[path.extname(file.absolutePath).toLowerCase()] || "application/octet-stream";
     response.writeHead(200, fileRoute.section === "pdf"
       ? pdfResponseHeaders({ fileName: fileRoute.fileName, download: true })
       : { "content-type": contentType });
-    response.end(body);
+    if (first.value) response.write(first.value);
+    await pipeline(parts, response);
   } catch (error) {
+    if (response.headersSent) return response.destroy();
     sendJson(response, 404, {
       error: error.message || "ไม่สามารถเปิดไฟล์ธุรกรรมได้",
     });
@@ -4848,14 +4871,17 @@ const server = createServer(async (request, response) => {
       // Off by default. Approvals use the account's current role, never one granted by configuration.
       const approver = runtimeEnv.EXPENSE_MCP_APPROVE === "1" && !docsTeam ? account || actor : null;
       const body = await readJsonBody(request);
-      // These steps draw every PDF of a set: no room for the files of other sets beside them.
-      if (cloudRun && ["set_create_draft","prepare","set_approve","set_close"].includes(body?.action)) {
-        const batch = body.batchId && await lineWorkflow.store.getForActor(body.batchId,actor).catch(()=>null);
-        await releaseCloudDocuments({keep:batch?.transactionNo || ""});
-      }
-      const result = await expenseAssistant({actor,approver,body,workflow:lineWorkflow,signing:documentSigning,
+      const act = async () => {
+        // These steps draw every PDF of a set: no room for the files of other sets beside them.
+        if (cloudRun && SET_ACTIONS.includes(body?.action)) {
+          const batch = body.batchId && await lineWorkflow.store.getForActor(body.batchId,actor).catch(()=>null);
+          await releaseCloudDocuments({keep:batch?.transactionNo || ""});
+        }
+        return expenseAssistant({actor,approver,body,workflow:lineWorkflow,signing:documentSigning,
         sets:runtimeEnv.EXPENSE_SETS === "1",...(docsTeam && {team:"docs"}),
         templates:listRuntimeWorkflowTemplates,profile:()=>cloudRun ? getLineConfirmationProfile({auth:actor}) : null});
+      };
+      const result = await (cloudRun && SET_ACTIONS.includes(body?.action) ? oneSetAtATime(act) : act());
       sendJson(response,200,result);
     } catch (error) {
       sendJson(response,error.statusCode || 500,{error:error.statusCode ? error.message : "ไม่สามารถดำเนินการรายจ่ายได้ ตรวจสถานะก่อนลองอีกครั้ง",

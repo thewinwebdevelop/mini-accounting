@@ -4,6 +4,7 @@
 const { createHash } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
 const { getEvidenceRef } = require('./expense-request.logic.js');
+const { getDocumentTypeDefinition } = require('./workflow.logic.js');
 const { buildReviewedWorkflowContext, evidenceIdsForStep, evidenceKeyForStep } = require('./line-workflow-review.logic.js');
 
 const SET_MAX_FILES = 200;
@@ -56,8 +57,16 @@ function cleanBill(bill = {}) {
   return result;
 }
 
-// The files a request shows, in bill order, with the number each one gets there. The stored
-// raw file of A1-002 is A1_receipt_002.
+// Within a bill: receipt, tax invoice, slip to the vendor, refund slip, photos, other.
+const EVIDENCE_ORDER = ['receipt', 'fullTaxInvoice', 'vendorPaymentSlip', 'reimbursementSlip', 'businessEvidence', 'otherEvidence'];
+// A file is shown with one document of the set. Accounting may choose which; otherwise it is
+// the substitute receipt, or the request when the set has none.
+const usualPlace = template => template.documentSteps.find(s => s.documentKind === 'substitute_receipt') || template.documentSteps[0];
+const placeOf = (batch, id) => batch.templateSnapshot.documentSteps.find(s => s.stepId === batch.evidencePlaces?.[id]) || usualPlace(batch.templateSnapshot);
+const documentName = step => getDocumentTypeDefinition(step.documentKind)?.label || step.documentKind;
+
+// The files of the bills, in bill order, with the number each one gets in the request. The
+// stored raw file of A1-002 is A1_receipt_002.
 function attachments(batch) {
   const { stepId, documentKind } = batch.templateSnapshot.documentSteps[0];
   const counts = {};
@@ -65,6 +74,7 @@ function attachments(batch) {
     const evidenceKey = evidenceKeyForStep(batch, id, documentKind);
     counts[evidenceKey] = (counts[evidenceKey] || 0) + 1;
     return { id, evidenceKey, hash: batch.evidenceHashes[batch.evidenceIds.indexOf(id)], name: batch.evidenceNames?.[id] || '',
+      billId: batch.bills.find(b => b.evidenceIds.includes(id))?.billId || '', showOn: placeOf(batch, id).documentKind,
       attachmentNo: `${getEvidenceRef(evidenceKey)}-${String(counts[evidenceKey]).padStart(3, '0')}` };
   });
 }
@@ -134,20 +144,33 @@ const billPeriod = bills => {
   const dates = bills.map(b => b.expenseDate || '').filter(Boolean).sort();
   return { certificationStartDate: dates[0] || '', certificationEndDate: dates.at(-1) || '' };
 };
-// Tells whether a stored request still shows exactly these bills and files.
+// Tells whether a stored request still shows exactly these bills and files, each in its place.
 function setDigest(batch) {
-  return createHash('sha256').update(JSON.stringify([['accountingMonth', ...INFO_FIELDS].map(k => batch.set[k] || ''), expenseLines(batch), attachments(batch).map(a => [a.evidenceKey, a.hash, a.name])])).digest('hex');
+  return createHash('sha256').update(JSON.stringify([['accountingMonth', ...INFO_FIELDS].map(k => batch.set[k] || ''), expenseLines(batch), attachments(batch).map(a => [a.evidenceKey, a.hash, a.name, a.billId, a.showOn])])).digest('hex');
 }
 const requestFields = batch => ({
   expenseLines: expenseLines(batch),
   signerNames: { reviewer: { name: batch.set.reviewerName || '', position: batch.set.reviewerPosition || '' } },
-  expenseSet: { setId: batch.id, refId: batch.refId || '', digest: setDigest(batch), billCount: batch.bills.length, categoryTotals: categoryTotals(batch.bills) }
+  expenseSet: { setId: batch.id, refId: batch.refId || '', digest: setDigest(batch), billCount: batch.bills.length, categoryTotals: categoryTotals(batch.bills),
+    evidence: attachments(batch).map(({ attachmentNo, billId, showOn }) => ({ attachmentNo, billId, showOn })) }
 });
 
 const unresolvedDuplicates = bill => {
   const accepted = bill.duplicateDecision?.matchIds || [];
   return (bill.duplicates || []).filter(d => !accepted.includes(d.id));
 };
+// What a chosen place leaves the owner without when approving.
+function placeWarnings(batch) {
+  const certified = batch.templateSnapshot.documentSteps.some(s => s.documentKind === 'substitute_receipt');
+  return batch.bills.flatMap(b => {
+    const places = b.evidenceIds.map(id => placeOf(batch, id).documentKind);
+    return [
+      ...(certified && places.length && !places.includes('substitute_receipt') ? [`${billName(b)}: ใบรับรองแทนใบเสร็จไม่เหลือหลักฐานของบิลนี้`] : []),
+      // The voucher is made after the approval.
+      ...(places.includes('payment_voucher') ? [`${billName(b)}: มีหลักฐานแนบที่ใบสำคัญจ่าย PDF ที่ส่งขออนุมัติจะยังไม่แสดงไฟล์นั้น`] : [])
+    ];
+  });
+}
 // Everything that keeps a set's request from being submitted, and what the owner should only know.
 function checkSet(batch) {
   const errors = [];
@@ -184,7 +207,7 @@ function checkSet(batch) {
     if (open.length) errors.push(`${name}: อาจเคยเบิกแล้ว (${open.map(d => d.label).join(', ')}) รอเจ้าของตัดสิน`);
     if (b.expenseDate && !b.expenseDate.startsWith(set.accountingMonth)) warnings.push(`${name}: วันที่ ${b.expenseDate} ไม่อยู่ในเดือนบัญชี ${set.accountingMonth}`);
   }
-  return { errors, warnings };
+  return { errors, warnings: [...warnings, ...placeWarnings(batch)] };
 }
 
 // ---- The transfer slip. Accounting reads it; the system only compares. ----
@@ -211,10 +234,11 @@ function compareSlip(batch, slip, { approvedDate }) {
 
 function billView(batch, bill, numbers = new Map(attachments(batch).map(a => [a.id, a.attachmentNo]))) {
   const { evidenceIds, duplicates, ...data } = bill;
+  const { documentSteps } = batch.templateSnapshot;
   return { ...data, billAmount: money(billTotal(bill)), claimedAmount: money(paid(bill)), fileCountSaved: evidenceIds.length,
     files: evidenceIds.map(id => ({ fileId: fileIdOf(batch.evidenceHashes[batch.evidenceIds.indexOf(id)]), name: batch.evidenceNames[id],
       evidenceType: batch.evidenceTypes[id], attachmentNo: numbers.get(id) || '',
-      steps: batch.templateSnapshot.documentSteps.flatMap((s, i) => batch.evidenceSteps[id].includes(s.stepId) ? [i + 1] : []) })),
+      shownOnStep: documentSteps.indexOf(placeOf(batch, id)) + 1, shownOn: documentName(placeOf(batch, id)) })),
     ...(duplicates?.length && { duplicates, duplicatesWaiting: unresolvedDuplicates(bill).length }) };
 }
 const shownSlip = ({ keys, sha256, ...shown }) => shown;
@@ -230,7 +254,7 @@ function setSummary(batch) {
 
 // ---- Changes. Each works on a copy and returns the fields to store. ----
 const copy = batch => structuredClone({ set: batch.set, bills: batch.bills, evidenceIds: batch.evidenceIds, evidenceHashes: batch.evidenceHashes,
-  evidenceTypes: batch.evidenceTypes, evidenceSteps: batch.evidenceSteps, evidenceNames: batch.evidenceNames });
+  evidenceTypes: batch.evidenceTypes, evidenceSteps: batch.evidenceSteps, evidenceNames: batch.evidenceNames, evidencePlaces: batch.evidencePlaces || {} });
 const findBill = (next, billId) => next.bills.find(b => b.billId === billId) || fail(404, `ไม่พบบิล ${billId} ในชุดนี้`);
 function dropUnused(next, ids) {
   for (const id of ids) {
@@ -239,12 +263,14 @@ function dropUnused(next, ids) {
     if (at < 0) continue;
     next.evidenceIds.splice(at, 1);
     next.evidenceHashes.splice(at, 1);
-    for (const map of ['evidenceTypes', 'evidenceSteps', 'evidenceNames']) delete next[map][id];
+    for (const map of ['evidenceTypes', 'evidenceSteps', 'evidenceNames', 'evidencePlaces']) delete next[map][id];
   }
 }
 // Bill files first, in bill order, then files of later steps. Derived values follow the bills.
 function finish(batch, next) {
   const hashes = new Map(next.evidenceIds.map((id, i) => [id, next.evidenceHashes[i]]));
+  const rank = id => EVIDENCE_ORDER.indexOf(next.evidenceTypes[id]);
+  for (const b of next.bills) if (!b.evidenceArranged) b.evidenceIds.sort((x, y) => rank(x) - rank(y));
   next.evidenceIds = [...new Set([...next.bills.flatMap(b => b.evidenceIds), ...next.evidenceIds])];
   next.evidenceHashes = next.evidenceIds.map(id => hashes.get(id));
   next.primaryEvidenceId = '';
@@ -255,6 +281,12 @@ function finish(batch, next) {
     payee: { ...batch.confirmedContext.payee, ...context.payee }, purpose: context.purpose, parties: context.parties, lines: context.lines };
   return next;
 }
+function setPlace(next, id, step, template) {
+  if (step === usualPlace(template)) delete next.evidencePlaces[id];
+  else next.evidencePlaces[id] = step.stepId;
+}
+// The files of the bills are stored with the request. A later step among their steps is the
+// document that shows them.
 function addFiles(next, bill, files, template) {
   const first = template.documentSteps[0].stepId;
   for (const f of files) {
@@ -267,8 +299,32 @@ function addFiles(next, bill, files, template) {
       next.evidenceNames[id] = f.name;
     }
     next.evidenceTypes[id] = f.evidenceType;
-    next.evidenceSteps[id] = template.documentSteps.map(s => s.stepId).filter(s => s === first || f.stepIds?.includes(s));
+    next.evidenceSteps[id] = [first];
+    if (f.stepIds?.length > 1) fail(400, `ไฟล์ ${f.name} แสดงได้กับเอกสารใบเดียว ระบุขั้นเดียว`);
+    const place = template.documentSteps.find(s => s.stepId === f.stepIds?.[0]);
+    if (place) setPlace(next, id, place, template);
     if (!bill.evidenceIds.includes(id)) bill.evidenceIds.push(id);
+  }
+}
+// The named ones first, in the given order. The others follow as they were.
+function reorder(list, names, nameOf, missing) {
+  const first = [...new Set(names)].map(name => list.find(x => nameOf(x) === name) || missing(name));
+  return [...first, ...list.filter(x => !first.includes(x))];
+}
+// Order of the bills, order of the files in a bill, and the document that shows a file.
+function arrange(next, { billOrder = [], evidenceOrder = [], moves = [] }, template) {
+  const fileId = id => fileIdOf(next.evidenceHashes[next.evidenceIds.indexOf(id)]);
+  const noFile = name => fail(404, `ไม่พบไฟล์ ${name} ในบิลที่ระบุ`);
+  next.bills = reorder(next.bills, billOrder, b => b.billId, billId => findBill(next, billId));
+  for (const { billId, fileIds } of evidenceOrder) {
+    const bill = findBill(next, billId);
+    bill.evidenceIds = reorder(bill.evidenceIds, fileIds, fileId, noFile);
+    bill.evidenceArranged = true;
+  }
+  for (const { billId, fileIds, step } of moves) {
+    const place = template.documentSteps[step - 1] || fail(400, `ชุดนี้ไม่มีเอกสารขั้น ${step}`);
+    const among = billId === undefined ? next.bills.flatMap(b => b.evidenceIds) : findBill(next, billId).evidenceIds;
+    for (const id of fileIds ? reorder(among, fileIds, fileId, noFile).slice(0, new Set(fileIds).size) : among) setPlace(next, id, place, template);
   }
 }
 function changeSet(batch, change) {
@@ -290,7 +346,8 @@ function changeSet(batch, change) {
     const missing = [...new Set([...(bill.missingFiles || []), ...(change.missing || [])])].filter(name => !saved.includes(name));
     if (missing.length && change.bill?.fileCount !== bill.evidenceIds.length) bill.missingFiles = missing;
     else delete bill.missingFiles;
-  } else if (change.type === 'removeBill') {
+  } else if (change.type === 'arrange') arrange(next, change, batch.templateSnapshot);
+  else if (change.type === 'removeBill') {
     const bill = findBill(next, change.billId);
     next.bills.splice(next.bills.indexOf(bill), 1);
     dropUnused(next, bill.evidenceIds);
@@ -320,13 +377,13 @@ function moveBills(from, to, billIds) {
   if (from.id === to.id) fail(400, 'ชุดปลายทางต้องไม่ใช่ชุดเดิม');
   const a = copy(from);
   const b = copy(to);
-  const kinds = new Map(from.templateSnapshot.documentSteps.map(s => [s.stepId, s.documentKind]));
   for (const billId of new Set(billIds)) {
     const bill = findBill(a, billId);
     if (b.bills.some(x => x.billId === billId)) fail(409, `ชุดปลายทางมีบิล ${billId} อยู่แล้ว`);
     if (b.bills.length >= SET_MAX_BILLS) fail(400, `หนึ่งชุดรับได้ไม่เกิน ${SET_MAX_BILLS} บิล`);
     const files = bill.evidenceIds.map(id => ({ evidenceId: id, hash: a.evidenceHashes[a.evidenceIds.indexOf(id)], name: a.evidenceNames[id], evidenceType: a.evidenceTypes[id],
-      stepIds: to.templateSnapshot.documentSteps.filter(s => a.evidenceSteps[id].some(x => kinds.get(x) === s.documentKind)).map(s => s.stepId) }));
+      // A place accounting chose goes along when the other set has that document.
+      stepIds: a.evidencePlaces[id] ? to.templateSnapshot.documentSteps.filter(s => s.documentKind === placeOf(from, id).documentKind).map(s => s.stepId) : [] }));
     const moved = { ...bill, evidenceIds: [] };
     b.bills.push(moved);
     addFiles(b, moved, files, to.templateSnapshot);
@@ -338,5 +395,5 @@ function moveBills(from, to, billIds) {
 
 module.exports = {
   SET_MAX_FILES, SET_MAX_BILLS, LOCKED, INFO_FIELDS, isSet, isCompleteDocsTemplate, cleanInfo, attachments, expenseLines, categoryTotals, setContext,
-  setDigest, requestFields, nextRefId, REF_ID, certificateLines, billPeriod, slipRef, slipKeys, compareSlip, checkSet, setSummary, changeSet, moveBills, fileIdOf, netPayment, billName
+  setDigest, requestFields, nextRefId, REF_ID, certificateLines, billPeriod, slipRef, slipKeys, compareSlip, placeWarnings, checkSet, setSummary, changeSet, moveBills, fileIdOf, netPayment, billName
 };

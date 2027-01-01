@@ -91,7 +91,7 @@ async function storageRequest(client, objectPath, options = {}) {
 }
 
 async function uploadStorageObject(client, { objectPath, body, contentType = "application/octet-stream", headers = {} } = {}) {
-  if (!(Buffer.isBuffer(body) || body instanceof Uint8Array)) {
+  if (!(Buffer.isBuffer(body) || body instanceof Uint8Array || body instanceof Blob)) {
     throw createStorageError("SUPABASE_STORAGE_BODY_INVALID", "Supabase Storage body must be bytes");
   }
   const response = await storageRequest(client, objectPath, {
@@ -110,8 +110,9 @@ async function uploadStorageObject(client, { objectPath, body, contentType = "ap
   }
 }
 
-async function downloadStorageObject(client, objectPath) {
-  const response = await storageRequest(client, objectPath, { method: "GET" });
+// `range` is {start, end} in bytes, without the byte at `end`.
+async function downloadStorageObject(client, objectPath, range) {
+  const response = await storageRequest(client, objectPath, { method: "GET", ...(range && { headers: { Range: `bytes=${range.start}-${range.end - 1}` } }) });
   return Buffer.from(await response.arrayBuffer());
 }
 

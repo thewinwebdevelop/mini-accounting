@@ -11,10 +11,11 @@
 | เรื่อง | รายละเอียด |
 | --- | --- |
 | อนุมัติ PDF ตัวอย่าง | 6 ไฟล์ (1 บิลและ 30 บิล ของ 3 ชุด) |
-| หน่วยความจำ | แนะนำ 2 GiB วัด 30 บิล 90 ไฟล์ 3 ชุดต่อเนื่อง ใช้สูงสุด 1,483 MiB ที่ 512 MiB ชุดขนาดนี้ไม่ผ่าน |
 | ช่วงเวลา | หยุดใช้เว็บและ MCP ตั้งแต่เริ่มสำรองจนตรวจหลัง deploy เสร็จ |
 | ที่เก็บไฟล์สำรอง | ดิสก์ที่เข้ารหัส เข้าถึงได้เฉพาะผู้ดูแล ไฟล์มีข้อมูลการเงิน ห้ามเข้า Git หรือส่งในแชท |
 | สิทธิ์ฐานข้อมูล | `DB_URL` ของระบบจริง ผู้ดูแลใส่เองในเครื่อง ห้ามส่งในแชทหรือพิมพ์ลงประวัติคำสั่ง |
+
+เครื่องใช้ขนาดเดิม 512 MiB, 1 vCPU ตามที่เจ้าของตัดสิน ห้ามเพิ่มหน่วยความจำ CPU หรือจำนวนเครื่องขั้นต่ำในขั้นใด
 
 ฐานข้อมูลจริงไม่มี backup อัตโนมัติและไม่มี PITR ไฟล์จากขั้น 1 จึงเป็นทางกู้คืนเดียว
 
@@ -108,20 +109,23 @@ psql "$DB_URL" -Atc "select to_regclass('public.user_payment_accounts'), to_regp
 
 ถ้าให้ทีมเอกสารใช้กุญแจแยก ผู้ดูแลสร้างกุญแจเองและใช้เฉพาะค่า SHA-256 บนเซิร์ฟเวอร์ ห้ามซ้ำกับกุญแจเดิม
 
-## 6. 🔒 เปิดสวิตช์และเพิ่มหน่วยความจำ
+## 6. 🔒 เปิดสวิตช์
 
 ```bash
 run=(gcloud run services) ; at=(--project mini-accounting-509820 --region asia-southeast1)
-"${run[@]}" update sweet-house "${at[@]}" --memory=2Gi --no-traffic --tag=sets-check \
+"${run[@]}" update sweet-house "${at[@]}" --no-traffic --tag=sets-check \
   --update-env-vars=EXPENSE_SETS=1                # เพิ่ม ,EXPENSE_MCP_DOCS_HASH=<sha256> ถ้าใช้กุญแจทีมเอกสาร
 "${run[@]}" describe sweet-house "${at[@]}" --format='value(status.latestCreatedRevisionName)'   # เรียกว่า SETS
 ```
 
 - จด revision ที่รับ traffic ก่อนสลับ เรียกว่า `OFF` (โปรแกรมเดียวกันแต่ปิดสวิตช์)
 - เปิด URL ของแท็ก `sets-check` ที่ `/api/healthz` ต้องตอบ `ok`
+- ขนาดเครื่องต้องเท่าเดิม: `"${run[@]}" describe sweet-house "${at[@]}" --format='value(spec.template.spec.containers[0].resources.limits)'` ต้องเป็น `cpu=1` และ `memory=512Mi`
 - ย้าย traffic: `"${run[@]}" update-traffic sweet-house "${at[@]}" --to-revisions=SETS=100`
 - เครื่องที่ใช้ MCP: อัปเดตไฟล์ `mcp/` เป็นรุ่นเดียวกัน ตั้ง `SWEET_HOUSE_MCP_SETS=1` และ `SWEET_HOUSE_MCP_WRITE=1` แล้วเริ่ม MCP ใหม่ ทำหลังเซิร์ฟเวอร์เสมอ เครื่องทีมเอกสารไม่ตั้ง `SWEET_HOUSE_MCP_APPROVE`
 - ชุดแรกใช้บิลจริงจำนวนน้อย และหยุดที่ PDF ร่างให้เจ้าของตรวจก่อนส่งอนุมัติ
+- หลังชุดแรก ดูกราฟ Memory utilization ของ Cloud Run และ log คำว่า `Memory limit` ก่อนทำชุดใหญ่ ผลวัดใน Docker นับไฟล์ใน `/tmp` แล้ว แต่ระบบไฟล์ของ Cloud Run จริงยังไม่ได้ลอง ถ้าใช้เกิน 80% หรือเครื่องเริ่มใหม่เอง ให้ย้าย traffic กลับ `OFF` แล้วแจ้งเจ้าของ ห้ามเพิ่มหน่วยความจำเอง
+- PDF ชุดรวมหนึ่งไฟล์เก็บใน Supabase ได้ไม่เกิน 50 MB (เพดานเดิมของ bucket) ระบบจึงหยุดก่อนส่งขออนุมัติเมื่อหลักฐานใน PDF รวมเกิน 48 MB รูปละประมาณ 4 MB หลังย่อแล้วได้ราว 50 บิลหรือ 150 รูป ให้นำบางบิลออกด้วย `expense_set_remove` แล้วใส่ในอีกชุด
 
 ## 7. 🔒 ซิงก์รายการ ม.ค. 2570 ซ้ำ
 

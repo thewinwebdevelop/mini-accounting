@@ -1,6 +1,7 @@
 "use strict";
 const { createHash } = require("node:crypto");
-const { writeFile, mkdir, readFile } = require("node:fs/promises");
+const { writeFile, mkdir } = require("node:fs/promises");
+const { fileDigest } = require("./stored-files.logic.js");
 const path = require("node:path");
 const { inspectMedia } = require("./line-workflow-controller.logic.js");
 const { writeWorkflowDocumentFiles } = require("./local-server.logic.js");
@@ -53,7 +54,7 @@ async function renderSlip(root, next, bytes) {
   if (!raw.startsWith(path.resolve(root, "documents") + path.sep)) reject("โฟลเดอร์ไม่ถูกต้อง");
   await mkdir(raw, {recursive:true});
   for (const file of next.rawFiles.slice(0,-1)) {
-    if (path.basename(file) !== file || digest(await readFile(path.join(raw,file))) === next.transferProof.sha256)
+    if (path.basename(file) !== file || (await fileDigest(path.join(raw,file))).sha256 === next.transferProof.sha256)
       reject("ตรวจสอบไฟล์หลักฐานเดิม อาจมีไฟล์ซ้ำ",409);
   }
   await writeFile(path.join(raw, next.transferProof.storedName), bytes, {flag:"wx"});

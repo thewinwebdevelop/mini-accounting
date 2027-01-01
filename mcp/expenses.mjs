@@ -271,6 +271,7 @@ if (process.env.SWEET_HOUSE_MCP_WRITE === "1") {
       category:text.describe("หมวด: วัสดุแพ็คสินค้า, ค่าส่ง/ขนส่ง, ค่าโฆษณา, ค่าเช่า, ค่าบริการ, ซื้อสินค้าเพื่อขาย, อื่น ๆ"),purpose:text.describe("จุดประสงค์ของบิลนี้"),description:text.describe("รายการที่ซื้อ"),
       amountBeforeVat:amount,vatAmount:amount,withholdingTax:amount,paidAmount:amount.describe("ยอดจ่ายจริง"),
       note:text.describe("หมายเหตุ ต้องมีเมื่อยอดบิลกับยอดจ่ายต่างกัน"),fileCount:z.number().int().min(0).max(200).describe("How many files this bill has in total, when known. The request is held back until that many are saved.")}).partial().strict();
+    const fileIds=z.array(z.string().regex(/^[a-f0-9]{12}$/)).min(1).max(200).describe("fileId values from expense_set_status");
     const draftOnly=" Works only while the expense request is a draft; refused once it was submitted or approved. Prepares a draft only: no approval, no payment.";
     register("expense_set_create","set_create","Start a set: one expense request that covers many bills. Use for a monthly round; use expense_import for a single bill. templateId must be the template the owner chose. Repeating with the same template, month, requester and title returns the same set. Then add bills with expense_set_save_bill.",{
       templateId:z.string().min(1),title:text.min(1),accountingMonth:z.string().regex(/^\d{4}-\d{2}$/),businessPurpose:text.min(1).describe("จุดประสงค์รวมของรอบ"),requesterName:text.min(1),
@@ -279,13 +280,19 @@ if (process.env.SWEET_HOUSE_MCP_WRITE === "1") {
     register("expense_set_update","set_update","Correct the heading of a set: title, overall purpose, requester or payment reference."+draftOnly,{batchId,info},false);
     register("expense_set_save_bill","set_save_bill","Add one bill to a set, or correct it: only the given fields change and files are added to the ones already there. Send at most 20 files and 20 MiB per call and call again with the same billId for the rest; a set holds up to 200 files. Repeating is safe, the same file is never stored twice. Files that could not be read or saved are named in missingFiles and the rest are kept: tell the owner and send those again. Judge evidenceTypes from what each file shows. Show duplicates and warnings to the owner."+draftOnly,{
       batchId,billId,bill:bill.default({}),paths:paths.optional(),evidenceTypes:evidenceTypes.optional().describe("One per path, same order; required with paths. "+typeHelp),
-      evidenceSteps:evidenceSteps.optional().describe("One list per path: other steps whose document also shows the file. Bill files always belong to step 1. Leave out normally.")
+      evidenceSteps:evidenceSteps.optional().describe("One list per path with one step: the document that shows the file. Leave out normally: a file is then shown with the substitute receipt, or with the request when the set has none.")
     },false);
     register("expense_set_remove","set_remove","Remove a bill from a set, or only some of its files when fileIds is given. Only when the owner asked for it. The original files stay stored."+draftOnly,{
-      batchId,billId,fileIds:z.array(z.string().regex(/^[a-f0-9]{12}$/)).min(1).max(200).optional().describe("fileId values from expense_set_status")
+      batchId,billId,fileIds:fileIds.optional()
     },false,true);
     register("expense_set_move","set_move","Move bills with all their files to another set, then check both totals in the answer. Both requests must still be drafts. No approval, no payment.",{
       batchId,billIds:z.array(billId).min(1).max(100),toBatchId:batchId
+    },false);
+    register("expense_set_arrange","set_arrange","Choose the order of the bills, the order of the files inside a bill, and which document of the set shows a file. Without it every bill is followed by its own receipt, slip and photos, and the files are shown with the substitute receipt, or with the request when the set has none. Every file is shown once: moving it takes it out of the document that showed it. The own PDF of each document, the combined PDF, its checklist and the review all follow this. Attachment numbers follow the order, so read them again in the answer. Show warnings to the owner, for example when a substitute receipt has no evidence left for a bill. Repeating is safe."+draftOnly,{
+      batchId,billOrder:z.array(billId).min(1).max(200).optional().describe("billIds in the wanted order. Bills that are not named follow in their present order."),
+      evidenceOrder:z.array(z.object({billId,fileIds}).strict()).min(1).max(200).optional().describe("Files of a bill in the wanted order. Files that are not named follow."),
+      moves:z.array(z.object({billId:billId.optional(),fileIds:fileIds.optional(),step:z.number().int().min(1).max(20).describe("Step number from expense_templates documentSteps: the document that shows the files from now on")}).strict()).min(1).max(200).optional()
+        .describe("Give fileIds for some files, or only billId for all files of a bill.")
     },false);
     register("expense_set_status","set_status","Read a set: bills, files with attachment numbers, totals per category, submitErrors that block submission, warnings and nextAction. Give paths of every original to compare them with what is saved: missingFiles names the ones that are not. batchId may also be the Ref ID printed on the documents, such as EXP20270101. Read-only.",{
       batchId:batchId.or(z.string().regex(/^EXP\d{8,9}$/)),paths:z.array(z.string()).min(1).max(300).optional()

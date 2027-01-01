@@ -10,6 +10,7 @@ from reportlab.lib.units import mm
 from generate_workflow_document_pdf import DOCUMENT_KIND_LABELS
 from pdf_common import (
     FORM_PAGES_KEY,
+    annexes_of,
     append_raw_annexes,
     attachment_no,
     build_doc,
@@ -17,6 +18,7 @@ from pdf_common import (
     document_header,
     paragraph,
     styled_table,
+    replacing,
 )
 
 WORKFLOW_STEP_STATUS_LABELS = {
@@ -165,18 +167,15 @@ def append_child(writer, child, temp_dir):
         except Exception:
             problems.append({"name": entry.get("name") or os.path.basename(path), "reason": "เปิดไฟล์ PDF ไม่ได้" if os.path.isfile(path) else "ไม่พบไฟล์"})
 
-    stored = {entry.get("name"): entry.get("absolutePath") for entry in child.get("rawFiles") or []}
-    # What the document says it has, then anything else that is stored with it.
-    names = list(dict.fromkeys([*(child.get("expectedRawFiles") or []), *stored]))
-    raw_dir = child.get("rawDir") or next((os.path.dirname(path) for path in stored.values() if path), "")
-    evidence = append_raw_annexes(PdfWriter() if evidence_included else writer, child, raw_dir, names, temp_dir)
+    annexes = annexes_of(child, "", child.get("annexes") or [])
+    evidence = append_raw_annexes(PdfWriter() if evidence_included else writer, child, annexes, temp_dir)
     reasons = {item["name"]: item["reason"] for item in evidence}
     files = [{
         "name": name,
         "attachmentNo": attachment_no(name, index),
         "documentNo": child.get("documentNo"),
         "reason": reasons.get(name),
-    } for index, name in enumerate(names, 1)]
+    } for index, (_, name, _) in enumerate(annexes, 1)]
     return files, [{"documentNo": child.get("documentNo"), **item} for item in problems], evidence
 
 
@@ -210,8 +209,8 @@ def build_packet_pdf(transaction, child_documents, output_path):
         for index, page in enumerate(PdfReader(cover_path).pages):
             writer.insert_page(page, index)
         page_count = len(writer.pages)
-        with open(output_path, "wb") as handle:
-            writer.write(handle)
+        with replacing(output_path) as part:
+            writer.write(part)
     return {"pageCount": page_count, "evidenceFileCount": len(files), "problemFiles": problems}
 
 

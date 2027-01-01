@@ -187,6 +187,13 @@ test("a set shows its bills read-only, can be sent back, corrected and submitted
   await expect(table).toContainText("2026-09-05");
   await expect(table).toContainText("SET-6");
   await expect(table).toContainText("A1-002");
+  // The approver reads here which document shows the evidence, as in the PDFs.
+  const evidence = page.locator("#expenseSetEvidence");
+  await expect(evidence).toHaveText("หลักฐานแนบกับ: ใบรับรองแทนใบเสร็จรับเงิน 2 ไฟล์");
+  const place = (billId, step) => call({ action: "set_arrange", batchId, moves: [{ billId, step }] });
+  expect((await place("6", 1)).status).toBe(200);
+  await request.reload();
+  await expect(evidence).toHaveText("หลักฐานแนบกับ: ใบรับรองแทนใบเสร็จรับเงิน 1 ไฟล์ · ใบเบิกนี้ 1 ไฟล์ (A1-002)");
   await expect(page.locator("#saveDraft")).toBeHidden();
   await expect(page.locator("#submitRequest")).toBeHidden();
   await expect(page.locator("#addLine")).toBeHidden();
@@ -205,6 +212,9 @@ test("a set shows its bills read-only, can be sent back, corrected and submitted
   expect(detail.status).toBe("pending_approval");
   expect(detail.rejectionReason || detail.payload?.rejectionReason || "").toBe("");
   expect((await call({ action: "set_remove", batchId, billId: "6" })).status).toBe(409);
+  expect((await place("6", 2)).status).toBe(409);
+  await request.reload();
+  await expect(evidence).toContainText("ใบเบิกนี้ 1 ไฟล์ (A1-002)");
 });
 
 test("a set waits for the owner's decision after reload, and the web cannot close its voucher without the slip", async ({ ownerPage: page, localApp }) => {

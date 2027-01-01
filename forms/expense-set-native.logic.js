@@ -5,14 +5,15 @@
 // run on a private copy first and are stored together or not at all.
 const os = require('node:os');
 const path = require('node:path');
-const { constants } = require('node:fs');
-const { cp, copyFile, link, mkdir, mkdtemp, readdir, rm } = require('node:fs/promises');
+const { cp, mkdir, mkdtemp, readdir, rm } = require('node:fs/promises');
+const { PAGE_COPIES, assertPacketFits, shareFile } = require('./stored-files.logic.js');
 const logic = require('./local-server.logic.js');
 const { buildWorkflowDocumentPayload } = require('./workflow-document.logic.js');
 const { rebuildDocumentIndex } = require('./document-index.logic.js');
+const { requestEvidence } = require('./set-evidence.logic.js');
 const { contentHash, thaiDate } = require('./document-signing.logic.js');
 const { canonicalHash } = require('./data-backend.logic.js');
-const { isSet, setDigest, checkSet, compareSlip, slipKeys } = require('./expense-set.logic.js');
+const { isSet, setDigest, placeWarnings, checkSet, compareSlip, slipKeys } = require('./expense-set.logic.js');
 const { ACTIONS, assertDocumentAccess, actorLabel } = require('./authorization.logic.js');
 
 const PENDING = ['submitted', 'pending_approval'];
@@ -41,7 +42,9 @@ function setNextAction({ batch, steps }) {
   return batch.slip?.status === 'waiting' ? 'ask_owner_decision' : 'close_set';
 }
 
-// Originals are never changed in place, so the copy can share them. Returns what was new.
+// Originals, PDFs, earlier versions and page copies are never changed in place, only replaced,
+// so the copy can share them. Returns what was new.
+const SHARED = ['raw', 'pdf', 'versions', PAGE_COPIES];
 async function shareFiles(from, to) {
   const entries = await readdir(from, { withFileTypes: true }).catch(e => {
     if (e.code === 'ENOENT') return [];
@@ -51,10 +54,11 @@ async function shareFiles(from, to) {
   const there = await readdir(to);
   const added = [];
   for (const { name } of entries.filter(e => e.isFile() && !there.includes(e.name))) {
-    const [source, target] = [path.join(from, name), path.join(to, name)];
-    await link(source, target).catch(() => copyFile(source, target, constants.COPYFILE_EXCL));
+    const target = path.join(to, name);
+    await shareFile(path.join(from, name), target);
     added.push(target);
   }
+  for (const { name } of entries.filter(e => e.isDirectory())) added.push(...await shareFiles(path.join(from, name), path.join(to, name)));
   return added;
 }
 
@@ -73,7 +77,10 @@ function createExpenseSetServices({ rootDir, store, actor, cloudRun, documentDat
 
   // Runs `work` on a private copy of the documents and stores every changed one together.
   async function together(batch, refs, work) {
-    const dir = await mkdtemp(path.join(os.tmpdir(), 'expense-set-'));
+    // Beside the documents on Cloud Run, so that both can share the files.
+    const beside = cloudRun ? path.join(rootDir, 'work') : os.tmpdir();
+    await mkdir(beside, { recursive: true });
+    const dir = await mkdtemp(path.join(beside, 'expense-set-'));
     try {
       await hydrateTransaction(batch.transactionNo);
       const transaction = await logic.getWorkflowTransaction(rootDir, batch.transactionNo);
@@ -88,8 +95,8 @@ function createExpenseSetServices({ rootDir, store, actor, cloudRun, documentDat
       await cp(path.join(rootDir, transaction.folderPath), path.join(dir, transaction.folderPath), { recursive: true });
       for (const { folderPath } of docs) {
         const [from, to] = [path.join(rootDir, folderPath), path.join(dir, folderPath)];
-        await cp(from, to, { recursive: true, filter: source => source !== path.join(from, 'raw') });
-        await shareFiles(path.join(from, 'raw'), path.join(to, 'raw'));
+        await cp(from, to, { recursive: true, filter: source => !SHARED.includes(path.relative(from, source)) });
+        for (const name of SHARED) await shareFiles(path.join(from, name), path.join(to, name));
       }
       await rebuildDocumentIndex(dir);
       const result = await work(dir);
@@ -103,6 +110,7 @@ function createExpenseSetServices({ rootDir, store, actor, cloudRun, documentDat
         else await storeLocally(dir, batch.transactionNo, docs, changed);
         for (const doc of changed) await get(doc.kind, doc.no);
       }
+      if (cloudRun) for (const { folderPath } of docs) await shareFiles(path.join(dir, folderPath, PAGE_COPIES), path.join(rootDir, folderPath, PAGE_COPIES));
       return result;
     } catch (e) {
       if (e.code !== 'DOCUMENT_WRITE_CONFLICT') throw e;
@@ -202,6 +210,8 @@ function createExpenseSetServices({ rootDir, store, actor, cloudRun, documentDat
             await syncSetRequest(batch, no);
             target = await loadTarget(batch, kind, no);
           }
+          const files = requestEvidence(target.payload).map(f => f.name);
+          await assertPacketFits(path.join(rootDir, target.payload.folderPath, 'raw'), files);
           if (target.stored.rejectionReason) reject(409, `เอกสารนี้ไม่ได้รับอนุมัติ (${rejectionReason}) ให้แก้ด้วยคำสั่งแก้เอกสารก่อนส่งใหม่`);
         } else if (!created) {
           // A new request after the refusal means that the bills were corrected.
@@ -227,7 +237,7 @@ function createExpenseSetServices({ rootDir, store, actor, cloudRun, documentDat
     if (!before.every(s => s.documentNo)) return {};
     const targets = [];
     for (const { kind, no } of refsOf(before)) targets.push(await loadTarget(batch, kind, no));
-    const warnings = [];
+    const warnings = placeWarnings(batch);
     let blocked = '';
     let permitted = true;
     for (const target of targets) {

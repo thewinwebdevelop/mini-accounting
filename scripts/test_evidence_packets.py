@@ -44,7 +44,9 @@ class EvidencePacketTests(unittest.TestCase):
         return build_audit_packet_with_annexes(str(path), payload, str(raw_dir), str(form)), PdfReader(path).pages
 
     def child(self, payload, form, raw_dir):
-        return {**payload, "workflowStepId": payload["documentKind"], "expectedRawFiles": payload["rawFiles"],
+        stored = sorted(file.name for file in raw_dir.iterdir())
+        names = list(dict.fromkeys([*payload["rawFiles"], *stored]))
+        return {**payload, "workflowStepId": payload["documentKind"], "annexes": [{"dir": str(raw_dir), "files": [{"name": name} for name in names]}],
                 "pdfFiles": [{"name": file.name, "absolutePath": str(file)} for file in sorted(form.parent.glob("*.pdf"))],
                 "rawFiles": [{"name": file.name, "absolutePath": str(file)} for file in sorted(raw_dir.iterdir())]}
 
@@ -148,6 +150,26 @@ class EvidencePacketTests(unittest.TestCase):
         self.assertFalse(any("สารบัญ" in page or "หน้าถัดไปคือ" in page for page in text))
         found = [name for page in text for name in ("REQUEST BILL 1", "REQUEST BILL 2", "CERTIFICATE BILL", "TRANSFER SLIP") if name in page]
         self.assertEqual(found, ["REQUEST BILL 1", "REQUEST BILL 2", "CERTIFICATE BILL", "TRANSFER SLIP"])
+
+    def test_a_document_of_a_set_shows_the_files_it_was_given_in_that_order(self):
+        # Every file of a monthly set is stored with its request. The list says who shows it.
+        _, _, raw = self.document("purchase_order", "REQ-2027-01-0001")
+        for name in ("A1_receipt_001", "A1_receipt_002", "A5_business-evidence_001"):
+            original_pdf(raw / f"{name}.pdf", f"PAGE OF {name[:2]}{name[-1]}")
+        shows = {"REQ-2027-01-0001": ["A1_receipt_002"], "SR-2027-01-0001": ["A5_business-evidence_001", "A1_receipt_001", "A1_receipt_009"]}
+        for number, names in shows.items():
+            folder = self.root / f"certificate-{number}"
+            (folder / "raw").mkdir(parents=True)
+            groups = [{"dir": str(raw), "files": [{"name": f"{name}.pdf", "label": "หลักฐานของบิล"} for name in names]}]
+            receipt = {"documentKind": "substitute_receipt", "receiptNo": number, "documentNo": number, "rawFiles": []}
+            (form,), made = build_substitute_receipt_outputs(receipt, str(folder), str(folder / "raw"), groups)
+            text = [words(page) for page in PdfReader(form).pages]
+            found = [name for page in text for name in ("A11", "A12", "A51") if f"PAGE OF {name}" in page]
+            self.assertEqual(found, [f"{name[:2]}{name[-1]}" for name in names if not name.endswith("9")])
+            stamped = [page for page in text if "หลักฐานของบิล" in page]
+            self.assertEqual(len(stamped), len(found))
+            self.assertTrue(all(number in page for page in stamped))
+            self.assertEqual([item["name"] for item in made[form]["problemFiles"]], [f"{name}.pdf" for name in names if name.endswith("9")])
 
     def test_a_certificate_made_before_this_version_is_not_given_its_evidence_twice(self):
         folder = self.root / "SR"

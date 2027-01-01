@@ -1,5 +1,6 @@
 const { mkdir, readdir, readFile, writeFile } = require("node:fs/promises");
 const path = require("node:path");
+const { originalBytes } = require("./stored-files.logic.js");
 const { isCloudRunEnvironment } = require("./cloud-run.logic.js");
 const { createSupabaseAdminClient, supabaseRequest } = require("./supabase.logic.js");
 
@@ -353,7 +354,7 @@ function assertManifestFileInsideRoot(rootDir, absolutePath) {
 
 // The full number of a requester's account stays in the system. Drive gets the last 4 digits.
 async function driveContent(file) {
-  const content = await readFile(file.absolutePath);
+  const content = await originalBytes(file.absolutePath);
   if (!file.name?.endsWith(".json") || !content.includes('"requesterAccount"')) return content;
   const record = JSON.parse(content);
   if (record.requesterAccount) delete record.requesterAccount.accountNo;

@@ -142,7 +142,7 @@ def reimbursement_summary(payload):
     ])
 
 
-def build_reimbursement_outputs(payload, output_dir, raw_dir):
+def build_reimbursement_outputs(payload, output_dir, raw_dir, groups=None):
     reimbursement_path = os.path.join(output_dir, "01_ใบเบิกจ่าย.pdf")
     audit_path = os.path.join(output_dir, "02_ชุดรวมส่งตรวจ_audit-packet.pdf")
 
@@ -157,6 +157,7 @@ def build_reimbursement_outputs(payload, output_dir, raw_dir):
         payload,
         raw_dir,
         reimbursement_path,
+        groups,
     )
     return [reimbursement_path, audit_path], {audit_path: audit_metadata}
 
@@ -166,6 +167,7 @@ def main():
     parser.add_argument("--payload", required=True)
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--raw-dir", required=True)
+    parser.add_argument("--annexes", type=json.loads)
     args = parser.parse_args()
 
     with open(args.payload, "r", encoding="utf-8") as handle:
@@ -173,9 +175,9 @@ def main():
 
     os.makedirs(args.output_dir, exist_ok=True)
     if payload.get("documentKind") == "substitute_receipt":
-        output_paths, metadata_by_path = build_substitute_receipt_outputs(payload, args.output_dir, args.raw_dir)
+        output_paths, metadata_by_path = build_substitute_receipt_outputs(payload, args.output_dir, args.raw_dir, args.annexes)
     else:
-        output_paths, metadata_by_path = build_reimbursement_outputs(payload, args.output_dir, args.raw_dir)
+        output_paths, metadata_by_path = build_reimbursement_outputs(payload, args.output_dir, args.raw_dir, args.annexes)
 
     result = []
     for file_path in output_paths:

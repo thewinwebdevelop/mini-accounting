@@ -416,9 +416,10 @@ function createLineWorkflowController(o) {
     }).withOpenSteps({
       batch: { id },
       work: ({ batch, lockedStepIds }) => withIntakeLock(async () => {
-        // A bill's file always stays in the request.
-        const ofBill = hash => inSet && batch.bills.some(x => x.evidenceIds.includes(batch.evidenceIds[batch.evidenceHashes.indexOf(hash)]));
-        const placed = files.map(({ hash, name, evidenceType, evidenceSteps }) => ({ hash, name, evidenceType, stepIds: stepIdsOf(batch.templateSnapshot, ofBill(hash) ? [1, ...evidenceSteps] : evidenceSteps) }));
+        // A file is shown once in a set.
+        const ofBill = inSet && files.find(f => batch.bills.some(x => x.evidenceIds.includes(batch.evidenceIds[batch.evidenceHashes.indexOf(f.hash)])));
+        if (ofBill) fail(409, `ไฟล์ ${ofBill.name} เป็นหลักฐานของบิลในชุดนี้แล้ว ย้ายไปแสดงกับเอกสารใบอื่นด้วย expense_set_arrange`);
+        const placed = files.map(({ hash, name, evidenceType, evidenceSteps }) => ({ hash, name, evidenceType, stepIds: stepIdsOf(batch.templateSnapshot, evidenceSteps) }));
         const limit = inSet ? expenseSets.SET_MAX_FILES : maxFiles;
         // Refuse before anything is stored. The store checks again when it writes.
         placeEvidence(batch, { files: placed, lockedStepIds, maxFiles: limit });
@@ -494,7 +495,7 @@ function createLineWorkflowController(o) {
     const result = { filesSent: sent.length, filesSaved: 0, missingFiles, duplicateFiles: [] };
     await changeSets({ ids: [id], actor, canRead, work: () => withIntakeLock(async () => {
       const batch = await store.get(id);
-      const files = read.map(f => ({ hash: f.hash, name: f.name, evidenceType: f.evidenceType, evidenceId: f.hash, stepIds: stepIdsOf(batch.templateSnapshot, f.evidenceSteps || [1]) }));
+      const files = read.map(f => ({ hash: f.hash, name: f.name, evidenceType: f.evidenceType, evidenceId: f.hash, stepIds: f.evidenceSteps ? stepIdsOf(batch.templateSnapshot, f.evidenceSteps) : [] }));
       const change = list => ({ type: 'bill', billId, bill, files: list, missing: missingFiles.map(f => f.name) });
       // Refuse before anything is stored. The store checks again when it writes.
       expenseSets.changeSet(batch, change(files));

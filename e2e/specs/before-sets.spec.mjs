@@ -51,6 +51,8 @@ for (const sets of ["1", "0"]) test.describe(`jobs from before the monthly sets,
         const next = await page.request.post(`${before.url}api/workflow-transactions/${transactionNo}/start-document/step-00${index + 1}`, { data: {} });
         expect(next.ok(), await next.text()).toBe(true);
         await page.goto(new URL((await next.json()).url, before.url).href);
+        // The page fills itself from the earlier documents first; sent before that it is refused as empty.
+        if (kind === "substitute_receipt") await expect(page.locator("#totalAmountPreview")).not.toHaveText("0.00");
         if (kind === "payment_voucher") {
           await expect(page.locator("#title")).toHaveValue(/OLD/); // filled from the earlier documents
           await page.locator("#title").fill("ใบสำคัญจ่ายของงานเดิม");

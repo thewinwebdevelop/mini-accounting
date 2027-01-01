@@ -86,6 +86,8 @@ const {
   vendorSnapshotFromRecord,
 } = require("./vendor.logic.js");
 
+const storedFiles = require("./stored-files.logic.js");
+const { annexesOf, evidenceRef, shownOn } = require("./set-evidence.logic.js");
 const execFileAsync = promisify(execFile);
 const pdfGeneratorPath = path.join(__dirname, "..", "scripts", "generate_expense_pdfs.py");
 const workflowDocumentPdfGeneratorPath = path.join(__dirname, "..", "scripts", "generate_workflow_document_pdf.py");
@@ -607,9 +609,28 @@ function getPythonExecutable() {
   return existsSync(bundledPython) ? bundledPython : "python3";
 }
 
-async function generateExpensePdfs({ payloadPath, outputDir, rawDir }) {
+// On Cloud Run one PDF is drawn at a time: two large ones together do not fit in its memory.
+let lastPdf = Promise.resolve();
+async function runPdfGenerator(args) {
+  const draw = () => execFileAsync(getPythonExecutable(), args, { maxBuffer: 1024 * 1024 });
+  const drawing = storedFiles.active() ? lastPdf.then(draw) : draw();
+  lastPdf = drawing.catch(() => {});
+  const { stdout, stderr } = await drawing;
+  if (stderr.trim()) console.warn(stderr.trim());
+  return JSON.parse(stdout);
+}
+
+// The evidence pages of a document: the files it shows, with their page copies made.
+async function readyAnnexes(rootDir, document, own = rawFileNames(document)) {
+  const annexes = annexesOf(rootDir, document, own);
+  for (const { dir, files } of annexes) await storedFiles.readyForPdf(dir, files.map((file) => file.name));
+  return annexes;
+}
+
+async function generateExpensePdfs({ payloadPath, outputDir, rawDir, rootDir, payload }) {
   await mkdir(outputDir, { recursive: true });
-  const { stdout, stderr } = await execFileAsync(getPythonExecutable(), [
+  const annexes = await readyAnnexes(rootDir, payload);
+  return runPdfGenerator([
     pdfGeneratorPath,
     "--payload",
     payloadPath,
@@ -617,43 +638,29 @@ async function generateExpensePdfs({ payloadPath, outputDir, rawDir }) {
     outputDir,
     "--raw-dir",
     rawDir,
-  ], {
-    maxBuffer: 1024 * 1024,
-  });
-
-  if (stderr.trim()) {
-    console.warn(stderr.trim());
-  }
-
-  return JSON.parse(stdout);
+    "--annexes",
+    JSON.stringify(annexes),
+  ]);
 }
 
-async function generateSubstituteReceiptPdfs({ payloadPath, outputDir, rawDir }) {
-  return generateExpensePdfs({ payloadPath, outputDir, rawDir });
+async function generateSubstituteReceiptPdfs(options) {
+  return generateExpensePdfs(options);
 }
 
 async function generateWorkflowDocumentPdf({ payloadPath, outputDir }) {
   await mkdir(outputDir, { recursive: true });
-  const { stdout, stderr } = await execFileAsync(getPythonExecutable(), [
+  return runPdfGenerator([
     workflowDocumentPdfGeneratorPath,
     "--payload",
     payloadPath,
     "--output-dir",
     outputDir,
-  ], {
-    maxBuffer: 1024 * 1024,
-  });
-
-  if (stderr.trim()) {
-    console.warn(stderr.trim());
-  }
-
-  return JSON.parse(stdout);
+  ]);
 }
 
-async function generateWorkflowAuditPacketPdf({ payloadPath, formPath, rawDir, outputPath }) {
+async function generateWorkflowAuditPacketPdf({ payloadPath, formPath, rawDir, annexes, outputPath }) {
   await mkdir(path.dirname(outputPath), { recursive: true });
-  const { stdout, stderr } = await execFileAsync(getPythonExecutable(), [
+  return runPdfGenerator([
     workflowAuditPacketPdfGeneratorPath,
     "--payload",
     payloadPath,
@@ -661,17 +668,11 @@ async function generateWorkflowAuditPacketPdf({ payloadPath, formPath, rawDir, o
     formPath,
     "--raw-dir",
     rawDir,
+    "--annexes",
+    JSON.stringify(annexes),
     "--output",
     outputPath,
-  ], {
-    maxBuffer: 1024 * 1024,
-  });
-
-  if (stderr.trim()) {
-    console.warn(stderr.trim());
-  }
-
-  return JSON.parse(stdout);
+  ]);
 }
 
 // The packet PDF is a transaction-level summary/index, not a merge of the
@@ -696,21 +697,13 @@ async function generateWorkflowPacketPdf({ transaction, childDocuments, outputPa
     "utf8",
   );
 
-  const { stdout, stderr } = await execFileAsync(getPythonExecutable(), [
+  return runPdfGenerator([
     workflowPacketPdfGeneratorPath,
     "--payload",
     payloadPath,
     "--output",
     outputPath,
-  ], {
-    maxBuffer: 1024 * 1024,
-  });
-
-  if (stderr.trim()) {
-    console.warn(stderr.trim());
-  }
-
-  return JSON.parse(stdout);
+  ]);
 }
 
 async function findDraftRecords(rootDir, includeSubmitted = false) {
@@ -1622,6 +1615,7 @@ async function readRequestRef(rootDir, payload) {
       refId: expenseSet.refId || "", requestNo: request.requestNo, requesterName: request.requesterName,
       businessPurpose: request.businessPurpose, amount: request.totals?.netPayment || "",
       bills: (request.expenseLines || []).map(({ billId, date, vendor, purpose, billNo, paidAmount, note, attachmentNos }) => ({ billId, date, vendor, purpose, billNo, paidAmount, note, attachmentNos })),
+      ...evidenceRef(request, payload.documentKind),
     } }),
   };
 }
@@ -1847,23 +1841,27 @@ async function replaceExpenseEvidence(rootDir, folderPath, sources) {
   await mkdir(rawDir, { recursive: true });
   const counts = {};
   const evidenceFiles = {};
-  for (const source of sources) {
+  // One file at a time, and no photo waits on the disk for the others.
+  await storedFiles.withPageCopies(async (copy) => { for (const source of sources) {
     const index = counts[source.evidenceKey] || 0;
     counts[source.evidenceKey] = index + 1;
     const storedName = buildRawFileName(source.evidenceKey, source.originalName, index);
     const target = assertPathWithinDirectory(rawDir, path.join(rawDir, storedName), "ชื่อไฟล์แนบไม่ถูกต้อง");
-    const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
-    let bytes = await readFile(target).catch((error) => {
+    const saved = await storedFiles.fileDigest(target).catch((error) => {
       if (error.code === "ENOENT") return null;
       throw error;
     });
-    if (!bytes || sha(bytes) !== source.sha256) {
-      bytes = await source.read().catch(() => null);
-      if (!bytes || sha(bytes) !== source.sha256) throw createStateError("EVIDENCE_FILE_MISSING", `อ่านไฟล์แนบ ${source.originalName} ไม่ได้ ให้ส่งไฟล์นี้ใหม่`, 409);
+    let size = saved?.size;
+    if (saved?.sha256 !== source.sha256) {
+      const bytes = await source.read().catch(() => null);
+      if (!bytes || createHash("sha256").update(bytes).digest("hex") !== source.sha256) throw createStateError("EVIDENCE_FILE_MISSING", `อ่านไฟล์แนบ ${source.originalName} ไม่ได้ ให้ส่งไฟล์นี้ใหม่`, 409);
+      size = bytes.length;
+      await rm(target, { force: true });
       await writeFile(target, bytes);
+      await storedFiles.settlePhoto(rootDir, target, copy);
     }
-    (evidenceFiles[source.evidenceKey] ||= []).push({ evidenceKey: source.evidenceKey, originalName: source.originalName, storedName, size: bytes.length, type: source.type });
-  }
+    (evidenceFiles[source.evidenceKey] ||= []).push({ evidenceKey: source.evidenceKey, originalName: source.originalName, storedName, size, type: source.type });
+  } });
   await removeOtherRawFiles(rawDir, evidenceFiles);
   return evidenceFiles;
 }
@@ -1979,6 +1977,8 @@ async function writeSubmittedExpenseRequestFiles(rootDir, expensePayload) {
     payloadPath: submissionJsonPath,
     outputDir: pdfDir,
     rawDir,
+    rootDir,
+    payload: normalizedPayload,
   });
   // Re-listed via listPdfFiles (the same disk scan every other "no-op/repeat"
   // branch already uses — see approveExpenseRequest/completeExpenseRequest's
@@ -2080,6 +2080,8 @@ async function saveExpenseSubmissionLegacy({ rootDir, payload, uploads = [] }) {
     payloadPath: submissionJsonPath,
     outputDir: pdfDir,
     rawDir,
+    rootDir,
+    payload: expensePayload,
   });
 
   if (draft) {
@@ -2202,6 +2204,8 @@ async function saveSubstituteReceiptSubmissionLegacy({
     payloadPath: submissionJsonPath,
     outputDir: pdfDir,
     rawDir,
+    rootDir,
+    payload: receiptPayload,
   });
 
   const stockMovements = [];
@@ -2332,7 +2336,7 @@ async function saveExpenseSubmission({ rootDir, payload, uploads = [], removedEv
     await mkdir(workingMdDir, { recursive: true });
     await mkdir(pdfDir, { recursive: true });
     await writeFile(path.join(workingMdDir, "submission.md"), formatPayloadMarkdown(nextPayload), "utf8");
-    const pdfFiles = await generateExpensePdfs({ payloadPath: dataPath, outputDir: pdfDir, rawDir });
+    const pdfFiles = await generateExpensePdfs({ payloadPath: dataPath, outputDir: pdfDir, rawDir, rootDir, payload: nextPayload });
     const rawFiles = await listRawFiles(rootDir, existing.folderPath);
     return { ...numberedSubmissionResult({ ...nextPayload, __rootDir: rootDir }, pdfFiles, rawFiles), ...(warnings.length && { warnings }) };
   });
@@ -2406,7 +2410,7 @@ async function saveSubstituteReceiptSubmission({ rootDir, payload, uploads = [],
     await mkdir(workingMdDir, { recursive: true });
     await mkdir(pdfDir, { recursive: true });
     await writeFile(path.join(workingMdDir, "substitute-receipt.md"), formatSubstituteReceiptMarkdown(nextPayload), "utf8");
-    const pdfFiles = await generateSubstituteReceiptPdfs({ payloadPath: dataPath, outputDir: pdfDir, rawDir });
+    const pdfFiles = await generateSubstituteReceiptPdfs({ payloadPath: dataPath, outputDir: pdfDir, rawDir, rootDir, payload: nextPayload });
     const rawFiles = await listSubstituteReceiptRawFiles(rootDir, existing.folderPath, existing.receiptNo);
     return { ...numberedSubmissionResult({ ...nextPayload, __rootDir: rootDir }, pdfFiles, rawFiles), ...(warnings.length && { warnings }) };
   });
@@ -2459,6 +2463,8 @@ async function writeSubmittedSubstituteReceiptFiles(rootDir, submittedPayload) {
     payloadPath: submissionJsonPath,
     outputDir: pdfDir,
     rawDir,
+    rootDir,
+    payload: receiptPayload,
   });
   // Same shape unification as writeSubmittedExpenseRequestFiles above: every
   // caller of this helper (approveSubstituteReceipt, receiveSubstituteReceiptStock,
@@ -3174,12 +3180,17 @@ async function writeWorkflowDocumentFiles(rootDir, payload, { beforeCommit } = {
     payloadPath: dataPath,
     outputDir: pdfDir,
   });
-  if (Array.isArray(payload.rawFiles) && payload.rawFiles.length > 0) {
+  const annexes = await readyAnnexes(rootDir, payload);
+  const packetPath = path.join(pdfDir, WORKFLOW_AUDIT_PACKET_PDF_FILE_NAME);
+  // Files that were moved to another document leave no packet behind.
+  if (!annexes.length) await rm(packetPath, { force: true });
+  else {
     await generateWorkflowAuditPacketPdf({
       payloadPath: dataPath,
       formPath: path.join(pdfDir, `01_${payload.documentKind}.pdf`),
       rawDir: path.join(absoluteFolderPath, "raw"),
-      outputPath: path.join(pdfDir, WORKFLOW_AUDIT_PACKET_PDF_FILE_NAME),
+      annexes,
+      outputPath: packetPath,
     });
   }
   // Same shape unification as writeSubmittedExpenseRequestFiles/
@@ -3869,7 +3880,7 @@ async function returnDocumentToDraft({ rootDir, documentKind, documentNo, actor 
     await mkdir(target, { recursive: true });
     await writeFile(path.join(target, "document.json"), `${JSON.stringify(record.payload, null, 2)}\n`, "utf8");
     const pdfDir = path.join(rootDir, record.folderPath, "pdf");
-    for (const name of await readdir(pdfDir)) if (/\.pdf$/i.test(name)) await copyFile(path.join(pdfDir, name), path.join(target, name));
+    for (const name of await readdir(pdfDir)) if (/\.pdf$/i.test(name)) await storedFiles.shareFile(path.join(pdfDir, name), path.join(target, name));
   }
   for (const field of ["approvedAt", "approvedBy", "approverSnapshot", "completedAt", "completedBy", "rejectedAt", "rejectedBy", "rejectionReason"]) delete payload[field];
   payload.status = "draft";
@@ -5379,12 +5390,16 @@ async function syncWorkflowTransactionToSheets({ rootDir, transactionNo, conflic
 async function generatePacketPdfSafely(packetGenerator, { rootDir, transaction, childDocuments, outputPath, companySettingsResolver }) {
   try {
     const company = await resolveWorkflowPacketCompany({ rootDir, transaction, childDocuments, companySettingsResolver });
+    const annexes = new Map();
+    for (const doc of childDocuments) {
+      annexes.set(doc, await readyAnnexes(rootDir, doc, [...(doc.expectedRawFiles || []), ...(doc.rawFiles || []).map((file) => file.name)]));
+      for (const { name, absolutePath } of doc.pdfFiles || []) if (!/audit-packet\.pdf$/i.test(name)) await storedFiles.fetchBack(absolutePath);
+    }
     const made = await packetGenerator({
       transaction: { ...transaction, company },
       childDocuments: childDocuments.map((doc) => ({
         ...formatWorkflowChildDocumentForResponse(doc),
-        expectedRawFiles: doc.expectedRawFiles || [],
-        rawDir: path.join(rootDir, doc.folderPath, "raw"),
+        annexes: annexes.get(doc),
         evidence: doc.evidence,
         evidenceFiles: doc.evidenceFiles,
         company,
@@ -5952,6 +5967,7 @@ function driveSyncDocumentName(documentKind, documentNo) {
 
 async function buildWorkflowDriveManifest(rootDir, transaction, orderedChildren) {
   const files = [];
+  const numberOf = (documentKind) => orderedChildren.filter((doc) => doc.documentKind === documentKind).map((doc) => normalizeDocumentWorkflowStatus(doc).documentNo)[0];
   for (const doc of orderedChildren) {
     const { documentNo } = normalizeDocumentWorkflowStatus(doc);
     if (!documentNo) throw new Error(`ไม่พบเลขที่เอกสารในขั้นตอน ${doc.workflowStepId || ""}`);
@@ -5963,7 +5979,9 @@ async function buildWorkflowDriveManifest(rootDir, transaction, orderedChildren)
       files.push({ absolutePath: file.absolutePath, relativePath: driveFileName(documentNo, file.name) });
     }
     for (const file of rawFiles) {
-      files.push({ absolutePath: file.absolutePath, relativePath: `raw/${driveFileName(documentNo, file.name)}` });
+      // Named after the document that shows it.
+      const shownAt = doc.expenseSet && numberOf(shownOn(doc, file.name)) || documentNo;
+      files.push({ absolutePath: file.absolutePath, relativePath: `raw/${driveFileName(shownAt, file.name)}` });
     }
   }
 
@@ -6111,6 +6129,7 @@ async function syncWorkflowTransactionToDrive({
 }
 
 module.exports = {
+  getPythonExecutable,
   missingWorkflowFiles,
   returnDocumentToDraft,
   readRequestRef,
