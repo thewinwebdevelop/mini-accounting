@@ -30,7 +30,7 @@ test.describe("workflow local journeys", () => {
     await expect(end).toHaveValue("2026-10-09");
 
     const receipt = new SubstituteReceiptPage(page);
-    await receipt.fill({ receiptType: "general_expense", title: "Period receipt", vendor: "Fixture Supplies", quantity: "2", unitCost: "150" });
+    await receipt.fill({ receiptType: "general_expense", title: "Period receipt", vendor: "Fixture Supplies", quantity: "2", unitCost: "180" });
     await start.fill("2026-10-05");
     await page.locator("#receiptDate").fill("2026-10-12");
     await expect(start).toHaveValue("2026-10-05");

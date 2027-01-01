@@ -44,6 +44,7 @@ function invoiceRecord(batch) {
     vendorName: fields.vendorName, taxId: fields.taxId, billNo: fields.documentNo, date: fields.expenseDate, amount, words: fields.description });
 }
 // Web documents have no bill number of their own. It is usually typed in the title or a line.
+// A stock line describes the product by its code, which is the same on every purchase.
 function documentRecord(source) {
   const d = source.payload && typeof source.payload === 'object' ? { ...source, ...source.payload } : source;
   const kind = d.documentKind;
@@ -56,7 +57,7 @@ function documentRecord(source) {
   const amount = d.totals?.netPayment ?? d.totals?.totalAmount ?? d.totals?.grossAmount ?? lines.reduce((sum, l) => sum + cents(netOf(l)), 0) / 100;
   const result = record({ id: documentNo, documentKind: kind, transactionNo: text(d.transactionNo), ownerUserId: d.ownerUserId, status: d.status, label: documentNo,
     vendorName: d.expenseVendorName || d.paymentTargetName || d.payeeName || d.vendorSnapshot?.name, taxId: d.payeeTaxId || d.vendorSnapshot?.taxId,
-    date, amount, words: [d.requestTitle, d.receiptTitle, d.title, d.businessPurpose, d.paymentReference, ...lines.flatMap(l => [l.description, l.note])].map(text).join(' ') });
+    date, amount, words: [d.requestTitle, d.receiptTitle, d.title, d.businessPurpose, d.paymentReference, ...lines.flatMap(l => [l.stockSkuId || l.sku ? '' : l.description, l.note])].map(text).join(' ') });
   // One line of a document may be the whole bill.
   for (const l of lines) result.payments.push([text(l.date || date), cents(netOf(l))]);
   return result;

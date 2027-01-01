@@ -58,3 +58,12 @@ test("the file picker adds to the chosen files and leaves out empty and repeated
   const merged = context.window.FilePicker.mergeFiles([picked("a"), picked("b"), picked("c")], [picked("c"), picked("d"), picked("e"), picked("empty", 0)]);
   assert.equal(merged.map((one) => one.name).join(), "a,b,c,d,e");
 });
+
+test("buying the same stock item again is not a repeat, but the same bill number is", () => {
+  const receipt = (receiptNo, unitCost, line = {}, rest = {}) => ({ documentKind: "substitute_receipt", receiptNo, status: "pending_approval", payeeName: "ร้านสินค้า", receiptDate: "2026-10-09",
+    lines: [{ stockSkuId: "7", sku: "SKU-12345-A", description: "SKU-12345-A - เสื้อ", quantity: "2", unitCost, ...line }], ...rest });
+  const find = (target, original) => duplicates.findDuplicates(duplicates.documentRecord(target), duplicates.expenseRecords({ documents: [original] })).map((r) => r.id);
+  assert.deepEqual(find(receipt("SR-2", "170"), receipt("SR-1", "125")), []);
+  assert.deepEqual(find(receipt("SR-2", "125"), receipt("SR-1", "125")), ["SR-1"]);
+  assert.deepEqual(find(receipt("SR-2", "170", { note: "บิล INV-20931" }), receipt("SR-1", "125", {}, { receiptTitle: "ค่าสินค้า INV-20931" })), ["SR-1"]);
+});
