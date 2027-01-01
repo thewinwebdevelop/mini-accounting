@@ -528,6 +528,35 @@ test("refreshWorkflowTransaction writes workflow summary packet", async () => {
   }
 });
 
+// The cover used to print the renderer's placeholder company because nothing
+// handed it one. Both call sites must give it the company its documents carry.
+test("the packet cover names the company its documents carry, or the company settings before any exist", async () => {
+  const rootDir = await mkdtemp(join(tmpdir(), "sweet-house-workflow-"));
+  const settings = { legalName: "หจก.ทดสอบ ตั้งค่า", taxId: "0000000000001", branch: "สำนักงานใหญ่", address: "1 ถนนทดสอบ" };
+  const carried = { legalName: "หจก.ทดสอบ ในเอกสาร", taxId: "0000000000002", branch: "สำนักงานใหญ่", address: "2 ถนนทดสอบ" };
+  const companySettingsResolver = async () => settings;
+  const covers = [];
+  const packetGenerator = async ({ transaction }) => { covers.push(transaction.company); };
+  try {
+    const empty = await serverLogic.startWorkflowTransaction({ rootDir, templateId: "director_expense_transfer", accountingMonth: "2026-09", title: "ยังไม่มีเอกสาร" });
+    await serverLogic.refreshWorkflowTransaction({ rootDir, transactionNo: empty.transactionNo, packetGenerator, companySettingsResolver });
+    assert.deepEqual(covers.pop(), settings);
+
+    const txn = await completeSingleStepTransaction(rootDir);
+    const [document] = await serverLogic.findWorkflowChildDocuments(rootDir, txn.transactionNo);
+    const jsonPath = join(rootDir, document.folderPath, "data", "workflow-document.json");
+    await writeFile(jsonPath, JSON.stringify({ ...JSON.parse(await readFile(jsonPath, "utf8")), company: carried }));
+    await serverLogic.refreshWorkflowTransaction({ rootDir, transactionNo: txn.transactionNo, packetGenerator, companySettingsResolver });
+    assert.deepEqual(covers.pop(), carried);
+
+    await serverLogic.completeWorkflowTransaction({ rootDir, transactionNo: txn.transactionNo, packetGenerator, companySettingsResolver });
+    assert.deepEqual(covers.pop(), carried);
+    assert.equal("company" in await serverLogic.getWorkflowTransaction(rootDir, txn.transactionNo), false, "the cover's company is never stored on the transaction");
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
+});
+
 // Critical/Important 4 repro: a packet-generation failure (missing Python
 // runtime, a ReportLab import error, a locked output file, ...) used to
 // reject refreshWorkflowTransaction outright — and since both initTransactionPage

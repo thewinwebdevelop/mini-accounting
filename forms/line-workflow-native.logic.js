@@ -589,7 +589,7 @@ function createLineWorkflowNativeServices(options) {
         assertDocumentAccess(actor, state.tx, ACTIONS.DOCUMENT_COMPLETE);
         if (state.current) reject(409, 'ยังไม่เสร็จสิ้นทุกขั้นตอนของ Workflow');
         if (!state.tx.completedAt) {
-          const run = () => logic.completeWorkflowTransaction({ rootDir, transactionNo: batch.transactionNo, completedBy: auditName(), autoSyncDrive: false });
+          const run = () => logic.completeWorkflowTransaction({ rootDir, transactionNo: batch.transactionNo, completedBy: auditName(), autoSyncDrive: false, companySettingsResolver });
           await run();
           await persistTransaction(batch.transactionNo, { retryMutation: run });
         }
