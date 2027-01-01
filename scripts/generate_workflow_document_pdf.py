@@ -36,7 +36,7 @@ def document_title(payload):
 
 
 def _signature_table(payload, stock_cost_settlement):
-    roles = [("ผู้จัดทำ", ""), ("ผู้อนุมัติ", "")]
+    roles = [("ผู้จัดทำ", payload.get("requesterName")), ("ผู้อนุมัติ", "")]
     if stock_cost_settlement:
         roles.append(("ผู้รับเงิน", payload.get("payeeName")))
     return signature_table(roles, compact=bool(payload.get("transferProof")))
@@ -93,6 +93,14 @@ def _document_totals(payload):
     return totals_table(rows, note="\n".join(notes))
 
 
+def _expense_vendor_label(payload):
+    # Without a tax invoice on file, the heading must not claim there is one.
+    evidence = payload.get("evidenceFiles") or {}
+    if payload.get("expenseVendorTaxInvoice") or evidence.get("fullTaxInvoice"):
+        return "ผู้ขายตามใบกำกับภาษี"
+    return "ผู้ขาย/ผู้ให้บริการ"
+
+
 def _vendor_tax_id(payload):
     snapshot = payload.get("vendorSnapshot") or {}
     for value in [
@@ -120,7 +128,7 @@ def build_document_story(payload):
         ("ผู้รับเงิน/คู่ค้า", payload.get("payeeName")),
     ]
     if document_kind == "payment_voucher" and payload.get("expenseVendorName"):
-        header_rows.append(("ผู้ขายตามใบกำกับภาษี", payload["expenseVendorName"]))
+        header_rows.append((_expense_vendor_label(payload), payload["expenseVendorName"]))
     proof = payload.get("transferProof")
     if document_kind == "payment_voucher" and proof:
         header_rows.append(("โอนเมื่อ / เลขอ้างอิง", f"{proof['date']} · {proof['reference']}"))
