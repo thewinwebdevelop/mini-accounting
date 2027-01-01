@@ -208,11 +208,24 @@ async function expenseAssistant({actor,body,workflow,templates,profile,approver}
     return {...summary(view),...(restartedFrom && {restartedFrom})};
   }
   const deciding = OWNER_ACTIONS.includes(action);
-  if (!["status","draft","evidence",...STEP_ACTIONS].includes(action) && !deciding || !/^[a-f0-9-]{36}$/.test(id)) reject(400,"คำสั่งไม่ถูกต้อง");
+  if (!["status","draft","evidence","packet",...STEP_ACTIONS].includes(action) && !deciding || !/^[a-f0-9-]{36}$/.test(id)) reject(400,"คำสั่งไม่ถูกต้อง");
   if (deciding && !approver) reject(404,"ระบบยังไม่ได้เปิดการอนุมัติเอกสารผ่าน MCP");
+  const owned = b => b.source === "assistant" && b.ownerUserId === actor.userId && allowed(b.templateSnapshot);
+  if (action==="packet") {
+    // Read from the store: lookup scans a LINE invoice that was never scanned, which is a write.
+    let batch;
+    try {
+      batch = await workflow.store.getForActor(id,actor);
+    } catch (error) {
+      if (![403,404].includes(error.statusCode)) throw error;
+    }
+    // A 403 would make the client blame its key.
+    if (!batch || !owned(batch)) reject(404,"ไม่พบรายการนี้ในรายการที่สร้างผ่านบัญชี MCP รายจ่าย จึงดาวน์โหลดชุดรวมเอกสารผ่าน MCP ไม่ได้");
+    return {batchId:batch.id,...(await workflow.native(actor).readPacketPdf({batch}))};
+  }
   const view = await lookup(id);
   const b = view.batch;
-  if (b.source !== "assistant" || b.ownerUserId !== actor.userId || !allowed(b.templateSnapshot)) reject(403,"ไม่มีสิทธิ์");
+  if (!owned(b)) reject(403,"ไม่มีสิทธิ์");
   if (action==="status") return {...summary(view),...(await statusView({view,workflow,actor}))};
   if (action==="evidence") {
     const added = await workflow.addEvidence({id,actor,files:body.files});

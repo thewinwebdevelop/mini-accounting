@@ -41,7 +41,7 @@ test("expense stdio talks to isolated API, duplicate import, draft and restricte
     return c;
   };
   const ro=await connect("0");
-  assert.deepEqual((await ro.listTools()).tools.map(t=>t.name),["expense_templates","expense_status"]);
+  assert.deepEqual((await ro.listTools()).tools.map(t=>t.name),["expense_templates","expense_status","expense_download_packet"]);
   assert.equal((await ro.callTool({name:"expense_templates",arguments:{}})).isError,false);
   const restricted=join(root,"restricted");
   await writeFile(restricted,"fixture-only",{mode:0o600});
@@ -384,9 +384,9 @@ test("approval is off by default on both sides and needs an approving role",{tim
   const names=async env=>(await (await off.connect(env)).listTools()).tools.map(x=>x.name);
   assert.ok(!(await names({SWEET_HOUSE_MCP_WRITE:"1"})).some(n=>/approve|review|revise|complete|sync/.test(n)));
   const tools=(await (await off.connect({SWEET_HOUSE_MCP_APPROVE:"1"})).listTools()).tools;
-  assert.deepEqual(tools.map(x=>x.name),["expense_templates","expense_status","expense_review_document","expense_approve_step","expense_revise_step","expense_complete_workflow","expense_sync_sheet","expense_sync_drive"]);
-  assert.equal(tools[2].annotations.readOnlyHint,true);
-  assert.ok(tools.slice(3).every(x=>x.annotations.destructiveHint));
+  assert.deepEqual(tools.map(x=>x.name),["expense_templates","expense_status","expense_download_packet","expense_review_document","expense_approve_step","expense_revise_step","expense_complete_workflow","expense_sync_sheet","expense_sync_drive"]);
+  assert.ok(tools.slice(0,4).every(x=>x.annotations.readOnlyHint));
+  assert.ok(tools.slice(4).every(x=>x.annotations.destructiveHint));
 
   for (const role of ["","employee"]) {
     const f=await approvalFixture(t,{role});
@@ -897,4 +897,105 @@ test("downloaded review PDFs are deleted after a day and can be downloaded again
   }
   await lstat(stuck);await lstat(linked);
   await chmod(locked,0o700);
+});
+
+test("the combined PDF of a completed workflow downloads as the web page's own file",{timeout:120000},async t=>{
+  const f=await approvalFixture(t,{role:"owner"});
+  const name="99_ชุดรวมเอกสาร_workflow-transaction.pdf";
+  const dir=join(f.root,"mcp-pdf");
+  const d=await f.draft("PACKET-1");
+  const call=await f.client();
+  const packet=(batchId=d.batchId)=>call("expense_download_packet",{batchId});
+  const downloads=async()=>(await readdir(dir).catch(()=>[])).filter(n=>n.startsWith("TXN-"));
+  const refused=async(pattern,batchId)=>{
+    const before=await downloads();
+    const r=await packet(batchId);
+    assert.equal(r.bad,true,JSON.stringify(r));
+    assert.match(r.error,pattern);
+    assert.equal(r.path,undefined);
+    assert.deepEqual(await downloads(),before);
+  };
+  const detail=()=>logic.getWorkflowTransactionDetail(f.root,d.transactionNo);
+
+  // Open: refused with the progress, even when the web already made a packet.
+  await refused(/ยังไม่ปิด \(เสร็จ 0 จาก 3 ขั้น\)/);
+  await logic.refreshWorkflowTransaction({rootDir:f.root,transactionNo:d.transactionNo});
+  assert.ok((await detail()).pdfFiles.some(x=>x.name===name));
+  await refused(/ยังไม่ปิด/);
+
+  let answer=await call("expense_prepare_step",{batchId:d.batchId});
+  while(answer.document) answer=await call("expense_approve_step",approveArgs(d.batchId,answer.document));
+  assert.equal(answer.workflowStatus,"completed",JSON.stringify(answer));
+
+  // Everything the system stores, to show that a download changes none of it.
+  const system=async()=>Object.fromEntries(await Promise.all((await readdir(join(f.root,"documents"),{recursive:true,withFileTypes:true}))
+    .filter(x=>x.isFile()).map(async x=>{const p=join(x.parentPath,x.name);return [p,createHash("sha256").update(await readFile(p)).digest("hex")]})));
+  const stored=await system();
+  // No switch is needed to read.
+  const reader=await f.client({});
+  const got=await reader("expense_download_packet",{batchId:d.batchId});
+  assert.equal(got.bad,false,JSON.stringify(got));
+  assert.deepEqual([got.batchId,got.transactionNo,got.fileName,got.dataBase64],[d.batchId,d.transactionNo,name,undefined]);
+  const login=await fetch(f.base+"/api/auth/mock-session",{method:"POST",headers:{origin:f.base}});
+  const cookie=login.headers.get("set-cookie").split(";")[0];
+  const file=(await detail()).pdfFiles.find(x=>x.name===name);
+  const web=await fetch(new URL(file.url,f.base),{headers:{cookie}});
+  assert.equal(web.status,200);
+  const bytes=await readFile(got.path);
+  assert.deepEqual(bytes,Buffer.from(await web.arrayBuffer()));
+  assert.deepEqual([got.size,got.sha256],[bytes.length,createHash("sha256").update(bytes).digest("hex")]);
+  assert.equal((await stat(got.path)).mode&0o777,0o600);
+  assert.equal((await stat(dir)).mode&0o777,0o700);
+  const text=JSON.stringify(pdfPages(dir)[basename(got.path)]);
+  for(const no of [d.transactionNo,...(await detail()).childDocuments.map(x=>x.documentNo)]) assert.ok(text.includes(no),no);
+  assert.equal((await packet()).path,got.path);
+  assert.deepEqual(await system(),stored);
+
+  // The copy is removed after a day like the review PDFs, and comes back on request.
+  const old=new Date(Date.now()-86400e3-60e3);
+  await utimes(got.path,old,old);
+  await f.connect({});
+  for(let i=0;i<100&&(await downloads()).length;i++) await new Promise(r=>setTimeout(r,50));
+  assert.deepEqual(await downloads(),[]);
+  assert.equal((await packet()).path,got.path);
+
+  // Missing or half written: refused, never replaced by another PDF.
+  await rm(file.absolutePath);
+  await refused(/ยังไม่พร้อม/);
+  await writeFile(file.absolutePath,bytes.subarray(0,bytes.length>>1));
+  await refused(/ยังไม่พร้อม/);
+  await writeFile(file.absolutePath,bytes);
+  assert.equal((await packet()).sha256,got.sha256);
+
+  // Unknown, or made on the web, from LINE, by another account or from another kind of template.
+  await refused(/ไม่พบรายการนี้/,randomUUID());
+  const edit=async(change,work)=>{
+    const db=new DatabaseSync(join(f.root,"data","line-workflow.sqlite"));
+    const read=()=>db.prepare("SELECT data FROM workflow_state WHERE id=1").get().data;
+    const write=data=>db.prepare("UPDATE workflow_state SET data=? WHERE id=1").run(data);
+    const original=read();
+    try{
+      const state=JSON.parse(original);
+      change(state.batches[d.batchId]);
+      const changed=JSON.stringify(state);
+      write(changed);
+      await work();
+      assert.equal(read(),changed);
+    }finally{write(original);db.close()}
+  };
+  for(const change of [b=>{b.ownerUserId="someone-else"},b=>{b.source="line"},b=>{b.source="web"},b=>{b.templateSnapshot.templateId="stock_purchase"}])
+    await edit(change,()=>refused(/ไม่พบรายการนี้/));
+  // A batch of this account that the owner ran in automatic mode is still its own.
+  await edit(b=>{b.mode="automatic"},async()=>assert.equal((await packet()).sha256,got.sha256));
+  assert.deepEqual(await system(),stored);
+
+  // A folder that cannot be used gives no path.
+  const unsaved=await (await f.client({SWEET_HOUSE_EXPENSE_PDF_DIR:"relative/pdf"}))("expense_download_packet",{batchId:d.batchId});
+  assert.deepEqual([unsaved.bad,unsaved.path],[true,undefined]);
+  assert.match(unsaved.error,/บันทึกชุดรวมเอกสารลงเครื่องไม่สำเร็จ/);
+
+  // Cancelled after completion: no longer a completed workflow.
+  await logic.cancelWorkflowTransaction({rootDir:f.root,transactionNo:d.transactionNo,confirmed:true,cancelledBy:"web",sheetDeleter:async()=>({status:"not_found"})});
+  assert.equal((await detail()).status,"cancelled");
+  await refused(/ถูกยกเลิก/);
 });

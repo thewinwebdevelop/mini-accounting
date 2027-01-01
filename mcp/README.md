@@ -35,7 +35,7 @@ node --test mcp/e2e.test.mjs tests/vendor-e2e.test.mjs tests/authorization.logic
 ## Expense assistant
 Use Node 24 with expenses.mjs --production /absolute/path/to/private-key-file. Set SWEET_HOUSE_MCP_WRITE=1 only to enable invoice import and manual draft creation. The dedicated random 32-byte hex credential stays in a mode 600 file outside Git. For a release, set EXPENSE_MCP_HASH to the SHA-256 hex digest of the trimmed credential and EXPENSE_MCP_OWNER to the authorized app user UUID. Rotate the key by updating that digest. The release keeps existing settings when these variables are absent.
 
-The endpoint checks the active account and limits operations to expense_templates, expense_import, expense_add_evidence, expense_status, expense_create_draft and expense_prepare_step, plus the opt-in approval tools below. It does not expose a general API, payments or stock updates. The only files it returns are the PDFs of documents in the same expense workflow. Only original attachments beneath a .codex-attachments directory are accepted by the live client. See docs/invoice-cowork.md for manual and automatic mode boundaries. Run node --test mcp/expenses.test.mjs after npm ci --prefix mcp.
+The endpoint checks the active account and limits operations to expense_templates, expense_import, expense_add_evidence, expense_status, expense_download_packet, expense_create_draft and expense_prepare_step, plus the opt-in approval tools below. It does not expose a general API, payments or stock updates. The only files it returns are the PDFs of documents in the same expense workflow and that workflow's combined PDF. Only original attachments beneath a .codex-attachments directory are accepted by the live client. See docs/invoice-cowork.md for manual and automatic mode boundaries. Run node --test mcp/expenses.test.mjs after npm ci --prefix mcp.
 
 ### Step-by-step workflow and approval (approval is off by default)
 
@@ -45,6 +45,7 @@ The Thai guide for the accounting team is in docs/invoice-cowork.md, section "�
 | --- | --- | --- |
 | expense_templates | none | Active templates with description, ordered document names and the inputs to collect. Show them to the owner, who chooses. Active templates this MCP cannot run (stock, unsupported) are named in `webOnlyTemplates` |
 | expense_status | none | Steps, current step and `nextAction`. Use it to resume after an interrupted chat |
+| expense_download_packet | none | Saves the combined PDF of a completed workflow locally: `99_ชุดรวมเอกสาร_workflow-transaction.pdf`, the file behind the packet button on the web page |
 | expense_add_evidence | WRITE | Adds files that arrived after the import, or replaces the category and steps of a file already sent |
 | expense_prepare_step | WRITE | Fills the current step, submits it for approval and saves its PDF locally |
 | expense_review_document | APPROVE | Reads the current version again and saves its PDF |
@@ -70,6 +71,7 @@ Rules the backend enforces:
 - Repeating a successful call changes nothing. If the approval was stored but the next step failed, the response has `approved` and `continueError`.
 - The status history records `via: "mcp"`, the account id and the reviewToken. approvedBy ends with "(ผ่าน AI/MCP)".
 - When the owner has named approvers in /company-settings for a document kind, EXPENSE_MCP_OWNER must be one of them on that date. Otherwise the review has `canApprove: false` with the reason in `approvalBlocked`, and the approval returns 403. The name and position printed on the document are stored in `approverSnapshot` at approval and never change afterwards; approvedBy stays the account name.
+- expense_download_packet takes only `batchId` and returns `transactionNo`, `completedAt`, `fileName`, `sha256`, `size` and `path`. It reads the stored file and renders, approves and syncs nothing. A workflow that is open or cancelled, a file that is missing or incomplete (409), a batch not imported by this account (404) and a file over 23 MiB (413) are refused with the reason. To create a missing file, use the refresh button on the web page. Release the server before this client: an older server answers "คำสั่งไม่ถูกต้อง".
 - Completing through MCP never syncs Google, even when the template has syncGoogleDrive on. The web still follows that setting.
 - Only manual-mode expense batches imported by the same account are covered. Stock documents, cancellation, evidence of existing documents and payment stay on the web.
 
