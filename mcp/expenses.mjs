@@ -67,6 +67,18 @@ async function sweepPdfs() {
     // Housekeeping never affects the tools. The next sweep tries again.
   }
 }
+// A name per version, so an older PDF is never mistaken for the current one.
+async function savePdf(folder,owner,{fileName,sha256,dataBase64}) {
+  const bytes = Buffer.from(dataBase64,"base64");
+  if (createHash("sha256").update(bytes).digest("hex") !== sha256) throw Error();
+  const plain = text => String(text).replace(/\.pdf$/i,"").replace(/[^A-Za-z0-9-]+/g,"_").slice(0,60);
+  const path = join(folder,`${plain(owner)}_${plain(fileName)}_${sha256.slice(0,12)}.pdf`);
+  const partial = `${path}.${randomUUID()}`;
+  await writeFile(partial,bytes,{mode:0o600,flag:"wx"});
+  await chmod(partial,0o600);
+  await rename(partial,path);
+  return path;
+}
 // Private local copies of the exact PDFs behind reviewToken, ready to attach in chat.
 async function savePdfs(post,data) {
   const doc = data.document;
@@ -75,16 +87,7 @@ async function savePdfs(post,data) {
     for (const file of doc.pdfFiles) {
       const response = await post({action:"pdf",batchId:data.batchId,documentNo:doc.documentNo,fileName:file.fileName,sha256:file.sha256});
       if (!response.ok) throw Error();
-      const bytes = Buffer.from((await response.json()).dataBase64,"base64");
-      if (createHash("sha256").update(bytes).digest("hex") !== file.sha256) throw Error();
-      // A name per version, so an older PDF is never mistaken for the current one.
-      const plain = text => String(text).replace(/\.pdf$/i,"").replace(/[^A-Za-z0-9-]+/g,"_").slice(0,60);
-      const path = join(folder,`${plain(doc.documentNo)}_${plain(file.fileName)}_${file.sha256.slice(0,12)}.pdf`);
-      const partial = `${path}.${randomUUID()}`;
-      await writeFile(partial,bytes,{mode:0o600,flag:"wx"});
-      await chmod(partial,0o600);
-      await rename(partial,path);
-      file.path = path;
+      file.path = await savePdf(folder,doc.documentNo,{...file,dataBase64:(await response.json()).dataBase64});
     }
   } catch {
     doc.pdfError = "บันทึก PDF ลงเครื่องไม่สำเร็จ ตรวจโฟลเดอร์ SWEET_HOUSE_EXPENSE_PDF_DIR แล้วเรียก expense_review_document อีกครั้ง ห้ามขออนุมัติโดยไม่มี PDF";
@@ -129,6 +132,15 @@ async function call(action,args) {
     const data = await response.json();
     for (const name of ["workflowUrl","reviewUrl"]) if (data[name]?.startsWith("/")) data[name]=origin+data[name];
     if (response.ok && data.document?.pdfFiles?.length) await savePdfs(post,data);
+    if (response.ok && action === "packet") {
+      const {dataBase64,...file} = data;
+      try {
+        file.path = await savePdf(await pdfFolder(true),data.transactionNo,data);
+      } catch {
+        return failure("บันทึกชุดรวมเอกสารลงเครื่องไม่สำเร็จ ตรวจโฟลเดอร์ SWEET_HOUSE_EXPENSE_PDF_DIR แล้วลองอีกครั้ง");
+      }
+      return {content:[{type:"text",text:JSON.stringify(file)}]};
+    }
     return {isError:!response.ok,content:[{type:"text",text:JSON.stringify(data)}]};
   } catch {
     return failure("เชื่อมต่อหรืออ่านคำตอบจากระบบรายจ่ายไม่ได้ ตรวจสถานะก่อนลองอีกครั้ง");
@@ -142,6 +154,7 @@ const batchId=z.string().uuid();
 const money=z.string().regex(/^\d+(\.\d{1,2})?$/);
 register("expense_templates","catalog","List the active workflow templates: id, name, when to use, document steps in order and the inputs to collect, plus the configured requester. Call before starting a workflow, show every entry in templates as a numbered list to the owner and wait for their choice. webOnlyTemplates can only be started on the web. Read-only.",{},true);
 register("expense_status","status","Read an owned invoice review, its workflow steps, current step and nextAction. Call this first to resume after an interrupted chat.",{batchId},true);
+register("expense_download_packet","packet","Download the combined PDF of a completed workflow, the same single file as the packet button on the web page, and save it to path. Attach that file to the owner in chat. Only workflows imported through this MCP account. If the workflow is not completed or the file is not ready, the error says why: tell the owner and never send another PDF instead. Read-only. The local copy is deleted after 24 hours; call again to download it again.",{batchId},true);
 const lineChange=z.object({description:z.string().min(1),quantity:z.string().regex(/^[1-9]\d*$/),unitCost:money,
   vatAmount:money.optional(),withholdingTax:money.optional()});
 const changes=z.object({title:z.string(),businessPurpose:z.string(),payeeName:z.string(),payeeTaxId:z.string(),requesterName:z.string(),
