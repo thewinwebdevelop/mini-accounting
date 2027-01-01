@@ -36,7 +36,7 @@ if [ -z "$PYTHON_BIN" ] || [ ! -x "$PYTHON_BIN" ]; then
   exit 1
 fi
 
-(cd "$SCRIPT_DIR" && "$PYTHON_BIN" -m unittest test_substitute_receipt_pdf test_workflow_document_pdf test_workflow_packet_pdf test_workflow_transaction_packet_pdf test_workflow_audit_packet_pdf test_pdf_layout test_signers_pdf -v)
+(cd "$SCRIPT_DIR" && "$PYTHON_BIN" -m unittest test_substitute_receipt_pdf test_workflow_document_pdf test_workflow_packet_pdf test_workflow_transaction_packet_pdf test_workflow_audit_packet_pdf test_pdf_layout test_thai_lines test_signers_pdf -v)
 "$PYTHON_BIN" "$REPO_DIR/tests/shipping-label-overlay.test.py" -v
 cd "$REPO_DIR"
 exec "$NODE_BIN" --test tests/*.mjs

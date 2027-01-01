@@ -22,6 +22,8 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
+import thai_lines
+
 
 def _configure_thai_shaping():
     """Enable Thai mark positioning without replacing text with private glyphs.
@@ -54,6 +56,7 @@ def _configure_thai_shaping():
 
 
 THAI_SHAPING_AVAILABLE = _configure_thai_shaping()
+thai_lines.install()
 
 
 COMPANY = {
