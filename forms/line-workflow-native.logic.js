@@ -40,6 +40,8 @@ const APPROVAL_PENDING = ['submitted', 'pending_approval'];
 const APPROVAL_DONE = ['approved', 'received', 'completed'];
 const CANCELLED = ['cancellation_pending', 'cancelled'];
 const CHANGED = 'เอกสารเปลี่ยนหลังจากที่ตรวจ กรุณาดู PDF ล่าสุดและขอคำยืนยันใหม่';
+// Cloud Run refuses responses over 32 MiB, and base64 adds a third.
+const PACKET_MAX_BYTES = 23 * 1024 * 1024;
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 // One step action at a time per batch in this process. Other instances are held
 // off by the cloud compare-and-swap in persistDocument.
@@ -393,6 +395,30 @@ function createLineWorkflowNativeServices(options) {
       const file = target.pdfs.find(f => f.fileName === fileName);
       if (!file || file.sha256 !== expected) reject(409, CHANGED);
       return { documentNo: target.no, fileName, sha256: file.sha256, dataBase64: file.bytes.toString('base64') };
+    },
+    // The file behind the web page's packet button, read as it is stored. Never
+    // rendered here and never replaced by another PDF when it is missing.
+    async readPacketPdf({
+      batch
+    }) {
+      return perBatch(batch, async () => {
+        const state = await progress(batch);
+        if (!state) reject(409, 'รายการนี้ยังไม่มีธุรกรรม จึงยังไม่มีชุดรวมเอกสาร');
+        if (state.cancelled) reject(409, 'Workflow นี้ถูกยกเลิกหรืออยู่ระหว่างการยกเลิก จึงดาวน์โหลดชุดรวมเอกสารไม่ได้');
+        const { completedSteps, totalSteps } = state.view;
+        if (!state.tx.completedAt) reject(409, `Workflow ยังไม่ปิด (เสร็จ ${completedSteps} จาก ${totalSteps} ขั้น) ดาวน์โหลดชุดรวมเอกสารได้หลังปิด Workflow แล้ว`);
+        const fileName = logic.WORKFLOW_PACKET_PDF_FILE_NAME;
+        const { absolutePath } = await logic.getWorkflowTransactionFile({ rootDir, transactionNo: batch.transactionNo, section: 'pdf', fileName });
+        const bytes = await readFile(absolutePath).catch(e => {
+          if (e.code === 'ENOENT') return Buffer.alloc(0);
+          throw e;
+        });
+        // A file that is still being written has no end marker yet.
+        if (bytes.subarray(0, 5).toString() !== '%PDF-' || !bytes.subarray(-32).includes('%%EOF'))
+          reject(409, 'Workflow ปิดแล้ว แต่ไฟล์ชุดรวมเอกสารยังไม่พร้อม รอสักครู่แล้วลองใหม่ ถ้ายังไม่ได้ให้เปิดรายการนี้บนหน้าเว็บแล้วกดรีเฟรชสถานะเพื่อสร้างไฟล์');
+        if (bytes.length > PACKET_MAX_BYTES) reject(413, 'ไฟล์ชุดรวมเอกสารใหญ่เกินกว่าจะส่งผ่าน MCP ให้ดาวน์โหลดจากหน้าเว็บ');
+        return { transactionNo: batch.transactionNo, completedAt: state.tx.completedAt, fileName, sha256: sha256(bytes), size: bytes.length, dataBase64: bytes.toString('base64') };
+      });
     },
     // Runs a change to the batch's files while no step is being prepared. A step
     // that already has a document keeps the files that document was made with.

@@ -650,6 +650,10 @@ test("expense MCP runs the whole loop, approves only the reviewed version and su
     expect(row().payload.status).toBe("pending_approval");
     const current=(await on({action:"review"})).document;
     expect(current.reviewToken).not.toBe(stale.reviewToken);
+    // No combined PDF before the workflow is closed, and the answer says why.
+    const early=await raw(next,restarted,{action:"packet"});
+    expect(early.status()).toBe(409);
+    expect((await early.json()).error).toContain("ยังไม่ปิด (เสร็จ 2 จาก 3 ขั้น)");
     await isPdf(current,restarted,next);
     const end=await on(approveBody(current));
     expect(end.continueError).toBeUndefined();
@@ -683,6 +687,29 @@ test("expense MCP runs the whole loop, approves only the reviewed version and su
     const web=await reopened.detail();
     expect(web.payload||web).toMatchObject({status:"completed",approvedBy:"Owner (ผ่าน AI/MCP)",paymentTargetName:"Real Shop"});
   } finally {await next.context().close();await restarted.stop()}
+
+  // A server that never made the combined PDF reads it back from the cloud.
+  const fresh=await cloudRuntime.restartApp();
+  const last=await open(fresh);
+  try {
+    const stored=()=>JSON.stringify([[...cloudState.documents],[...cloudState.documentFiles],[...cloudState.storageObjects].map(([path,x])=>[path,createHash("sha256").update(x.body).digest("hex")])]);
+    const before=stored();
+    const packet=await call({action:"packet"},fresh,last);
+    expect(stored()).toBe(before);
+    expect(googleCalls(fresh)).toHaveLength(0);
+    const bytes=Buffer.from(packet.dataBase64,"base64");
+    expect(packet).toMatchObject({batchId,transactionNo,fileName:"99_ชุดรวมเอกสาร_workflow-transaction.pdf",size:bytes.length,sha256:createHash("sha256").update(bytes).digest("hex")});
+    const text=pdfText(bytes);
+    for(const documentNo of [transactionNo,no,receipt.documentNo]) expect(text).toContain(documentNo);
+    // The same file as the packet link on the page.
+    await last.goto(`/workflow-transaction?transactionNo=${transactionNo}`);
+    await last.reload();
+    const href=await last.locator('a[href*="workflow-transaction.pdf"]').first().getAttribute("href");
+    // The page link answered 404 once in about 40 runs right after the page loaded, so it may be asked again.
+    let web;
+    await expect(async()=>{web=await last.request.get(href);expect(web.status()).toBe(200)}).toPass({timeout:10000});
+    expect((await web.body()).equals(bytes)).toBe(true);
+  } finally {await last.context().close();await fresh.stop()}
 });
 
 test("automatic invoice workflow renders every PDF with the company saved in Supabase",async({browser,cloudRuntime})=>{
