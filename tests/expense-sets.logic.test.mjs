@@ -32,6 +32,17 @@ test("a bill without date, category or purpose, or with an unexplained differenc
   assert.match(other.warnings.join(), /ไม่อยู่ในเดือนบัญชี/);
 });
 
+test("a bill without a file is kept as a draft, but the request names it and is not sent", () => {
+  const noFile = (batch, n, billId = String(n)) => ({ ...batch, ...sets.changeSet(batch, { type: "bill", billId, bill: bill(n), files: [] }) });
+  const batch = noFile(add(empty("a"), 5), 6);
+  assert.equal(sets.setSummary(batch).billCount, 2);
+  const { errors, warnings } = sets.checkSet(batch);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /6.*ยังไม่มีไฟล์แนบ/);
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(sets.checkSet({ ...batch, ...sets.changeSet(batch, { type: "bill", billId: "6", bill: {}, files: [file(6)] }) }).errors, []);
+});
+
 test("a repeat needs the same seller; numbers and company words are compared in one form", () => {
   const batch = (id, n, more) => add(empty(id), n, more);
   const records = duplicates.expenseRecords({ batches: [batch("a", 1, { vendorName: "บริษัท กระดาษดี จำกัด", documentNo: "INV-1" })] });

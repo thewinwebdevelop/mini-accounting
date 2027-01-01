@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
-import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import test from "node:test";
@@ -147,6 +147,22 @@ test("document file synchronizer materializes flattened cloud adapter records wi
     assert.equal(payload.title, record.title);
     assert.equal(payload.ownerUserId, "user-1", "the next save must not lose the owner");
     assert.deepEqual(payload.templateSnapshot, record.templateSnapshot);
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
+});
+
+test("a file removed from a draft on another server is deleted here when the document is loaded", async () => {
+  const rootDir = await mkdtemp(join(tmpdir(), "sweet-house-cloud-removed-"));
+  const folderPath = "documents/2026/09/expense-requests/REQ-2026-09-0001_demo";
+  const client = { url: "https://project.supabase.co", serviceRoleKey: "server-secret", fetchImpl: async () => new Response("[]", { status: 200 }) };
+  try {
+    await mkdir(join(rootDir, folderPath, "raw"), { recursive: true });
+    for (const name of ["A1_receipt_001.pdf", "A1_receipt_002.pdf"]) await writeFile(join(rootDir, folderPath, "raw", name), name);
+    const record = { documentKind: "expense_request", documentNo: "REQ-2026-09-0001", folderPath, removedEvidence: [{ storedName: "A1_receipt_001.pdf" }, { storedName: "../data/submission.json" }] };
+    await createDocumentFileSynchronizer({ rootDir, client, storageClient: { ...client, bucket: "sweet-house-files" } }).materialize({ record });
+    assert.deepEqual(await readdir(join(rootDir, folderPath, "raw")), ["A1_receipt_002.pdf"]);
+    assert.deepEqual(await readdir(join(rootDir, folderPath, "data")), ["submission.json"]);
   } finally {
     await rm(rootDir, { recursive: true, force: true });
   }

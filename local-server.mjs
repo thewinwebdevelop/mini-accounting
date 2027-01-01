@@ -1579,10 +1579,25 @@ async function loadParentWorkflow(...records) {
   }
 }
 
+// Names of saved files the user took out of a draft. This is an instruction, not data.
+function takeRemovedEvidenceFiles(payload) {
+  const names = Array.isArray(payload.removedEvidenceFiles) ? payload.removedEvidenceFiles.map(String) : [];
+  delete payload.removedEvidenceFiles;
+  return names;
+}
+
+// The cloud row stores the browser's payload, so give it the file list the save made.
+async function withSavedEvidence(payload, save) {
+  const { removedEvidence, ...result } = await save;
+  payload.evidenceFiles = result.evidenceFiles || {};
+  if (removedEvidence?.length) payload.removedEvidence = removedEvidence;
+  return result;
+}
+
 // Fields only the server writes. A browser must not claim them.
 function dropServerFields(payload) {
   const confirmed = payload.confirmedDuplicateIds;
-  for (const name of ["expenseSet", "duplicateCheck", "confirmedDuplicateIds"]) delete payload[name];
+  for (const name of ["expenseSet", "duplicateCheck", "confirmedDuplicateIds", "removedEvidence"]) delete payload[name];
   return Array.isArray(confirmed) ? confirmed.map(String) : [];
 }
 
@@ -1626,6 +1641,7 @@ async function handleExpenseSubmission(request, response) {
       documentKind: "expense_request",
       loadExisting: (requestNo) => getSubmittedExpenseRequest(rootDir, requestNo),
     });
+    const removedEvidenceFiles = takeRemovedEvidenceFiles(payload);
     await assertKnownStockSkuReferences(payload.expenseLines);
     if (!await ensureDocumentWriteAccess(request, response, {
       numberField: "requestNo",
@@ -1644,14 +1660,15 @@ async function handleExpenseSubmission(request, response) {
       payload,
       expectedSourceHash: takeCloudDocumentSourceHash("expense_request", payload.requestNo),
       createOnly: !payload.requestNo,
-      localSave: () => saveExpenseSubmission({
+      localSave: () => withSavedEvidence(payload, saveExpenseSubmission({
         rootDir,
         payload,
         uploads: files,
+        removedEvidenceFiles,
         vendorResolver,
         numberAllocator: cloudDocumentNumberAllocator,
         companySettingsResolver: resolveCompanySettings,
-      }),
+      })),
     });
 
     sendJson(response, 200, result);
@@ -1669,6 +1686,7 @@ async function handleSubstituteReceiptSubmission(request, response) {
       documentKind: "substitute_receipt",
       loadExisting: (receiptNo) => getSubmittedSubstituteReceipt(rootDir, receiptNo),
     });
+    const removedEvidenceFiles = takeRemovedEvidenceFiles(payload);
     await assertKnownStockSkuReferences(payload.lines);
     if (!await ensureDocumentWriteAccess(request, response, {
       numberField: "receiptNo",
@@ -1687,14 +1705,15 @@ async function handleSubstituteReceiptSubmission(request, response) {
       payload,
       expectedSourceHash: takeCloudDocumentSourceHash("substitute_receipt", payload.receiptNo),
       createOnly: !payload.receiptNo,
-      localSave: () => saveSubstituteReceiptSubmission({
+      localSave: () => withSavedEvidence(payload, saveSubstituteReceiptSubmission({
         rootDir,
         payload,
         uploads: files,
+        removedEvidenceFiles,
         vendorResolver,
         numberAllocator: cloudDocumentNumberAllocator,
         companySettingsResolver: resolveCompanySettings,
-      }),
+      })),
     });
 
     sendJson(response, 200, result);
@@ -1713,6 +1732,7 @@ async function handleSubstituteReceiptDraftSave(request, response) {
       loadExisting: (receiptNo) => getSubmittedSubstituteReceipt(rootDir, receiptNo),
     });
     dropServerFields(payload);
+    const removedEvidenceFiles = takeRemovedEvidenceFiles(payload);
     await assertKnownStockSkuReferences(payload.lines);
     if (!await ensureDocumentWriteAccess(request, response, {
       numberField: "receiptNo",
@@ -1729,14 +1749,15 @@ async function handleSubstituteReceiptDraftSave(request, response) {
       payload,
       expectedSourceHash: takeCloudDocumentSourceHash("substitute_receipt", payload.receiptNo),
       createOnly: !payload.receiptNo,
-      localSave: () => saveSubstituteReceiptDraft({
+      localSave: () => withSavedEvidence(payload, saveSubstituteReceiptDraft({
         rootDir,
         payload,
         uploads: files,
+        removedEvidenceFiles,
         vendorResolver,
         numberAllocator: cloudDocumentNumberAllocator,
         companySettingsResolver: resolveCompanySettings,
-      }),
+      })),
     });
 
     sendJson(response, 200, result);
@@ -2124,6 +2145,7 @@ async function handleWorkflowDocumentSubmission(request, response) {
     const body = await readRequestBody(request);
     const { fields, files } = parseMultipartForm(body, request.headers["content-type"]);
     const data = JSON.parse(fields.payload || "{}");
+    const removedEvidenceFiles = takeRemovedEvidenceFiles(data);
     await assertKnownStockSkuReferences(data.lines);
     const errors = validateWorkflowDocumentPayload(data);
     if (errors.length) throw new Error(errors.join(", "));
@@ -2219,7 +2241,7 @@ async function handleWorkflowDocumentSubmission(request, response) {
     const company = await resolveCompanySettings();
     const payload = buildWorkflowDocumentPayload({ ...data, company, ...serverOwnedFields });
     files.push(...await lineWorkflowEvidenceUploads(request,payload,payload.documentKind,files,!existingDocument));
-    const { payload: savedPayload, ...saved } = await saveWorkflowDocument({ rootDir, payload, uploads: files, vendorResolver });
+    const { payload: savedPayload, ...saved } = await saveWorkflowDocument({ rootDir, payload, uploads: files, removedEvidenceFiles, vendorResolver });
     const result = await documentDataAdapter.save({
       documentKind: payload.documentKind,
       documentNo: payload.documentNo,
@@ -3061,6 +3083,7 @@ async function handleDraftSave(request, response) {
       loadExisting: (requestNo) => getSubmittedExpenseRequest(rootDir, requestNo),
     });
     dropServerFields(payload);
+    const removedEvidenceFiles = takeRemovedEvidenceFiles(payload);
     await assertKnownStockSkuReferences(payload.expenseLines);
     if (!await ensureDocumentWriteAccess(request, response, {
       numberField: "requestNo",
@@ -3077,14 +3100,15 @@ async function handleDraftSave(request, response) {
       payload,
       expectedSourceHash: takeCloudDocumentSourceHash("expense_request", payload.requestNo),
       createOnly: !payload.requestNo,
-      localSave: () => saveExpenseDraft({
+      localSave: () => withSavedEvidence(payload, saveExpenseDraft({
         rootDir,
         payload,
         uploads: files,
+        removedEvidenceFiles,
         vendorResolver,
         numberAllocator: cloudDocumentNumberAllocator,
         companySettingsResolver: resolveCompanySettings,
-      }),
+      })),
     });
 
     sendJson(response, 200, result);

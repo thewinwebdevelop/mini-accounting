@@ -88,7 +88,7 @@ One expense request that covers many bills. SETS needs `EXPENSE_SETS=1` on the b
 | expense_set_create, expense_set_update | SETS | Starts a set or corrects its heading. The same heading returns the same set |
 | expense_set_save_bill | SETS | Adds or corrects one bill and appends its files, at most 20 files and 20 MiB per call and 200 files per set. Files that were not stored are named in `missingFiles` |
 | expense_set_remove, expense_set_move | SETS | Removes a bill or files, or moves bills with their files to another set |
-| expense_set_status | SETS | Bills, attachment numbers, category totals, `submitErrors` and `warnings`. With `paths` it compares every original with what is stored |
+| expense_set_status | SETS | Bills, attachment numbers, category totals, `submitErrors` and `warnings`. A bill without a file is a submit error. With `paths` it compares every original with what is stored |
 | expense_set_create_draft | SETS | Creates the transaction and the draft request. expense_prepare_step then submits it |
 | expense_set_duplicate | SETS + APPROVE | Records the owner's decision that a bill is not a repeat |
 

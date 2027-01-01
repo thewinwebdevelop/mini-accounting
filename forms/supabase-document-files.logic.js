@@ -218,6 +218,12 @@ function createDocumentFileSynchronizer({
       )));
     await writeFile(path.join(dataDir, documentPayloadFileName(documentKind)), `${JSON.stringify(documentPayload, null, 2)}\n`, "utf8");
 
+    // A file the user took out of a draft may still be on this server's disk.
+    for (const { storedName } of Array.isArray(documentPayload.removedEvidence) ? documentPayload.removedEvidence : []) {
+      const target = path.resolve(rawDir, String(storedName || ""));
+      if (path.dirname(target) === path.resolve(rawDir)) await rm(target, { force: true });
+    }
+
     if (documentKind === "workflow_transaction") {
       await restoreCancellationPlan({ dataDir, folderPath, rows, status: documentPayload.status });
     }

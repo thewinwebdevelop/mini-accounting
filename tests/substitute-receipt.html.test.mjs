@@ -637,6 +637,7 @@ async function setupSubstituteReceiptSandbox({
     element.focus = () => { fakeDocument.activeElement = element; };
   }
 
+  vm.runInContext(await readFile(new URL("../forms/file-picker.browser.js", import.meta.url), "utf8"), context);
   vm.runInContext(await readFile(substituteReceiptLogicPath, "utf8"), context);
   vm.runInContext(await readFile(vendorPickerPath, "utf8"), context);
   vm.runInContext(await readFile(duplicatePath, "utf8"), context);

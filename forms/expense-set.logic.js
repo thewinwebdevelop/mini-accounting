@@ -150,7 +150,8 @@ function checkSet(batch) {
     if (b.amountBeforeVat && b.paidAmount && billTotal(b) !== paid(b) && !b.note)
       errors.push(`${name}: ยอดบิล ${money(billTotal(b))} กับยอดจ่าย ${money(paid(b))} ต่างกัน ระบุหมายเหตุ`);
     const types = b.evidenceIds.map(id => batch.evidenceTypes[id]);
-    if (complete && !types.includes('fullTaxInvoice')) {
+    if (!b.evidenceIds.length) errors.push(`${name}: ยังไม่มีไฟล์แนบ`);
+    else if (complete && !types.includes('fullTaxInvoice')) {
       const missing = Object.entries(COMPLETE_RECEIPT_FIELDS).filter(([field]) => !b[field]).map(([, label]) => label);
       if (!types.includes('receipt')) errors.push(`${name}: ไม่มีทั้งใบกำกับภาษีและใบเสร็จ ใช้ชุดเอกสารครบไม่ได้`);
       else if (missing.length) errors.push(`${name}: ใบเสร็จข้อมูลไม่ครบ (${missing.join(', ')}) ใช้ชุดเอกสารครบไม่ได้`);
@@ -160,7 +161,6 @@ function checkSet(batch) {
     const open = unresolvedDuplicates(b);
     if (open.length) errors.push(`${name}: อาจเคยเบิกแล้ว (${open.map(d => d.label).join(', ')}) รอเจ้าของตัดสิน`);
     if (b.expenseDate && !b.expenseDate.startsWith(set.accountingMonth)) warnings.push(`${name}: วันที่ ${b.expenseDate} ไม่อยู่ในเดือนบัญชี ${set.accountingMonth}`);
-    if (!b.evidenceIds.length) warnings.push(`${name}: ยังไม่มีไฟล์แนบ`);
   }
   return { errors, warnings };
 }

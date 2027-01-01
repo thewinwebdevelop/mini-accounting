@@ -1498,14 +1498,21 @@
       return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
     }
 
+    const savedRemovals = window.FilePicker.createSavedRemovals({
+      isBusy: () => mutationInFlight,
+      canRemove: () => !legacyReadOnly && !expenseSet && currentStatus === "draft" && !!currentRequestNo,
+      onChange: () => { uploadCards.forEach(renderUploadCard); updatePreview(); },
+    });
+    const keptSavedFiles = (evidenceKey) => savedRemovals.keep(savedEvidenceFileState[evidenceKey] ?? []);
+
     function renderUploadCard(card) {
       const evidenceKey = card.dataset.evidenceCard;
       const savedFiles = savedEvidenceFileState[evidenceKey] ?? [];
       const files = uploadedFileState[evidenceKey] ?? [];
-      card.querySelector("[data-upload-count]").textContent = `${savedFiles.length + files.length} ไฟล์`;
+      card.querySelector("[data-upload-count]").textContent = `${keptSavedFiles(evidenceKey).length + files.length} ไฟล์`;
       const fileList = card.querySelector("[data-file-list]");
       const savedHtml = savedFiles.map((file) => (
-        `<div class="file-pill"><div class="file-icon">RAW</div><div><div class="file-name" title="${escapeHtml(file.originalName || file.storedName)}">${file.url ? `<a href="${escapeHtml(file.url)}" target="_blank" rel="noreferrer">${escapeHtml(file.storedName)}</a>` : escapeHtml(file.storedName)}</div><div class="file-meta">บันทึกในแบบร่างแล้ว</div></div></div>`
+        `<div class="file-pill"><div class="file-icon">RAW</div><div><div class="file-name" title="${escapeHtml(file.originalName || file.storedName)}">${file.url ? `<a href="${escapeHtml(file.url)}" target="_blank" rel="noreferrer">${escapeHtml(file.storedName)}</a>` : escapeHtml(file.storedName)}</div><div class="file-meta">บันทึกในแบบร่างแล้ว</div></div><div>${savedRemovals.buttonHtml(file.storedName)}</div></div>`
       )).join("");
       const pendingHtml = files.map((file, index) => {
         const storedName = buildRawFileName(evidenceKey, file.name, savedFiles.length + index);
@@ -1531,7 +1538,7 @@
     function collectEvidenceFiles() {
       return Object.fromEntries(Object.entries(uploadedFileState).map(([evidenceKey, files]) => [
         evidenceKey,
-        [...(savedEvidenceFileState[evidenceKey] ?? []), ...files.map((file, index) => ({
+        [...keptSavedFiles(evidenceKey), ...files.map((file, index) => ({
           originalName: file.name,
           storedName: buildRawFileName(evidenceKey, file.name, (savedEvidenceFileState[evidenceKey] ?? []).length + index),
           size: file.size,
@@ -1852,12 +1859,13 @@
       const lines = Array.isArray(payload.expenseLines) && payload.expenseLines.length ? payload.expenseLines : [{}];
       lines.forEach((line, index) => addLineFromData(line, index === lines.length - 1));
 
+      savedRemovals.clear();
       for (const key of Object.keys(uploadedFileState)) {
         uploadedFileState[key] = [];
         savedEvidenceFileState[key] = request.evidenceFiles?.[key] ?? [];
       }
-      uploadCards.forEach(renderUploadCard);
       renderExpenseSet(payload);
+      uploadCards.forEach(renderUploadCard);
       window.ExpenseDuplicate?.renderNotice(form, payload.duplicateCheck);
       await updateNextRequestNo();
       setReadOnlyMode(false);
@@ -1902,7 +1910,7 @@
 
       const post = (url) => (confirmedDuplicateIds) => {
         const formData = new FormData();
-        formData.append("payload", JSON.stringify(confirmedDuplicateIds.length ? { ...data, confirmedDuplicateIds } : data));
+        formData.append("payload", JSON.stringify({ ...data, removedEvidenceFiles: savedRemovals.names(), ...(confirmedDuplicateIds.length ? { confirmedDuplicateIds } : {}) }));
         appendUploadsToFormData(formData);
         return fetch(url, { method: "POST", body: formData });
       };
@@ -1922,6 +1930,7 @@
       currentDraftId = "";
       currentFolderPath = result.folderPath || currentFolderPath;
       currentCreatedAt = result.createdAt || currentCreatedAt;
+      savedRemovals.clear();
       for (const key of Object.keys(uploadedFileState)) {
         uploadedFileState[key] = [];
         savedEvidenceFileState[key] = result.evidenceFiles?.[key] ?? savedEvidenceFileState[key] ?? [];
@@ -1951,7 +1960,7 @@
 
       const post = (url) => (confirmedDuplicateIds) => {
         const formData = new FormData();
-        formData.append("payload", JSON.stringify(confirmedDuplicateIds.length ? { ...data, confirmedDuplicateIds } : data));
+        formData.append("payload", JSON.stringify({ ...data, removedEvidenceFiles: savedRemovals.names(), ...(confirmedDuplicateIds.length ? { confirmedDuplicateIds } : {}) }));
         appendUploadsToFormData(formData);
         return fetch(url, { method: "POST", body: formData });
       };
@@ -1970,6 +1979,7 @@
       currentDraftId = "";
       currentFolderPath = result.folderPath || currentFolderPath;
       currentCreatedAt = result.createdAt || currentCreatedAt;
+      savedRemovals.clear();
       for (const key of Object.keys(uploadedFileState)) {
         uploadedFileState[key] = [];
         savedEvidenceFileState[key] = result.evidenceFiles?.[key] ?? savedEvidenceFileState[key] ?? [];
@@ -2043,7 +2053,7 @@
     function buildReviewModel(mode) {
       const data = collectData();
       const totals = calculateExpenseTotals(data.expenseLines);
-      const files = Object.values(savedEvidenceFileState).flatMap((items) => Array.isArray(items) ? items : [])
+      const files = savedRemovals.keep(Object.values(savedEvidenceFileState).flatMap((items) => Array.isArray(items) ? items : []))
         .map((file) => ({ name: file.originalName || file.storedName, url: file.url || "" }));
       Object.values(uploadedFileState).flatMap((items) => items || []).forEach((file) => files.push({ name: file.name }));
       return {
@@ -2104,6 +2114,7 @@
         uploadedFileState[key] = [];
         savedEvidenceFileState[key] = [];
       }
+      savedRemovals.clear();
       uploadCards.forEach(renderUploadCard);
       updateNextRequestNo();
       addLine();

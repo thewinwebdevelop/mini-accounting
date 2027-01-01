@@ -83,6 +83,7 @@ async function setupWorkflowDocumentPrefillSandbox(prefillResponse, options = {}
   // independent of whether window.WorkflowPrefillLogic is the real module or
   // a per-test stub.
   vm.runInContext(await readFile(workflowPrefillBannerPath, "utf8"), context);
+  vm.runInContext(await readFile(new URL("../forms/file-picker.browser.js", import.meta.url), "utf8"), context);
   vm.runInContext(await readFile(browserLogicPath, "utf8"), context);
 
   context.window._handlers.DOMContentLoaded();
@@ -150,6 +151,7 @@ async function setupWorkflowDocumentLifecycleSandbox({
   vm.runInContext(await readFile(workflowPrefillBannerPath, "utf8"), context);
   vm.runInContext(await readFile(reviewModalPath, "utf8"), context);
   vm.runInContext(await readFile(vendorPickerPath, "utf8"), context);
+  vm.runInContext(await readFile(new URL("../forms/file-picker.browser.js", import.meta.url), "utf8"), context);
   vm.runInContext(await readFile(browserLogicPath, "utf8"), context);
   context.window._handlers.DOMContentLoaded();
   await settleBrowserWork();

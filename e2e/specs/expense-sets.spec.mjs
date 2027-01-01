@@ -11,15 +11,15 @@ const names = (files) => files.map((file) => file.name || file.originalName);
 const pages = {
   expense_request: {
     input: '[data-evidence-card="receipt"] input[type=file]', list: '[data-evidence-card="receipt"] [data-file-list]', count: '[data-evidence-card="receipt"] [data-upload-count]', status: "#saveStatus",
-    create: (page) => new ExpenseRequestPage(page), fill: { title: "หลายไฟล์", purpose: "ทดสอบ", vendor: "ร้านไฟล์", beforeVat: "100" }, save: (document) => document.saveDraft(), saveButton: "#saveDraft", endpoint: "**/api/expense-drafts",
+    create: (page) => new ExpenseRequestPage(page), fill: { title: "หลายไฟล์", purpose: "ทดสอบ", vendor: "ร้านไฟล์", beforeVat: "100" }, save: (document) => document.saveDraft(), saveButton: "#saveDraft", endpoint: "**/api/expense-drafts", submitEndpoint: "/api/expense-requests",
   },
   substitute_receipt: {
     input: '[name="evidence_paymentSlip"]', list: '[data-picked-files-for="evidence_paymentSlip"]', count: '[data-picked-files-for="evidence_paymentSlip"] strong', status: "#substituteReceiptStatus",
-    create: (page) => new SubstituteReceiptPage(page), fill: { receiptType: "general_expense", title: "หลายไฟล์", vendor: "ร้านไฟล์", quantity: "1", unitCost: "100" }, save: (document) => document.saveDraft(), saveButton: "#saveDraft", endpoint: "**/api/substitute-receipt-drafts",
+    create: (page) => new SubstituteReceiptPage(page), fill: { receiptType: "general_expense", title: "หลายไฟล์", vendor: "ร้านไฟล์", quantity: "1", unitCost: "100" }, save: (document) => document.saveDraft(), saveButton: "#saveDraft", endpoint: "**/api/substitute-receipt-drafts", submitEndpoint: "/api/substitute-receipts",
   },
   payment_voucher: {
     input: '[name="evidence_evidence"]', list: '[data-picked-files-for="evidence_evidence"]', count: '[data-picked-files-for="evidence_evidence"] strong', status: "#workflowDocumentStatus",
-    create: (page) => new WorkflowDocumentPage(page, "payment_voucher"), fill: { title: "หลายไฟล์", purpose: "ทดสอบ", vendor: "ร้านไฟล์", beforeVat: "100", vatMode: "manual", vatAmount: "0", withholdingTax: "0" }, save: (document) => document.save(), saveButton: "#saveWorkflowDocument", endpoint: "**/api/workflow-documents",
+    create: (page) => new WorkflowDocumentPage(page, "payment_voucher"), fill: { title: "หลายไฟล์", purpose: "ทดสอบ", vendor: "ร้านไฟล์", beforeVat: "100", vatMode: "manual", vatAmount: "0", withholdingTax: "0" }, save: (document) => document.save(), saveButton: "#saveWorkflowDocument", endpoint: "**/api/workflow-documents", submitEndpoint: "/api/workflow-documents",
   },
 };
 
@@ -48,8 +48,41 @@ for (const [kind, form] of Object.entries(pages)) {
     expect(names(stored.map((file) => ({ name: file.originalName }))).sort()).toEqual(["a.pdf", "c.pdf", "d.pdf", "e.pdf"]);
     await document.reload?.();
     if (!document.reload) await document.open();
-    await expect(page.getByRole("button", { name: /^ลบไฟล์/ })).toHaveCount(0);
     for (const file of stored) await expect(page.locator("body")).toContainText(file.storedName);
+
+    // A saved file leaves the draft at the next save. Until then it can be kept.
+    const gone = stored.find((file) => file.originalName === "c.pdf").storedName;
+    const removeButtons = page.getByRole("button", { name: /^ลบไฟล์/ });
+    await expect(removeButtons).toHaveCount(4);
+    await page.getByRole("button", { name: `ลบไฟล์ ${gone}` }).click();
+    await expect(page.getByText("จะลบเมื่อบันทึก")).toHaveCount(1);
+    await page.getByRole("button", { name: `ยกเลิกการลบไฟล์ ${gone}` }).click();
+    await expect(removeButtons).toHaveCount(4);
+    await page.getByRole("button", { name: `ลบไฟล์ ${gone}` }).click();
+    await input.setInputFiles([pdf("f.pdf")]);
+    await form.save(document);
+    await document.reload?.();
+    if (!document.reload) await document.open();
+    await expect(removeButtons).toHaveCount(4);
+    await expect(page.locator("body")).not.toContainText(gone);
+    const after = await document.detail();
+    const left = Object.values(after.evidenceFiles || after.payload?.evidenceFiles || {}).flat();
+    expect(left.map((file) => file.originalName).sort()).toEqual(["a.pdf", "d.pdf", "e.pdf", "f.pdf"]);
+    expect(new Set(left.map((file) => file.storedName)).size).toBe(4);
+    expect(left.map((file) => file.storedName)).not.toContain(gone);
+
+    // Once it is sent for approval its files stay, on the page and through the API.
+    await document.submit();
+    await document.reload?.();
+    if (!document.reload) await document.open();
+    await expect(page.locator("body")).toContainText(left[0].storedName);
+    await expect(removeButtons).toHaveCount(0);
+    const sent = await document.detail();
+    const refused = await page.request.post(form.submitEndpoint, { multipart: { payload: JSON.stringify({ ...sent.payload, documentKind: kind, removedEvidenceFiles: [left[0].storedName] }) } });
+    expect(refused.status()).toBe(409);
+    expect((await refused.json()).error).toContain("เฉพาะเอกสารที่เป็นแบบร่าง");
+    const kept = await document.detail();
+    expect(Object.values(kept.evidenceFiles || kept.payload?.evidenceFiles || {}).flat()).toHaveLength(4);
   });
 }
 
