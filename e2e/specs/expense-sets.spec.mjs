@@ -1,5 +1,7 @@
 import { expect } from "@playwright/test";
 import { test } from "../fixtures/playwright.fixture.mjs";
+import { createE2EEnvironment } from "../fixtures/app-server.fixture.mjs";
+import { createTestSession, sessionCookie } from "../fixtures/auth.fixture.mjs";
 import { configureSigning } from "../fixtures/signing.fixture.mjs";
 import { ExpenseRequestPage } from "../pages/expense-request.page.mjs";
 import { SubstituteReceiptPage } from "../pages/substitute-receipt.page.mjs";
@@ -239,14 +241,24 @@ test("a set waits for the owner's decision after reload, and the web cannot clos
   await expect(page.locator("#lateSlip")).toBeHidden();
 });
 
-test("the web warns before sending and before approving a set document while no approver is set", async ({ ownerPage: page, localApp }) => {
+// An approver applies to the whole app and stays there, so this test has its own.
+const alone = test.extend({
+  ownApp: async ({}, use, info) => {
+    const app = await createE2EEnvironment({ workerIndex: info.workerIndex });
+    try { await use(app); } finally { await app.stop(); }
+  },
+});
+alone("the web warns before sending and before approving a set document while no approver is set", async ({ browser, ownApp }) => {
+  const context = await browser.newContext({ baseURL: ownApp.baseUrl });
+  await context.addCookies([{ ...sessionCookie(createTestSession({ ...ownApp.users.owner, secret: "e2e-test-session-secret-012345678901234567890123" })), url: ownApp.baseUrl }]);
+  const page = await context.newPage();
   const ok = async (data) => {
-    const response = await page.request.post("/api/expense-assistant", { headers: { "x-expense-key": localApp.expenseKey }, data });
+    const response = await page.request.post("/api/expense-assistant", { headers: { "x-expense-key": ownApp.expenseKey }, data });
     const body = await response.json();
     expect(response.status(), JSON.stringify(body).slice(0, 500)).toBeLessThan(300);
     return body;
   };
-  await configureSigning(page, localApp.baseUrl);
+  await configureSigning(page, ownApp.baseUrl);
   const { batchId } = await ok({ action: "set_create", templateId: "director_expense_transfer", title: "ชุดไม่มีผู้อนุมัติ", accountingMonth: "2026-09", businessPurpose: "ค่าใช้จ่ายประจำเดือน", requesterName: "Owner" });
   const set = await ok({ action: "set_save_bill", batchId, billId: "1", files: [{ name: "one.png", dataBase64: png.toString("base64"), evidenceType: "receipt" }],
     bill: { documentNo: "WARN-1", vendorName: "ร้านเตือน", expenseDate: "2026-09-01", category: "ค่าส่ง/ขนส่ง", purpose: "ส่งของ", amountBeforeVat: "100.00", vatAmount: "7.00", paidAmount: "107.00" } });
@@ -287,7 +299,7 @@ test("the web warns before sending and before approving a set document while no 
 
   // Once the owner sets an approver, the warning is gone.
   const { revision } = await (await page.request.get("/api/document-approvers")).json();
-  const saved = await page.request.post("/api/document-approvers", { headers: { origin: localApp.baseUrl }, data: { revision, approver: { userId: "owner-1", name: "ผู้อนุมัติ ตัวอย่าง", position: "กรรมการ", documentKinds: ["expense_request", "substitute_receipt", "payment_voucher"], startDate: "2026-01-01" } } });
+  const saved = await page.request.post("/api/document-approvers", { headers: { origin: ownApp.baseUrl }, data: { revision, approver: { userId: "owner-1", name: "ผู้อนุมัติ ตัวอย่าง", position: "กรรมการ", documentKinds: ["expense_request", "substitute_receipt", "payment_voucher"], startDate: "2026-01-01" } } });
   expect(saved.status(), await saved.text()).toBe(200);
   await request.reload();
   const checked = page.waitForResponse((response) => response.url().endsWith(`/api/expense-requests/${requestNo}`));
@@ -295,4 +307,5 @@ test("the web warns before sending and before approving a set document while no 
   await checked;
   await expect(page.locator("#workflowReviewDialog")).toBeVisible();
   await expect(warning).toHaveCount(0);
+  await context.close();
 });
