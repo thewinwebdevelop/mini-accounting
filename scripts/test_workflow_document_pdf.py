@@ -81,6 +81,42 @@ class WorkflowDocumentPdfTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertIn(value, extracted)
 
+    def test_expense_vendor_heading_names_a_tax_invoice_only_when_there_is_one(self):
+        payload = {
+            "documentKind": "payment_voucher",
+            "payeeName": "ผู้เบิก",
+            "expenseVendorName": "คนขับตัวอย่าง",
+            "evidenceFiles": {"reimbursementSlip": [{"storedName": "slip.pdf"}]},
+            "lines": [{"description": "ค่าขนส่ง", "quantity": 1, "unitCost": "100.00", "lineTotal": "100.00"}],
+            "totals": {"grossAmount": "100.00", "vatAmount": "0.00"},
+        }
+        extracted = self.pdf_text(payload)
+        self.assertIn("ผู้ขาย/ผู้ให้บริการ", extracted)
+        self.assertIn("คนขับตัวอย่าง", extracted)
+        self.assertNotIn("ใบกำกับภาษี", extracted)
+        for known in [{"expenseVendorTaxInvoice": True},
+                      {"evidenceFiles": {"fullTaxInvoice": [{"storedName": "invoice.pdf"}]}}]:
+            with self.subTest(known=known):
+                extracted = self.pdf_text({**payload, **known})
+                self.assertIn("ผู้ขายตามใบกำกับภาษี", extracted)
+                self.assertNotIn("ผู้ขาย/ผู้ให้บริการ", extracted)
+
+    def test_preparer_signature_prints_the_requester_name(self):
+        for kind in DOCUMENT_KIND_LABELS:
+            with self.subTest(kind=kind):
+                payload = {
+                    "documentKind": kind,
+                    "requesterName": "สมชาย ทดสอบ",
+                    "lines": [{"description": "รายการ", "quantity": 1, "unitCost": "10.00", "lineTotal": "10.00"}],
+                    "totals": {"grossAmount": "10.00"},
+                }
+                extracted = self.pdf_text(payload)
+                self.assertIn("(สมชาย ทดสอบ)", extracted)
+                # Only the approver stays blank. Without a name, the preparer is blank too.
+                unnamed = self.pdf_text({**payload, "requesterName": ""})
+                self.assertGreater(extracted.count("(....."), 0)
+                self.assertEqual(unnamed.count("(....."), 2 * extracted.count("(....."))
+
     def test_goods_receipt_shows_the_date_the_goods_arrived(self):
         payload = {
             "documentKind": "goods_receipt",

@@ -18,8 +18,8 @@ test("lightweight workflow documents expose required standalone kinds", () => {
   ]);
 });
 
-test("workflow document PDF version advances after the evidence type fix", () => {
-  assert.equal(docLogic.WORKFLOW_DOCUMENT_PDF_VERSION, 6);
+test("workflow document PDF version advances after the vendor heading and preparer name fix", () => {
+  assert.equal(docLogic.WORKFLOW_DOCUMENT_PDF_VERSION, 7);
 });
 
 test("buildWorkflowDocumentPayload preserves the server-bound owner user id", () => {

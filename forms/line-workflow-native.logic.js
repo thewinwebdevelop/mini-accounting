@@ -320,6 +320,8 @@ function createLineWorkflowNativeServices(options) {
     if (paysRequester(step.documentKind, batch.templateSnapshot.templateId)) {
       if (!data.requesterName?.trim()) reject(400, 'ระบุผู้เบิกก่อนสร้างใบสำคัญจ่าย');
       data.expenseVendorName = context.payee.name;
+      // The tax invoice may be filed under an earlier step, so the voucher records that there is one.
+      data.expenseVendorTaxInvoice = Object.values(batch.evidenceTypes || {}).includes('fullTaxInvoice');
       data.payeeName = data.requesterName;
       data.vendorId = '';
       data.vendorSnapshot = {name:data.requesterName};

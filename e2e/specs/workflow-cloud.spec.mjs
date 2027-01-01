@@ -5,12 +5,17 @@ import { WorkflowDocumentPage } from "../pages/workflow-document.page.mjs";
 import { ExpenseRequestPage } from "../pages/expense-request.page.mjs";
 import { checkCompletedStockCostVoucher, checkStockCostPaymentVoucher } from "../pages/stock-cost-payment-voucher.flow.mjs";
 import { createTestSession } from "../fixtures/auth.fixture.mjs";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 const { canonicalHash, stableSourceKey } = require("../../forms/data-backend.logic.js");
 const workflowLogic = require("../../forms/workflow.logic.js");
+
+const pdfText = (bytes) => execFileSync(process.env.SWEET_HOUSE_PYTHON || process.env.SWEET_HOUSE_PYTHON_BIN || "python3", ["-c",
+  "import io,sys; from pypdf import PdfReader; sys.stdout.buffer.write('\\n'.join(p.extract_text() or '' for p in PdfReader(io.BytesIO(sys.stdin.buffer.read())).pages).encode())"],
+{ input: bytes, encoding: "utf8" });
 
 async function openCloudWorkflow(page, transactionNo) {
   const openingRefresh = page.waitForResponse((response) => response.url().endsWith(`/api/workflow-transactions/${encodeURIComponent(transactionNo)}/refresh`) && response.request().method() === "POST");
@@ -619,6 +624,11 @@ test("expense MCP runs the whole loop, approves only the reviewed version and su
     const waitingPayload=structuredClone(facts(row().payload));
     const redrawn=await pdfOnWeb();
     expect(redrawn.subarray(0,16).toString()).not.toBe("%PDF-old drawing");
+    // A voucher waiting for approval gets the new layout: no tax invoice is claimed and the preparer is named.
+    const voucherText=pdfText(redrawn);
+    expect(voucherText).toContain("ผู้ขาย/ผู้ให้บริการ");
+    expect(voucherText).not.toContain("ผู้ขายตามใบกำกับภาษี");
+    expect(voucherText).toContain("(Owner)");
     expect(row().payload.pdfVersion).toBeGreaterThan(5);
     expect(facts(row().payload)).toEqual(waitingPayload);
     expect((await pdfOnWeb()).equals(redrawn)).toBe(true);
