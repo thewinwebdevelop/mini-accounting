@@ -297,6 +297,33 @@ print(json.dumps(sorted(x for x in seen if x)))
   const third=await call("expense_prepare_step",{batchId:a.batchId});
   assert.equal(third.document?.documentKind,"payment_voucher",JSON.stringify(third));
   assert.deepEqual(await raw(third.document),only(["refund-slip"]));
+  // No tax invoice in this batch: the voucher must not claim one, and it names its preparer.
+  const voucherText=async(transactionNo,doc)=>{
+    const child=(await logic.getWorkflowTransactionDetail(f.root,transactionNo)).childDocuments.find(x=>x.documentNo===doc.documentNo);
+    return Object.values(pdfPages(join(child.pdfFiles[0].absolutePath,".."))).flat().map(([text])=>text).join("\n");
+  };
+  const plain=await voucherText(b.transactionNo,third.document);
+  assert.match(plain,/ผู้ขาย\/ผู้ให้บริการ/);
+  assert.doesNotMatch(plain,/ผู้ขายตามใบกำกับภาษี/);
+  assert.match(plain,/\(Owner\)/);
+
+  // The tax invoice is filed under step 1 only, and the voucher still knows about it.
+  const taxed=await call("expense_import",{...args,paths:[file("order"),file("refund-slip")],evidenceTypes:["fullTaxInvoice","reimbursementSlip"],evidenceSteps:[[1,2],[3]],
+    extraction:{...args.extraction,fields:{...args.extraction.fields,documentNo:"LALA-TAX"}}});
+  assert.equal(taxed.bad,false,JSON.stringify(taxed));
+  const taxedDraft=await call("expense_create_draft",{batchId:taxed.batchId,revision:taxed.revision,documentNo:"LALA-TAX",confirmManual:true});
+  let step=await call("expense_prepare_step",{batchId:taxed.batchId});
+  for (const kind of ["substitute_receipt","payment_voucher"]) {
+    step=await call("expense_approve_step",approveArgs(taxed.batchId,step.document));
+    assert.equal(step.document?.documentKind,kind,JSON.stringify(step));
+  }
+  assert.match(await voucherText(taxedDraft.transactionNo,step.document),/ผู้ขายตามใบกำกับภาษี/);
+  // A correction keeps what the voucher knows about the tax invoice.
+  const fixed=await call("expense_revise_step",{batchId:taxed.batchId,documentNo:step.document.documentNo,reviewToken:step.document.reviewToken,reason:"ชื่อผู้เบิกผิด",changes:{requesterName:"Owner Two"}});
+  assert.equal(fixed.bad,false,JSON.stringify(fixed));
+  const corrected=await voucherText(taxedDraft.transactionNo,fixed.document);
+  assert.match(corrected,/ผู้ขายตามใบกำกับภาษี/);
+  assert.match(corrected,/\(Owner Two\)/);
   assert.deepEqual(third.document.evidence,added.evidenceByStep[2].files);
   const done=await call("expense_approve_step",approveArgs(a.batchId,third.document));
   assert.equal(done.workflowStatus,"completed",JSON.stringify(done));

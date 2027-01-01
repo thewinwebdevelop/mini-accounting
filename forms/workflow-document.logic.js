@@ -21,7 +21,7 @@ const WORKFLOW_DOCUMENT_STATUS_LABELS = {
   completed: "เสร็จสิ้น",
   cancelled: "ยกเลิก",
 };
-const WORKFLOW_DOCUMENT_PDF_VERSION = 6;
+const WORKFLOW_DOCUMENT_PDF_VERSION = 7;
 
 // A cancelled lightweight document must never be silently reopened by completing
 // it. Every other status may transition to "completed" (repeat completion of an
@@ -370,6 +370,7 @@ function buildWorkflowDocumentPayload(data = {}, options = {}) {
     requesterName: cleanText(data.requesterName),
     payeeName: cleanText(data.payeeName),
     ...(data.expenseVendorName ? {expenseVendorName:cleanText(data.expenseVendorName)} : {}),
+    ...(data.expenseVendorName && data.expenseVendorTaxInvoice === true ? {expenseVendorTaxInvoice:true} : {}),
     vendorId: cleanText(data.vendorId),
     vendorSnapshot: buildVendorSnapshot(data),
     ...(isStockCostSettlement(data) ? {
