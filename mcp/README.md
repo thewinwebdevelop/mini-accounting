@@ -82,7 +82,7 @@ The MCP never draws a PDF. It downloads the files the web page opens, rendered b
 
 ### Sets of many bills (off by default)
 
-One expense request that covers many bills. SETS needs `EXPENSE_SETS=1` on the backend, and `SWEET_HOUSE_MCP_SETS=1` with `SWEET_HOUSE_MCP_WRITE=1` on the client. The backend switch also offers the "complete documents" template (expense request, then payment voucher) in expense_templates. Release the backend first. Apply `supabase/migrations/202701010003_user_payment_accounts.sql` before it: until the table exists no set can be submitted, while other documents are submitted with a warning.
+One expense request that covers many bills. SETS needs `EXPENSE_SETS=1` on the backend, and `SWEET_HOUSE_MCP_SETS=1` with `SWEET_HOUSE_MCP_WRITE=1` on the client. The backend switch also offers the "complete documents" template (expense request, then payment voucher) in expense_templates. Release the backend first. The whole order, with backup and rollback, is in `docs/expense-sets-release-runbook.md`. Apply `supabase/migrations/202701010003_user_payment_accounts.sql` before it: until the table exists no set can be submitted, while other documents are submitted with a warning.
 
 | Tool | Switch | What it does |
 | --- | --- | --- |
