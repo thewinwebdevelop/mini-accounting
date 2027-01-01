@@ -204,3 +204,37 @@ test("a set shows its bills read-only, can be sent back, corrected and submitted
   expect(detail.rejectionReason || detail.payload?.rejectionReason || "").toBe("");
   expect((await call({ action: "set_remove", batchId, billId: "6" })).status).toBe(409);
 });
+
+test("a set waits for the owner's decision after reload, and the web cannot close its voucher without the slip", async ({ ownerPage: page, localApp }) => {
+  const call = async (data) => {
+    const response = await page.request.post("/api/expense-assistant", { headers: { "x-expense-key": localApp.expenseKey }, data });
+    return { ...(await response.json()), httpStatus: response.status() };
+  };
+  const ok = async (data) => { const result = await call(data); expect(result.httpStatus, JSON.stringify(result).slice(0, 500)).toBeLessThan(300); return result; };
+  await configureSigning(page, localApp.baseUrl);
+  const { batchId } = await ok({ action: "set_create", templateId: "director_expense_transfer", title: "ชุดรอเจ้าของ", accountingMonth: "2026-09", businessPurpose: "ค่าใช้จ่ายประจำเดือน", requesterName: "Owner" });
+  const set = await ok({ action: "set_save_bill", batchId, billId: "1", files: [{ name: "one.png", dataBase64: png.toString("base64"), evidenceType: "receipt" }],
+    bill: { documentNo: "WAIT-1", vendorName: "ร้านรอ", expenseDate: "2026-09-01", category: "ค่าส่ง/ขนส่ง", purpose: "ส่งของ", amountBeforeVat: "100.00", vatAmount: "7.00", paidAmount: "107.00" } });
+  await ok({ action: "set_create_draft", batchId, revision: set.revision, confirmManual: true });
+  const prepared = await ok({ action: "prepare", batchId });
+  // The account behind this key is an employee, so the server decides nothing for it.
+  const refused = await call({ action: "set_approve", batchId, setReviewToken: prepared.approval.setReviewToken, netPayment: prepared.approval.netPayment, confirmApproval: true });
+  expect(refused).toMatchObject({ httpStatus: 403, code: "AUTH_FORBIDDEN" });
+  const request = new ExpenseRequestPage(page, prepared.documents[0].documentNo);
+  await request.open();
+  await request.reload();
+  expect((await request.detail()).status).toBe("pending_approval");
+
+  const voucher = new WorkflowDocumentPage(page, "payment_voucher", prepared.voucherDraft.documentNo);
+  await voucher.submit();
+  await voucher.approve();
+  const byHand = await page.request.post(`/api/workflow-documents/payment_voucher/${voucher.documentNo}/complete`, { data: {} });
+  expect(byHand.status()).toBe(409);
+  expect((await byHand.json()).error).toContain("ปิดด้วยสลิปโอนเงิน");
+  await voucher.open();
+  await voucher.reload();
+  const saved = await voucher.detail();
+  expect((saved.payload || saved).status).toBe("approved");
+  expect((saved.payload || saved).transferProof).toBeUndefined();
+  await expect(page.locator("#lateSlip")).toBeHidden();
+});

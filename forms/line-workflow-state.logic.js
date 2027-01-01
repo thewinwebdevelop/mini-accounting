@@ -222,6 +222,37 @@ function transition(state, method, a) {
         const moved = expenseSets.moveBills(from, to, a.billIds);
         return { from: update(from, moved.from), to: update(to, moved.to) };
       }
+    // One transfer slip closes one set. A slip is known by its file and by the bank's own
+    // reference, and stays with the set that recorded it first.
+    case 'assertSlipFree':
+      {
+        owned(a.id, a.actor);
+        const used = a.keys.map(k => state.slips?.[k]).find(s => s && s.setId !== a.id);
+        if (used) fail(409, `สลิปนี้ใช้กับชุด ${used.refId}${used.transactionNo ? ` (${used.transactionNo})` : ''} ไปแล้ว หนึ่งสลิปใช้ปิดได้ชุดเดียว`);
+        return true;
+      }
+    case 'findSlip':
+      return a.keys.map(k => state.slips?.[k]).find(Boolean) || null;
+    case 'recordSlip':
+      {
+        const b = owned(a.id, a.actor);
+        transition(state, 'assertSlipFree', { ...a, keys: a.slip.keys });
+        for (const k of a.slip.keys) (state.slips ||= {})[k] = { setId: b.id, refId: b.refId, transactionNo: b.transactionNo };
+        return update(b, { slip: a.slip });
+      }
+    case 'settleSlip':
+      {
+        const b = owned(a.id, a.actor);
+        for (const [k, s] of Object.entries(state.slips || {})) if (s.setId === b.id && !a.keys.includes(k)) delete state.slips[k];
+        return b.slip && b.slip.status !== 'closed' ? update(b, { slip: { ...b.slip, status: 'closed' } }) : b;
+      }
+    case 'discardSlip':
+      {
+        const b = owned(a.id, a.actor);
+        if (!b.slip || b.slip.status === 'closed') fail(409, 'ชุดนี้ไม่มีสลิปที่รอเจ้าของตัดสิน');
+        for (const [k, s] of Object.entries(state.slips || {})) if (s.setId === b.id) delete state.slips[k];
+        return update(b, { slip: null, slipHistory: [...(b.slipHistory || []), { ...b.slip, status: 'discarded', reason: a.reason, decidedAt: a.at, decidedBy: a.by }] });
+      }
     case 'listExpenseBatches':
       // Everyone's, as the same bill may have been claimed by someone else.
       return Object.values(state.batches).filter(b => b.state !== 'cancelled' && (b.bills || b.reviewedContext || b.extractedContext))
@@ -407,7 +438,7 @@ function transition(state, method, a) {
 }
 function bindStore(invoke) {
   const store = {};
-  for (const method of ['get', 'queueScan', 'nextJob', 'appendEvidence', 'findActive', 'findByTransaction', 'findExpenseInvoices', 'findAssistantImport', 'beginAssistantImport', 'begin', 'update', 'confirm', 'reviseContext', 'placeEvidence', 'beginSet', 'findSetByRef', 'changeSet', 'moveSetBills', 'listExpenseBatches', 'acceptEvent', 'finishEvent', 'claimJob', 'checkpoint', 'renew', 'progress', 'finishJob', 'failJob', 'resume']) store[method] = a => invoke(method, a);
+  for (const method of ['get', 'queueScan', 'nextJob', 'appendEvidence', 'findActive', 'findByTransaction', 'findExpenseInvoices', 'findAssistantImport', 'beginAssistantImport', 'begin', 'update', 'confirm', 'reviseContext', 'placeEvidence', 'beginSet', 'findSetByRef', 'changeSet', 'moveSetBills', 'assertSlipFree', 'findSlip', 'recordSlip', 'settleSlip', 'discardSlip', 'listExpenseBatches', 'acceptEvent', 'finishEvent', 'claimJob', 'checkpoint', 'renew', 'progress', 'finishJob', 'failJob', 'resume']) store[method] = a => invoke(method, a);
   store.get = id => invoke('get', typeof id === 'string' ? {
     id
   } : id);

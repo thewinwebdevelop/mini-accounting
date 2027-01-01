@@ -109,14 +109,13 @@ function createDocumentFileSynchronizer({
 } = {}) {
   if (!rootDir || !client || !storageClient) throw fileError("DOCUMENT_STORAGE_CONFIG_MISSING", "Document Storage configuration is missing");
 
-  async function sync({ documentKind, documentNo, folderPath, sourceHash }) {
-    if (!folderPath) return [];
+  // Uploads a document's files without making them part of it. A commit does that.
+  async function upload({ documentKind, documentNo, folderPath, sourceHash }) {
     if (!sourceHash) throw fileError("DOCUMENT_SOURCE_HASH_REQUIRED", "Document source hash is required to publish its files");
     const absoluteRoot = path.resolve(rootDir);
     const files = await collectFiles(absoluteRoot, folderPath);
     const documentSourceKey = `document:${documentKind}:${documentNo}`;
-    try {
-      const published = await mapFiles(files, async (absolutePath) => {
+    return mapFiles(files, async (absolutePath) => {
         const relativePath = path.relative(absoluteRoot, absolutePath).split(path.sep).join("/");
         const body = await readFile(absolutePath);
         const info = await stat(absolutePath);
@@ -151,6 +150,13 @@ function createDocumentFileSynchronizer({
           migrated_at: record.migrated_at,
         } };
       });
+  }
+
+  async function sync({ documentKind, documentNo, folderPath, sourceHash }) {
+    if (!folderPath) return [];
+    const documentSourceKey = `document:${documentKind}:${documentNo}`;
+    try {
+      const published = await upload({ documentKind, documentNo, folderPath, sourceHash });
       const uploaded = published.map((file) => file.uploaded);
       const fileManifest = published.map((file) => file.manifest);
       const committed = await request(client, "/rest/v1/rpc/commit_document_file_manifest", {
@@ -238,18 +244,19 @@ function createDocumentFileSynchronizer({
       // JSON is written above; restore both user-uploaded evidence and
       // generated PDFs so the filesystem-oriented readers can expose the
       // same download links after a fresh Cloud Run instance starts.
-      const isRuntimeFile = relativeToFolder.startsWith("raw/") || relativeToFolder.startsWith("pdf/");
+      const isRuntimeFile = /^(raw|pdf|versions)\//.test(relativeToFolder);
       if (!isRuntimeFile || relativeToFolder.includes("\\") || relativeToFolder.includes("..")) return;
       const targetPath = path.resolve(folder, relativeToFolder);
       if (!targetPath.startsWith(`${folder}${path.sep}`)) return;
       // Reading a large set again and again must not download it each time.
       if (await hasSameBytes(targetPath, String(row.source_sha256 || ""))) return;
+      await mkdir(path.dirname(targetPath), { recursive: true });
       await writeFile(targetPath, Buffer.from(await downloadObject(storageClient, objectPath)));
     });
     return { folderPath, folder };
   }
 
-  return Object.freeze({ materialize, sync });
+  return Object.freeze({ materialize, sync, upload });
 }
 
 module.exports = { STORAGE_MIGRATION_NAME, collectFiles, createDocumentFileSynchronizer };

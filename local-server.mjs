@@ -9,7 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
-const { randomUUID } = require("node:crypto");
+const { createHash, randomUUID } = require("node:crypto");
 const { createInventoryCloudRepository } = require("./forms/inventory-cloud.repository.js");
 const { createSupabaseCommerceService } = require("./forms/supabase-commerce.logic.js");
 const { renderShipmentLabelOverlay } = require("./forms/shopee-label-overlay.logic.js");
@@ -102,6 +102,7 @@ const {
   stockReceivingStep,
 } = require("./forms/workflow.logic.js");
 const { validateExpenseRequest } = require("./forms/expense-request.logic.js");
+const { slipKeys } = require("./forms/expense-set.logic.js");
 const { WEB_KINDS, documentRecord, findDuplicates, describe: describeDuplicate } = require("./forms/expense-duplicates.logic.js");
 const { bangkokDate } = require("./forms/bangkok-date.logic.js");
 const {
@@ -422,7 +423,7 @@ const lineWorkflow = createLineWorkflowController({
       if (sourceHash) cloudDocumentMutationContext.getStore()?.set(`${options.documentKind}:${options.documentNo}`, sourceHash);
       return local;
     }, hydrateTransaction: ensureLocalCloudWorkflowTransaction,
-    persistTransaction: persistCloudWorkflowTransactionMutation, persistDocument: persistCloudDocumentMutation,
+    persistTransaction: persistCloudWorkflowTransactionMutation, persistDocument: persistCloudDocumentMutation, commitDocuments: commitCloudDocuments,
     companySettingsResolver: resolveCompanySettings, vendorResolver, inventoryCloudRepository, validateStock: assertKnownStockSkuReferences,
     syncSheets: syncTransactionSheets, syncDrive: syncTransactionDrive, authorizeApproval, signing: documentSigning }),
 });
@@ -638,6 +639,20 @@ async function persistCloudWorkflowTransactionMutationNow(transactionNo, { retry
       if (!transaction) throw error;
     }
   }
+}
+
+// Stores several changed documents together, or none of them. Their files are uploaded
+// first and only become part of the documents when the database accepts every change.
+async function commitCloudDocuments({ rootDir: filesRoot, documents }) {
+  const files = createCloudDocumentFileSynchronizer(filesRoot);
+  const changes = [];
+  for (const { documentKind, documentNo, payload, folderPath, expectedSourceHash } of documents) {
+    const record = documentDataAdapter.buildDocumentCloudRecord({ documentKind, documentNo, payload: { ...payload, folderPath }, result: {} });
+    const uploaded = await files.upload({ documentKind, documentNo, folderPath, sourceHash: record.sourceHash });
+    changes.push({ record, expectedSourceHash, files: uploaded.map(f => f.manifest) });
+  }
+  if (!(await cloudDataRepository.compareAndSwapDocuments(changes)))
+    throw Object.assign(new Error("Documents changed in another runtime"), { code: "DOCUMENT_WRITE_CONFLICT", statusCode: 409 });
 }
 
 async function persistCloudDocumentMutation({ documentKind, documentNo, result, localLoad }) {
@@ -4767,20 +4782,25 @@ const server = createServer(async (request, response) => {
     const {matchesExpenseKey,expenseAssistant} = require("./forms/expense-assistant.logic.js");
     const userId = runtimeEnv.EXPENSE_MCP_OWNER;
     response.setHeader("Cache-Control","no-store");
-    if (!userId || !matchesExpenseKey(request.headers["x-expense-key"],runtimeEnv.EXPENSE_MCP_HASH))
+    const key = request.headers["x-expense-key"];
+    const main = matchesExpenseKey(key,runtimeEnv.EXPENSE_MCP_HASH);
+    // The document team has its own key: the same documents, without any decision about them.
+    const docsTeam = !main && matchesExpenseKey(key,runtimeEnv.EXPENSE_MCP_DOCS_HASH);
+    if (!userId || !main && !docsTeam)
       return sendJson(response,401,{error:"ไม่มีสิทธิ์ใช้งาน MCP รายจ่าย"});
     try {
       const account = cloudRun ? await resolveWorkflowActor({ownerUserId:userId,source:"assistant"})
         : mockAuthConfig.enabled && mockAuthConfig.userId === userId ? mockAuthConfig : null;
-      const actor = {userId,role:"employee",displayName:"MCP รายจ่าย"};
+      const actor = {userId,role:"employee",displayName:docsTeam ? "ทีมเอกสารรายจ่าย (MCP)" : "MCP รายจ่าย"};
       // Off by default. Approvals use the account's current role, never one granted by configuration.
-      const approver = runtimeEnv.EXPENSE_MCP_APPROVE === "1" ? account || actor : null;
+      const approver = runtimeEnv.EXPENSE_MCP_APPROVE === "1" && !docsTeam ? account || actor : null;
       const result = await expenseAssistant({actor,approver,body:await readJsonBody(request),workflow:lineWorkflow,signing:documentSigning,
-        sets:runtimeEnv.EXPENSE_SETS === "1",
+        sets:runtimeEnv.EXPENSE_SETS === "1",...(docsTeam && {team:"docs"}),
         templates:listRuntimeWorkflowTemplates,profile:()=>cloudRun ? getLineConfirmationProfile({auth:actor}) : null});
       sendJson(response,200,result);
     } catch (error) {
-      sendJson(response,error.statusCode || 500,{error:error.statusCode ? error.message : "ไม่สามารถดำเนินการรายจ่ายได้ ตรวจสถานะก่อนลองอีกครั้ง"});
+      sendJson(response,error.statusCode || 500,{error:error.statusCode ? error.message : "ไม่สามารถดำเนินการรายจ่ายได้ ตรวจสถานะก่อนลองอีกครั้ง",
+        ...(error.statusCode && error.code && {code:error.code})});
     }
     return;
   }
@@ -4862,6 +4882,8 @@ const server = createServer(async (request, response) => {
     try {
       const {fields,files} = parseMultipartForm(await readRequestBody(request),request.headers["content-type"]);
       if (files.length !== 1) return sendJson(response,400,{error:"กรุณาแนบสลิป 1 ไฟล์"});
+      const used = await lineWorkflow.store.findSlip({keys:slipKeys({sha256:createHash("sha256").update(files[0].buffer).digest("hex"),reference:fields.reference})});
+      if (used) return sendJson(response,409,{error:`สลิปนี้ใช้กับชุด ${used.refId} (${used.transactionNo}) ไปแล้ว หนึ่งสลิปใช้ปิดได้ชุดเดียว`});
       const proof = await require("./forms/voucher-slip.logic.js").attachSlip({
         rootDir,documentNo:slipRoute[1],actor:actorForRequest(request,"local"),
         input:{date:fields.date,reference:fields.reference,amount:fields.amount,

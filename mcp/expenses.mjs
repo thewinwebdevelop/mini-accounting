@@ -120,8 +120,7 @@ async function download(post,body) {
   }
 }
 // Private local copies of the exact PDFs behind reviewToken, ready to attach in chat.
-async function savePdfs(post,data) {
-  const doc = data.document;
+async function savePdfs(post,data,doc) {
   try {
     const folder = await pdfFolder(true);
     for (const file of doc.pdfFiles) {
@@ -166,6 +165,9 @@ async function call(action,args) {
         }
       }
       delete body.paths;
+    } else if (action === "set_close") {
+      body.files = await originals([args.slipPath]);
+      delete body.slipPath;
     } else if (args.paths) {
       const {paths,evidenceTypes:types,evidenceSteps:steps} = args;
       if (types ? types.length !== paths.length : paths.length > 1)
@@ -184,9 +186,11 @@ async function call(action,args) {
   try {
     const packet = action === "packet" && await download(post,body);
     const response = packet ? packet.response : await post(body);
-    if (response.status === 401 || response.status === 403)
+    // A refusal with a code is about this command. One without is about the key itself.
+    const denied = [401,403].includes(response.status) && await response.json().catch(()=>({}));
+    if (denied && denied.code !== "DOCS_TEAM_DENIED")
       return failure("ระบบปฏิเสธสิทธิ์ MCP รายจ่าย ให้ผู้ดูแลตรวจสิทธิ์บัญชีและการตั้งค่าการเชื่อมต่อ");
-    const data = packet?.data || await response.json();
+    const data = packet?.data || denied || await response.json();
     if (response.ok && unread?.size) {
       // The system only knows that these did not arrive; this side knows why.
       data.missingFiles = action === "set_status" ? [...(data.missingFiles || []),...unread.keys()]
@@ -194,7 +198,7 @@ async function call(action,args) {
       if (action === "set_status") data.filesChecked = (data.filesChecked || 0)+unread.size;
     }
     for (const name of ["workflowUrl","reviewUrl"]) if (data[name]?.startsWith("/")) data[name]=origin+data[name];
-    if (response.ok && data.document?.pdfFiles?.length) await savePdfs(post,data);
+    for (const doc of response.ok ? [data.document,...(data.documents || []),data.voucherDraft] : []) if (doc?.pdfFiles?.length) await savePdfs(post,data,doc);
     if (response.ok && action === "packet") {
       const {dataBase64,...file} = data;
       try {
@@ -249,7 +253,7 @@ if (process.env.SWEET_HOUSE_MCP_WRITE === "1") {
   register("expense_create_draft","draft","Only after explicit manual mode confirmation. Creates transaction and first expense draft, locks manual mode. For automatic mode leave review open. Cannot approve or pay. Continue with expense_prepare_step.",{
     batchId,revision:z.number().int(),documentNo:z.string(),confirmManual:z.literal(true)
   },false);
-  register("expense_prepare_step","prepare","Fill the workflow's current step from the confirmed invoice, submit it for approval and save its PDF to document.pdfFiles[].path. Attach the file marked sendToOwner to the owner in chat with document number and net payment, then wait. Repeating returns the same document and downloads its PDF again; local copies are deleted after 24 hours. Use changes only for values the owner gave, before the step's document exists. Reviewer, payer, dates and the requester's bank account come from the web settings; warnings in the answer name what is not set there. Never fill in a date or a name yourself.",{
+  register("expense_prepare_step","prepare","Fill the workflow's current step from the confirmed invoice, submit it for approval and save its PDF to document.pdfFiles[].path. Attach the file marked sendToOwner to the owner in chat with document number and net payment, then wait. Repeating returns the same document and downloads its PDF again; local copies are deleted after 24 hours. Use changes only for values the owner gave, before the step's document exists. Reviewer, payer, dates and the requester's bank account come from the web settings; warnings in the answer name what is not set there. Never fill in a date or a name yourself. "+(sets ? "For a set this prepares every document before the payment voucher at once plus the voucher as a draft: attach the sendToOwner PDF of each entry in documents to the owner together and ask for one approval of the whole set." : ""),{
     batchId,changes:changes.optional()
   },false);
   if (sets) {
@@ -301,6 +305,24 @@ if (process.env.SWEET_HOUSE_MCP_APPROVE === "1") {
   if (sets) register("expense_set_duplicate","set_duplicate","Record the owner's decision that a bill is not a repeat. Only after the owner saw the earlier items in duplicates and explicitly said in the current chat that this bill may be claimed. Never decide yourself. If it is a repeat, use expense_set_remove instead.",{
     batchId,billId:z.string().min(1),matchIds:z.array(z.string().min(1)).min(1).max(50).describe("id values from the bill's duplicates"),reason:z.string().min(1).max(500),confirmOwnerDecision:z.literal(true)
   },false,true);
+  if (sets) {
+    const setId=batchId.or(z.string().regex(/^EXP\d{8,9}$/)).describe("batchId or the Ref ID of the set");
+    const reason=z.string().min(1).max(1000);
+    register("expense_set_approve","set_approve","Approve every document of a set before its payment voucher at once, recorded separately on each document. Only after the owner received the PDFs of all documents from expense_prepare_step and explicitly approved this set and net payment in the current chat; never infer consent. Pass approval.setReviewToken and approval.netPayment unchanged. If any document changed since, nothing is approved: prepare again, send the new PDFs and ask again. The payment voucher stays a draft until expense_set_close. Does not pay.",{
+      batchId:setId,setReviewToken:reviewToken,netPayment:money,confirmApproval:z.literal(true)
+    },false,true);
+    register("expense_set_pull_back","set_pull_back","Take a submitted or approved set that was NOT yet transferred back to drafts so its bills can be corrected. Only when accounting or the owner asked for it, gave the reason and confirmed that no money was transferred. Earlier versions are kept, the Ref ID stays, and the whole set needs a new approval. Refused once a slip is recorded: adjust in the next round instead.",{
+      batchId:setId,reason,confirmNotTransferred:z.literal(true)
+    },false,true);
+    register("expense_set_close","set_close","Close the payment voucher of an approved set with its bank transfer slip. Read payeeName, amount, transferDate, refId (from the memo) and bankReference (the bank's own transaction number) from the slip exactly as printed; never copy them from the request and never guess. No second approval is needed when everything matches. closed=false with mismatches means nothing was closed: show them to the owner and wait. Give ownerDecision only after the owner saw those mismatches and explicitly accepted them in the current chat; another amount or a payment to the shop is never accepted. One slip closes one set. Repeating with the same slip is safe. Does not pay.",{
+      batchId:setId.optional().describe("Leave out to find the set by the Ref ID on the slip"),slipPath:z.string().describe("Absolute .codex-attachments path of the slip"),
+      refId:z.string().max(200).describe("The Ref ID in the slip's memo, or empty when it has none"),payeeName:z.string().min(1).max(200),amount:money,transferDate:z.string().date(),
+      bankReference:z.string().min(1).max(80),ownerDecision:z.object({reason:z.string().min(1).max(500),confirmOwnerDecision:z.literal(true)}).optional()
+    },false,true);
+    register("expense_set_discard_slip","set_discard_slip","Discard the recorded slip of a set that could not be closed, because the owner decided in the current chat that it does not belong to it. The slip can then be used for the right set.",{
+      batchId:setId,reason,confirmOwnerDecision:z.literal(true)
+    },false,true);
+  }
   register("expense_complete_workflow","complete","Complete the workflow when nextAction is complete_workflow. No extra confirmation is needed once every step was approved. Then ask the owner whether to sync Google Sheet and Google Drive. Never syncs by itself.",{batchId},false,true);
   register("expense_sync_sheet","sync_sheet","Record the completed workflow in Google Sheets. Only after the owner answered in the current chat that they want Google Sheet.",{batchId,confirmSync:z.literal(true)},false,true);
   register("expense_sync_drive","sync_drive","Upload the completed workflow's documents to Google Drive. Only after the owner answered in the current chat that they want Google Drive.",{batchId,confirmSync:z.literal(true)},false,true);

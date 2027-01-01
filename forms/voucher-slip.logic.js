@@ -10,34 +10,41 @@ function reject(message, statusCode = 400) {
 }
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 
+// What every transfer slip must be, whatever it closes.
+async function checkSlipFile({date, reference, amount, bytes}) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) ||
+      new Date(date).toISOString().slice(0,10) !== date ||
+      date > new Date(Date.now()+7*3600000).toISOString().slice(0,10)) reject("ตรวจสอบวันที่โอน");
+  if (typeof reference !== "string" || !/^[\p{L}\p{M}\d._ /-]{1,80}$/u.test(reference) || !reference.trim()) reject("ตรวจสอบเลขอ้างอิง");
+  if (!/^\d{1,12}(\.\d{1,2})?$/.test(amount) || Number(amount) <= 0) reject("ตรวจสอบยอดโอน");
+  if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.length > 10*1024*1024) reject("กรุณาแนบสลิปไม่เกิน 10 MiB");
+  return {sha256:digest(bytes), type:await inspectMedia(bytes, "", 5)};
+}
+function slipFields(payload, {date, reference, amount, bytes, name, sha256, type}, actor) {
+  const ext = {"application/pdf":"pdf","image/png":"png","image/jpeg":"jpg"}[type];
+  const storedName = "transferSlip_001." + ext;
+  const file = {storedName, originalName: path.basename(name || storedName).slice(0,200),
+    type, size: bytes.length, evidenceKey:"transferSlip"};
+  const now = new Date().toISOString();
+  return {updatedAt:now, paymentDate:date, paymentReference:reference.trim(),
+    transferProof:{date, reference:reference.trim(), amount:Number(amount).toFixed(2), sha256,
+      storedName, addedAt:now, addedBy:actor},
+    evidenceFiles:{...payload.evidenceFiles,transferSlip:[file]},
+    rawFiles:[...(payload.rawFiles || []), storedName]};
+}
+
 // Only add one full settlement. Never accept a replacement payload or a lifecycle action.
 async function prepareSlip(payload, input, actor) {
   if (payload.documentKind !== "payment_voucher" || payload.status !== "completed" || payload.stockCostSettlement) {
     reject("แนบย้อนหลังได้เฉพาะใบสำคัญจ่ายทั่วไปที่เสร็จสิ้นแล้ว", 409);
   }
-  const {date, reference, amount, bytes} = input;
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) ||
-      new Date(date).toISOString().slice(0,10) !== date ||
-      date > new Date(Date.now()+7*3600000).toISOString().slice(0,10)) reject("ตรวจสอบวันที่โอน");
-  if (typeof reference !== "string" || !/^[\p{L}\p{M}\d._ /-]{1,80}$/u.test(reference) || !reference.trim()) reject("ตรวจสอบเลขอ้างอิง");
-  if (!/^\d{1,12}(\.\d{1,2})?$/.test(amount) || Number(amount) <= 0 ||
-      Number(amount) !== Number(payload.totals?.netPayment)) reject("ยอดโอนไม่ตรงกับยอดจ่ายสุทธิ");
-  if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.length > 10*1024*1024) reject("กรุณาแนบสลิปไม่เกิน 10 MiB");
-  const sha256 = digest(bytes);
+  const {date, reference, amount} = input;
+  const file = await checkSlipFile(input);
+  if (Number(amount) !== Number(payload.totals?.netPayment)) reject("ยอดโอนไม่ตรงกับยอดจ่ายสุทธิ");
   const prior = payload.transferProof;
-  if (prior && prior.sha256 === sha256 && prior.date === date && prior.reference === reference.trim()) return null;
+  if (prior && prior.sha256 === file.sha256 && prior.date === date && prior.reference === reference.trim()) return null;
   if (prior || payload.evidenceFiles?.transferSlip?.length) reject("มีสลิปแล้ว ไม่สามารถแทนที่ได้", 409);
-  const type = await inspectMedia(bytes, "", 5);
-  const ext = {"application/pdf":"pdf","image/png":"png","image/jpeg":"jpg"}[type];
-  const storedName = "transferSlip_001." + ext;
-  const file = {storedName, originalName: path.basename(input.name || storedName).slice(0,200),
-    type, size: bytes.length, evidenceKey:"transferSlip"};
-  const now = new Date().toISOString();
-  return {...payload, updatedAt:now, paymentDate:date, paymentReference:reference.trim(),
-    transferProof:{date, reference:reference.trim(), amount:Number(amount).toFixed(2), sha256,
-      storedName, addedAt:now, addedBy:actor},
-    evidenceFiles:{...payload.evidenceFiles,transferSlip:[file]},
-    rawFiles:[...(payload.rawFiles || []), storedName]};
+  return {...payload, ...slipFields(payload, {...input, ...file}, actor)};
 }
 
 async function renderSlip(root, next, bytes) {
@@ -51,7 +58,7 @@ async function renderSlip(root, next, bytes) {
   await writeFile(path.join(raw, next.transferProof.storedName), bytes, {flag:"wx"});
   await writeWorkflowDocumentFiles(root, next);
 }
-module.exports = {prepareSlip, renderSlip};
+module.exports = {prepareSlip, renderSlip, checkSlipFile, slipFields};
 
 const fs = require("node:fs/promises");
 const {tmpdir} = require("node:os");

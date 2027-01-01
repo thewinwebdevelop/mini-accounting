@@ -280,6 +280,17 @@ function createSupabaseDataRepository({ client, now = () => new Date().toISOStri
     return response === true || (Array.isArray(response) && response[0] === true) || row?.compare_and_swap_document === true;
   }
 
+  // All or nothing. Each change is { record, expectedSourceHash, files }.
+  async function compareAndSwapDocuments(changes) {
+    const response = await supabaseRequest(client, "/rest/v1/rpc/compare_and_swap_documents", {
+      method: "POST",
+      body: { p_changes: changes.map(({ record, expectedSourceHash, files }) => ({
+        source_key: sourceKeyOf(record), expected_source_hash: String(expectedSourceHash || ""), record: toDocumentCloudRecord(record), files,
+      })) },
+    });
+    return response === true || (Array.isArray(response) && response[0] === true) || firstRow(response)?.compare_and_swap_documents === true;
+  }
+
   async function getCompanySettings() {
     const result = await listTable("company_settings", "setting_key=eq.default&limit=1");
     return result[0] ? mapCloudCompanySettings(result[0]) : {
@@ -506,6 +517,7 @@ function createSupabaseDataRepository({ client, now = () => new Date().toISOStri
     peekWorkflowTransactionNumber,
     getDocument,
     compareAndSwapDocument,
+    compareAndSwapDocuments,
     listDocuments,
     upsertDocumentFile: record => upsertTable("document_files", toDocumentFileCloudRecord(record), mapDocumentFile, "document file"),
     getDocumentFile: async sourceKey => {

@@ -89,14 +89,24 @@ One expense request that covers many bills. SETS needs `EXPENSE_SETS=1` on the b
 | expense_set_save_bill | SETS | Adds or corrects one bill and appends its files, at most 20 files and 20 MiB per call and 200 files per set. Files that were not stored are named in `missingFiles` |
 | expense_set_remove, expense_set_move | SETS | Removes a bill or files, or moves bills with their files to another set |
 | expense_set_status | SETS | Bills, attachment numbers, category totals, `submitErrors` and `warnings`. A bill without a file is a submit error. With `paths` it compares every original with what is stored |
-| expense_set_create_draft | SETS | Creates the transaction and the draft request. expense_prepare_step then submits it |
+| expense_set_create_draft | SETS | Creates the transaction and the draft request. expense_prepare_step then prepares and submits every document before the voucher, and returns their PDFs with one `approval` |
 | expense_set_duplicate | SETS + APPROVE | Records the owner's decision that a bill is not a repeat |
+| expense_set_approve | SETS + APPROVE | Approves every document before the voucher at once, recorded on each one. Needs `setReviewToken` and `netPayment` from the prepared PDFs |
+| expense_set_pull_back | SETS + APPROVE | Takes a set that was not transferred back to drafts with a reason. Earlier versions are kept |
+| expense_set_close | SETS + APPROVE | Closes the voucher with the transfer slip, without a second approval when everything matches |
+| expense_set_discard_slip | SETS + APPROVE | Releases a slip that the owner decided does not belong to the set |
 
-- SETS tools only prepare and edit drafts. A client without APPROVE has no tool that approves, completes, revises or syncs.
+- Tools with SETS alone only prepare, submit and edit drafts. A client without APPROVE has no tool that approves, completes, revises or syncs.
 - Bills change only while the request is a draft. After that every change returns 409 and stores nothing. The web shows such a request read-only, with approval as usual.
 - A set is submitted only when the company page names a reviewer and a payer and the requester has filled in a bank account on the profile page. `submitErrors` names what is missing. Other documents only return `warnings`.
 - Each set has a `refId` such as EXP20270101, unique and at most 12 letters and digits. expense_set_status accepts it as `batchId`. It is printed on every document of the set and stays the same after a pull-back.
 - `document.requesterAccount.accountNo` is the full number the owner transfers to. PDFs and copies sent to Google Drive hold the last 4 digits. Never log it.
+- Approval is all or nothing. If one document changed after it was prepared, or saving fails half way, no document is approved. Printing the reviewer's or approver's name and date is not a change.
+- Closing compares the payee, amount and Ref ID on the slip with the approved request and uses the date on the slip. With `closed: false` nothing was closed: show `mismatches` to the owner. The owner can accept a payee spelling, a Ref ID or a date, with a reason. Another amount, a shop as payee, unapproved documents and a used slip are always refused.
+- The MCP and the server do not read the slip. The client types what is printed on it. A slip closes one set only, recognised by the same file or the same bank reference. A new photo of a used slip is caught only when its bank reference was typed correctly both times.
+- Repeated or simultaneous closing closes once. The voucher records who closed it. The web cannot close the voucher of a set.
+- On the server, `EXPENSE_MCP_DOCS_HASH` is the SHA-256 of a separate key for the document team. That key can prepare and edit drafts; the server answers 403 to approve, reject, revise, pull back, close and Google sync, whatever switches the client has. It must differ from the key behind `EXPENSE_MCP_HASH`.
+- Apply migration `202701020001_compare_and_swap_documents.sql` before EXPENSE_SETS is enabled. Without it, approving, pulling back and closing a set fail and change nothing.
 - Certificates and the voucher of a set repeat the request: its amount, bills, purpose and requester, who is the payee. A different amount or payee is refused.
 - expense_import compares the bill with web documents and other imports. A possible repeat returns `existing: true` with `duplicates` and stores nothing until `duplicateDecision` is sent, which needs APPROVE.
 - PDFs larger than one answer are downloaded in parts. Release the backend before a client that asks for parts; an older backend still answers small files whole.

@@ -45,7 +45,7 @@ test("a monthly set waits for the names and the account, then the named reviewer
   const accounting = await open(browser, "accounting");
   const call = async data => {
     const response = await owner.request.post("/api/expense-assistant", { headers: { "x-expense-key": app.expenseKey }, data });
-    return { code: response.status(), ...(await response.json()) };
+    return { ...(await response.json()), code: response.status() };
   };
   const ok = async data => { const result = await call(data); expect(result.code, JSON.stringify(result).slice(0, 500)).toBeLessThan(300); return result; };
   const made = await ok({ action: "set_create", templateId: "director_expense_transfer", title: "งวดลงชื่อ", accountingMonth: "2026-09", businessPurpose: "ค่าใช้จ่ายประจำเดือน", requesterName: "Owner" });

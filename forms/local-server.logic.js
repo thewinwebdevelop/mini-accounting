@@ -3725,6 +3725,9 @@ async function transitionWorkflowDocument({ rootDir, documentKind, documentNo, t
     assertDocumentTransition(documentKind, sourceStatus, targetStatus);
     if (targetStatus === "completed") {
       assertPayerNamed({ ...payload, documentKind });
+      // The voucher of a monthly set is closed by its transfer slip, never by hand.
+      if (documentKind === "payment_voucher" && payload.setRef && !payload.transferProof)
+        throw createStateError("TRANSFER_SLIP_REQUIRED", "ใบสำคัญจ่ายของชุดหลายบิลต้องปิดด้วยสลิปโอนเงินผ่าน MCP รายจ่าย", 409);
       const errors = validateStockCostCompletion(payload);
       if (errors.length) throw new Error(errors.join("\n"));
       if (payload.stockCostSettlement) {
@@ -3815,6 +3818,42 @@ async function rejectWorkflowDocument({ rootDir, documentKind, documentNo, rejec
 
 async function completeWorkflowDocument({ rootDir, documentKind, documentNo, completedBy = "", inventoryCloudRepository = null, now = () => new Date().toISOString() }) {
   return transitionWorkflowDocument({ rootDir, documentKind, documentNo, targetStatus: "completed", stampAt: "completedAt", stampBy: "completedBy", actor: completedBy, historyNote: "completed", inventoryCloudRepository, now });
+}
+
+// Takes a sent or approved document of a monthly set back to a draft. What it was stays in
+// versions/NNN of its folder, and its number and its history go on.
+async function returnDocumentToDraft({ rootDir, documentKind, documentNo, actor = "", reason, note, audit = {}, now = () => new Date().toISOString() }) {
+  const expense = documentKind === "expense_request";
+  const receipt = documentKind === "substitute_receipt";
+  const record = expense ? await getSubmittedExpenseRequest(rootDir, documentNo) : receipt ? await getSubmittedSubstituteReceipt(rootDir, documentNo) : await getWorkflowDocument(rootDir, documentKind, documentNo);
+  if (!record) throw createStateError("DOCUMENT_NOT_FOUND", "ไม่พบเอกสาร", 404);
+  const payload = { ...record.payload, folderPath: record.folderPath };
+  if (!payload.setRef && !payload.expenseSet && (payload.status || "draft") !== "draft") throw createStateError("DOCUMENT_NOT_IN_SET", "ดึงกลับได้เฉพาะเอกสารของชุดรายเดือน", 409);
+  await assertWorkflowMutationAllowed(rootDir, payload.transactionNo);
+  const fromStatus = payload.status || "draft";
+  const changedAt = now();
+  let version;
+  if (fromStatus !== "draft") {
+    const versions = path.join(rootDir, record.folderPath, "versions");
+    const taken = await readdir(versions).catch((error) => { if (error.code === "ENOENT") return []; throw error; });
+    version = String(Math.max(0, ...taken.map(Number).filter(Number.isFinite)) + 1).padStart(3, "0");
+    const target = path.join(versions, version);
+    await mkdir(target, { recursive: true });
+    await writeFile(path.join(target, "document.json"), `${JSON.stringify(record.payload, null, 2)}\n`, "utf8");
+    const pdfDir = path.join(rootDir, record.folderPath, "pdf");
+    for (const name of await readdir(pdfDir)) if (/\.pdf$/i.test(name)) await copyFile(path.join(pdfDir, name), path.join(target, name));
+  }
+  for (const field of ["approvedAt", "approvedBy", "approverSnapshot", "completedAt", "completedBy", "rejectedAt", "rejectedBy", "rejectionReason"]) delete payload[field];
+  payload.status = "draft";
+  payload.statusLabel = (expense ? EXPENSE_NUMBERED_STATUS_LABELS : receipt ? SUBSTITUTE_RECEIPT_STATUS_LABELS : WORKFLOW_DOCUMENT_STATUS_LABELS).draft;
+  payload.updatedAt = changedAt;
+  clearSubmission(payload);
+  payload.statusHistory = [...(Array.isArray(payload.statusHistory) ? payload.statusHistory : []), { ...audit, fromStatus, toStatus: "draft", changedAt, note, actor, reason, ...(version && { version }) }];
+  await withWorkflowMutationGate(rootDir, payload.transactionNo, async () => {
+    await assertWorkflowMutationAllowed(rootDir, payload.transactionNo);
+    await (expense ? writeSubmittedExpenseRequestFiles : receipt ? writeSubmittedSubstituteReceiptFiles : writeWorkflowDocumentFiles)(rootDir, payload);
+  });
+  return { documentKind, documentNo, status: "draft", folderPath: payload.folderPath, version };
 }
 
 async function getWorkflowDocumentFile({ rootDir, documentKind, documentNo, section, fileName }) {
@@ -5995,6 +6034,10 @@ async function syncWorkflowTransactionToDrive({
 }
 
 module.exports = {
+  returnDocumentToDraft,
+  readRequestRef,
+  withWorkflowMutationGate,
+  assertWorkflowMutationAllowed,
   normalizeExpensePayloadForWrite,
   normalizeSubstituteReceiptPayloadForWrite,
   approveExpenseRequest,
