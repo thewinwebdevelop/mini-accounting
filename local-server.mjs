@@ -2884,7 +2884,8 @@ async function handleWorkflowTransactionSheetsSync(transactionNo, response) {
       return;
     }
     const safeErrors = new Set(["ไม่พบธุรกรรม", "ข้อมูลธุรกรรมไม่ตรงกับเลขที่ที่ร้องขอ", "ต้องปิดงาน Workflow ให้เสร็จสิ้นก่อนจึงจะซิงก์ Google Sheets ได้", "ไม่สามารถตรวจสอบ Google Sheets ก่อนซิงก์ได้", "ไม่สามารถซิงก์ Google Sheets ได้"]);
-    sendJson(response, 400, { error: safeErrors.has(error.message) ? error.message : "ไม่สามารถซิงก์ธุรกรรมไปยัง Google Sheets ได้", code: "workflow_sheet_sync_failed" });
+    sendJson(response, 400, { error: safeErrors.has(error.message) || error.code === "BILL_ROWS_MISMATCH" ? error.message : "ไม่สามารถซิงก์ธุรกรรมไปยัง Google Sheets ได้",
+      code: error.code === "BILL_ROWS_MISMATCH" ? "workflow_sheet_bills_mismatch" : "workflow_sheet_sync_failed" });
   }
 }
 

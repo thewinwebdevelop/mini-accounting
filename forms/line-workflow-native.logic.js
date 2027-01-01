@@ -465,6 +465,21 @@ function createLineWorkflowNativeServices(options) {
     }) {
       return (await progress(batch))?.view;
     },
+    // A set with its stored request and the day it was paid. An error when any of it cannot be read.
+    async readSet({ batch }) {
+      const state = await progress(batch);
+      if (!state) return { view: null, request: null, paidOn: '' };
+      const [first] = state.steps;
+      const voucher = voucherOf(state.steps);
+      if (!first.documentNo) reject(409, `ไม่พบใบเบิกของธุรกรรม ${batch.transactionNo}`);
+      const { amount, stored } = await loadTarget(batch, first.documentKind, first.documentNo);
+      let paidOn = '';
+      if (voucher?.completed) {
+        paidOn = (await loadTarget(batch, voucher.documentKind, voucher.documentNo)).payload.transferProof?.date;
+        if (!paidOn) reject(409, `ใบสำคัญจ่าย ${voucher.documentNo} ปิดแล้วแต่ไม่มีวันที่โอน`);
+      } else if (batch.slip?.status === 'closed' && !state.cancelled) reject(409, `ชุดนี้ปิดด้วยสลิปแล้ว แต่ไม่พบใบสำคัญจ่ายที่ปิดของธุรกรรม ${batch.transactionNo}`);
+      return { view: state.view, paidOn, request: { amount, requesterAccount: hideAccountNo(stored, actor).requesterAccount } };
+    },
     // Exact bytes of a PDF that was just reviewed. Any other version is refused.
     async readDocumentPdf({
       batch,

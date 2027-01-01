@@ -1060,6 +1060,22 @@ function getFirstExpenseCategory(lines = []) {
   return `${categories[0]} +${categories.length - 1}`;
 }
 
+// One sheet row per expense line. A monthly set has a line for every bill. Another request
+// may have lines without amounts of their own; it is then recorded as a whole.
+function billsOfExpenseRequest(payload) {
+  const cents = (value) => Math.round(Number(value || 0) * 100);
+  const bills = (payload.expenseLines || []).map((line, index) => ({
+    billKey: line.billId || String(index + 1), date: line.date || payload.expenseDate || "", category: line.category || "",
+    title: line.description || payload.requestTitle || "", purpose: line.purpose || payload.businessPurpose || "",
+    payeeName: line.vendor || payload.expenseVendorName || payload.paymentTargetName || "", billNo: line.billNo || "",
+    amountBeforeVat: line.amountBeforeVat, vatAmount: line.vatAmount, withholdingTax: line.withholdingTax,
+    netPayment: (cents(line.amountBeforeVat) + cents(line.vatAmount) - cents(line.withholdingTax)) / 100,
+    attachmentNos: (line.attachmentNos || []).join(", "), note: line.note || "",
+  }));
+  const whole = bills.reduce((sum, bill) => sum + cents(bill.netPayment), 0) === cents(payload.totals?.netPayment);
+  return whole || payload.expenseSet ? bills : [];
+}
+
 function buildExpenseRequestSheetEntry(payload = {}, driveMetadata = {}, approvedAt = "") {
   return {
     sourceKey: `expense_request:${payload.requestNo}`,
@@ -1076,6 +1092,10 @@ function buildExpenseRequestSheetEntry(payload = {}, driveMetadata = {}, approve
     withholdingTax: payload.totals?.withholdingTax || "0.00",
     netPayment: payload.totals?.netPayment || "0.00",
     documentUrl: driveMetadata?.driveFolderUrl || "",
+    documentDate: payload.expenseDate || "",
+    refId: payload.expenseSet?.refId || payload.setRef?.refId || "",
+    transactionNo: payload.transactionNo || "",
+    bills: billsOfExpenseRequest(payload),
   };
 }
 
@@ -1095,6 +1115,8 @@ function buildSubstituteReceiptSheetEntry(payload = {}, driveMetadata = {}, appr
     withholdingTax: "0.00",
     netPayment: payload.totals?.totalAmount || "0.00",
     documentUrl: driveMetadata?.driveFolderUrl || "",
+    documentDate: payload.receiptDate || "",
+    transactionNo: payload.transactionNo || "",
   };
 }
 
@@ -1171,6 +1193,8 @@ function buildWorkflowTransactionSheetEntry(transaction, sourceDocument) {
     accountingMonth: transaction.accountingMonth,
     documentNo: transaction.transactionNo,
     documentUrl: transaction.driveSync?.driveFolderUrl || "",
+    transactionNo: transaction.transactionNo,
+    sourceDocumentNo: sourceEntry.documentNo,
   };
   const emittedAmounts = [
     entry.amountBeforeVat,
@@ -5163,6 +5187,11 @@ function normalizeWorkflowSheetSyncMetadata(value) {
     if (!isSafeWorkflowSheetId(normalized.spreadsheetId) || !isSafeWorkflowSpreadsheetUrl(value.spreadsheetUrl, normalized.spreadsheetId)
       || !Number.isInteger(value.rowNumber) || value.rowNumber < 1) throw new Error("ข้อมูลการซิงก์ Google Sheets ไม่ถูกต้อง");
     normalized.spreadsheetUrl = value.spreadsheetUrl; normalized.rowNumber = value.rowNumber;
+    if (value.billSheetName !== undefined) {
+      copyText("billSheetName", true);
+      if (!Number.isInteger(value.billRowCount) || value.billRowCount < 1) throw new Error("ข้อมูลการซิงก์ Google Sheets ไม่ถูกต้อง");
+      normalized.billRowCount = value.billRowCount;
+    }
   } else if (status === "blocked_child_rows") {
     copyText("code", true); copyText("error", true); copyEmptyTimestamp(); copyText("updatedAt", true);
     if (normalized.code !== "workflow_child_sheet_rows_exist" || !Array.isArray(value.conflicts)) throw new Error("ข้อมูลการซิงก์ Google Sheets ไม่ถูกต้อง");
@@ -5174,7 +5203,7 @@ function normalizeWorkflowSheetSyncMetadata(value) {
     });
   } else {
     copyText("code", true); copyText("error", true); copyEmptyTimestamp(); copyText("updatedAt", true);
-    if (!["workflow_sheet_preflight_failed", "workflow_sheet_sync_failed"].includes(normalized.code)) throw new Error("ข้อมูลการซิงก์ Google Sheets ไม่ถูกต้อง");
+    if (!["workflow_sheet_preflight_failed", "workflow_sheet_sync_failed", "workflow_sheet_bills_mismatch"].includes(normalized.code)) throw new Error("ข้อมูลการซิงก์ Google Sheets ไม่ถูกต้อง");
     const priorFields = ["sourceKey", "sourceDocumentKind", "sourceDocumentNo", "spreadsheetId", "spreadsheetUrl", "sheetName", "rowNumber"];
     if (priorFields.some((key) => value[key] !== undefined)) {
       copyText("sourceKey", true); copyText("sourceDocumentKind", true); copyText("sourceDocumentNo", true);
@@ -5293,7 +5322,7 @@ async function syncWorkflowTransactionToSheets({ rootDir, transactionNo, conflic
             || !isSafeWorkflowSpreadsheetUrl(recorded.spreadsheetUrl, recorded.spreadsheetId)
             || !isSafeWorkflowSheetText(recorded.sheetName) || recorded.sheetName !== transaction.accountingMonth
             || !Number.isInteger(recorded.rowNumber) || recorded.rowNumber < 1) throw new Error("invalid recorder result");
-          const result = { syncStatus: "synced", sourceKey: entry.sourceKey, sourceDocumentKind: source.documentKind, sourceDocumentNo: source.documentKind === "expense_request" ? source.requestNo : source.receiptNo, sourceWorkflowStepId: source.workflowStepId || "", spreadsheetId: recorded.spreadsheetId || "", spreadsheetUrl: recorded.spreadsheetUrl || "", sheetName: recorded.sheetName || "", rowNumber: recorded.rowNumber || 0, syncedAt: stamp, updatedAt: stamp };
+          const result = { syncStatus: "synced", sourceKey: entry.sourceKey, sourceDocumentKind: source.documentKind, sourceDocumentNo: source.documentKind === "expense_request" ? source.requestNo : source.receiptNo, sourceWorkflowStepId: source.workflowStepId || "", spreadsheetId: recorded.spreadsheetId || "", spreadsheetUrl: recorded.spreadsheetUrl || "", sheetName: recorded.sheetName || "", rowNumber: recorded.rowNumber || 0, ...(recorded.billSheetName && { billSheetName: recorded.billSheetName, billRowCount: recorded.billRowCount }), syncedAt: stamp, updatedAt: stamp };
           await withWorkflowMutationGate(rootDir, transactionNo, async () => {
             await assertWorkflowCancellationBarrier(rootDir, transaction);
             await writeWorkflowSheetSyncMetadata(rootDir, transaction, result);
@@ -5301,16 +5330,19 @@ async function syncWorkflowTransactionToSheets({ rootDir, transactionNo, conflic
           return result;
         } catch (error) {
           if (error?.safeCancellationError) throw error;
+          // Amounts that do not match are ours to explain. Anything else stays on the server.
+          const mismatch = error?.code === "BILL_ROWS_MISMATCH";
+          const reason = mismatch ? error.message : "ไม่สามารถซิงก์ Google Sheets ได้";
           await withWorkflowMutationGate(rootDir, transactionNo, async () => {
             await assertWorkflowCancellationBarrier(rootDir, transaction);
             const prior = await readWorkflowSheetSyncMetadata(rootDir, transaction);
-            await writeWorkflowSheetSyncMetadata(rootDir, transaction, { ...(prior || {}), syncStatus: "sync_failed", code: "workflow_sheet_sync_failed", error: "ไม่สามารถซิงก์ Google Sheets ได้", syncedAt: "", updatedAt: now() });
+            await writeWorkflowSheetSyncMetadata(rootDir, transaction, { ...(prior || {}), syncStatus: "sync_failed", code: mismatch ? "workflow_sheet_bills_mismatch" : "workflow_sheet_sync_failed", error: reason, syncedAt: "", updatedAt: now() });
           });
-          throw new Error("ไม่สามารถซิงก์ Google Sheets ได้");
+          throw Object.assign(new Error(reason), mismatch && { code: error.code });
         }
       });
     } catch (error) {
-      if (error?.safeCancellationError) throw error;
+      if (error?.safeCancellationError || error?.code === "BILL_ROWS_MISMATCH") throw error;
       throw new Error("ไม่สามารถซิงก์ Google Sheets ได้");
     }
   })();

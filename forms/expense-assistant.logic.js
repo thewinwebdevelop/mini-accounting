@@ -6,6 +6,7 @@ const {paysRequester} = require("./expense-step.logic.js");
 const {EVIDENCE_LABELS,getEvidenceRef} = require("./expense-request.logic.js");
 const {isSet,isCompleteDocsTemplate,cleanInfo,setSummary,LOCKED,REF_ID,slipRef} = require("./expense-set.logic.js");
 const {invoiceRecord,findDuplicates,describe} = require("./expense-duplicates.logic.js");
+const {expenseRound} = require("./expense-round.logic.js");
 const {ACTIONS,assertDocumentAccess} = require("./authorization.logic.js");
 
 const expenseTemplate = t => /^(director|outsource)_expense_(cash|transfer)$/.test(t?.templateId) &&
@@ -86,7 +87,7 @@ const NEXT_MESSAGE = {
 };
 // These only prepare drafts. Accepting a possible repeat is the owner's decision, so it
 // needs the same switch as an approval.
-const SET_ACTIONS = ["set_create","set_update","set_save_bill","set_remove","set_move","set_status","set_duplicate","set_create_draft"];
+const SET_ACTIONS = ["set_round","set_create","set_update","set_save_bill","set_remove","set_move","set_status","set_duplicate","set_create_draft"];
 const STEP_ACTIONS = ["prepare","pdf"];
 const OWNER_ACTIONS = ["review","approve","revise","complete","sync_sheet","sync_drive"];
 // These decide about a whole monthly set. Like the owner's actions they need the switch and
@@ -286,6 +287,10 @@ async function setAction({actor,approver,body,workflow,list,canRead,signing}) {
       own = await store.findAssistantImport({actor,requestId});
     }
     return own ? answer(own,{existing:true}) : answer(await sets.create({actor,requestId,templateId:body.templateId,set}));
+  }
+  if (action === "set_round") {
+    if (!MONTH.test(body.accountingMonth || "")) reject(400,"ระบุเดือนบัญชีแบบ YYYY-MM");
+    return expenseRound({actor,workflow,signing,accountingMonth:body.accountingMonth});
   }
   if (!ID.test(id)) reject(400,"ระบุชุดที่ต้องการ");
   const batch = await store.getForActor(id,actor);

@@ -510,7 +510,7 @@ test("resolveWorkflowSheetExpenseSource exposes missing and ambiguous source cas
   );
 });
 
-test("buildWorkflowTransactionSheetEntry maps a REQ into the exact 14-column parent row", () => {
+test("buildWorkflowTransactionSheetEntry maps a REQ into the parent row and its bills", () => {
   const entry = buildWorkflowTransactionSheetEntry(workflowTransaction(), workflowExpenseRequest());
   assert.deepEqual(entry, {
     sourceKey: "workflow_transaction:WF-2026-09-0001",
@@ -527,8 +527,13 @@ test("buildWorkflowTransactionSheetEntry maps a REQ into the exact 14-column par
     withholdingTax: "3.00",
     netPayment: "104.00",
     documentUrl: "https://drive.example/workflows/WF-2026-09-0001",
+    // For the tab with one row per bill only.
+    documentDate: "",
+    refId: "",
+    transactionNo: "WF-2026-09-0001",
+    sourceDocumentNo: "REQ-2026-09-0001",
+    bills: [],
   });
-  assert.equal(Object.keys(entry).length, 14);
 });
 
 test("buildWorkflowTransactionSheetEntry maps an SR total without inventing tax values", () => {
@@ -548,6 +553,9 @@ test("buildWorkflowTransactionSheetEntry maps an SR total without inventing tax 
     withholdingTax: "0.00",
     netPayment: "250.50",
     documentUrl: "https://drive.example/workflows/WF-2026-09-0001",
+    documentDate: "",
+    transactionNo: "WF-2026-09-0001",
+    sourceDocumentNo: "SR-2026-09-0001",
   });
 });
 

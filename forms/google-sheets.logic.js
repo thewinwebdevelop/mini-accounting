@@ -25,6 +25,16 @@ const expenseHeaders = [
   "ยอดจ่ายสุทธิ",
   "ลิงก์เอกสาร",
 ];
+// One bill per row, in its own tab of the month. From this accounting month on, what the
+// month cost is counted here only; the monthly summary rows stay for claims and transfers.
+const BILL_ROWS_FROM = "2027-01";
+const billHeaders = [
+  "Source Key", "รหัสบิล", "เดือนบัญชี", "Ref ID", "Transaction ID", "เลขเอกสาร", "วันที่บิล", "หมวด", "รายการ", "จุดประสงค์", "ผู้ขาย/ผู้รับเงิน", "เลขบิล",
+  "ยอดก่อน VAT", "VAT", "หัก ณ ที่จ่าย", "ยอดจ่าย", "เลขไฟล์แนบ", "หมายเหตุ",
+];
+const hasBillRows = (accountingMonth) => String(accountingMonth) >= BILL_ROWS_FROM;
+const billSheetName = (accountingMonth) => `${accountingMonth} รายบิล`;
+const toCents = (value) => Math.round(Number(value || 0) * 100);
 function googleApiBaseUrl() { return String(process.env.GOOGLE_API_BASE_URL || "https://www.googleapis.com").replace(/\/$/, ""); }
 function googleSheetsBaseUrl() { return String(process.env.GOOGLE_SHEETS_API_BASE_URL || "https://sheets.googleapis.com").replace(/\/$/, ""); }
 
@@ -285,9 +295,9 @@ async function updateValues({ accessToken, fetchImpl, spreadsheetId, range, valu
   });
 }
 
-async function appendValues({ accessToken, fetchImpl, spreadsheetId, range, values }) {
+async function appendValues({ accessToken, fetchImpl, spreadsheetId, range, values, valueInputOption = "USER_ENTERED" }) {
   const url = new URL(`${googleSheetsBaseUrl()}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}:append`);
-  url.searchParams.set("valueInputOption", "USER_ENTERED");
+  url.searchParams.set("valueInputOption", valueInputOption);
   url.searchParams.set("insertDataOption", "INSERT_ROWS");
   return sheetsFetchJson({
     accessToken,
@@ -320,12 +330,100 @@ function buildExpenseRow(entry = {}) {
   ];
 }
 
+function billRowsError(message) {
+  return Object.assign(new Error(message), { code: "BILL_ROWS_MISMATCH" });
+}
+
+// The rows of one document: its bills, or one row for a document without them.
+function buildBillRows(entry) {
+  const bills = entry.bills?.length ? entry.bills : [{
+    billKey: "1", date: entry.documentDate, category: entry.category, title: entry.title, payeeName: entry.payeeName,
+    amountBeforeVat: entry.amountBeforeVat, vatAmount: entry.vatAmount, withholdingTax: entry.withholdingTax, netPayment: entry.netPayment,
+  }];
+  const total = bills.reduce((sum, bill) => sum + toCents(bill.netPayment), 0);
+  if (total !== toCents(entry.netPayment)) {
+    throw billRowsError(`ยอดรวมรายบิล ${(total / 100).toFixed(2)} บาท ไม่ตรงกับเอกสาร ${(toCents(entry.netPayment) / 100).toFixed(2)} บาท จึงยังไม่ลง Google Sheet`);
+  }
+  if (new Set(bills.map((bill) => bill.billKey)).size !== bills.length) throw billRowsError("รหัสบิลซ้ำกันในเอกสาร จึงยังไม่ลง Google Sheet");
+  const amount = (value) => toCents(value) / 100;
+  return bills.map((bill) => [
+    entry.sourceKey, String(bill.billKey), entry.accountingMonth, entry.refId || "", entry.transactionNo || "", entry.sourceDocumentNo || entry.documentNo || "",
+    bill.date || "", bill.category || "", bill.title || "", bill.purpose || "", bill.payeeName || "", bill.billNo || "",
+    amount(bill.amountBeforeVat), amount(bill.vatAmount), amount(bill.withholdingTax), amount(bill.netPayment), bill.attachmentNos || "", bill.note || "",
+  ]);
+}
+
+// Writes the rows of one document, found again by source key and bill key, so a retry after
+// any failure corrects what is there instead of adding to it. Then reads them back: the
+// document counts as recorded only when its rows add up to its total.
+async function recordBillRows({ accessToken, fetchImpl, spreadsheetId, entry, rows }) {
+  const sheetName = billSheetName(entry.accountingMonth);
+  const tab = escapeSheetName(sheetName);
+  const call = { accessToken, fetchImpl, spreadsheetId };
+  const batchUpdate = (requests) => sheetsFetchJson({
+    accessToken, fetchImpl,
+    url: `${googleSheetsBaseUrl()}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+    options: { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ requests }) },
+  });
+  const findSheet = async () => (await listSheets(call)).find((sheet) => sheet.title === sheetName);
+  let sheet = await findSheet();
+  if (!sheet) {
+    // Two sets may reach a new month together; the tab of the other one will do.
+    await batchUpdate([{ addSheet: { properties: { title: sheetName } } }]).catch(async (error) => {
+      if (!await findSheet()) throw error;
+    });
+    sheet = await findSheet();
+  }
+  // Text stays exactly as written: no formulas, no bill number losing its zeros.
+  await updateValues({ ...call, range: `${tab}!A1:R1`, values: [billHeaders], valueInputOption: "RAW" });
+  await updateValues({ ...call, range: `${tab}!T1:U1`, values: [["ยอดค่าใช้จ่ายของเดือน (นับจากแท็บนี้เท่านั้น)", "=SUM(P2:P)"]] });
+
+  const read = () => getValues({ ...call, range: `${tab}!A:P`, valueRenderOption: "UNFORMATTED_VALUE" });
+  const wanted = new Map(rows.map((row) => [row[1], row]));
+  const surplus = [];
+  for (const [index, row] of (await read()).entries()) {
+    if (index === 0 || row[0] !== entry.sourceKey) continue;
+    const next = wanted.get(String(row[1]));
+    if (!next) surplus.push(index);
+    else {
+      await updateValues({ ...call, range: `${tab}!A${index + 1}:R${index + 1}`, values: [next], valueInputOption: "RAW" });
+      wanted.delete(String(row[1]));
+    }
+  }
+  if (surplus.length) {
+    await batchUpdate(surplus.reverse().map((index) => ({
+      deleteDimension: { range: { sheetId: sheet.sheetId, dimension: "ROWS", startIndex: index, endIndex: index + 1 } },
+    })));
+  }
+  if (wanted.size) await appendValues({ ...call, range: `${tab}!A:R`, values: [...wanted.values()], valueInputOption: "RAW" });
+
+  const stored = (await read()).slice(1).filter((row) => row[0] === entry.sourceKey);
+  const total = stored.reduce((sum, row) => sum + toCents(row[15]), 0);
+  if (stored.length !== rows.length || total !== toCents(entry.netPayment)) {
+    throw billRowsError(`แท็บรายบิลมี ${stored.length} แถว รวม ${(total / 100).toFixed(2)} บาท ไม่ตรงกับเอกสาร ${rows.length} แถว รวม ${(toCents(entry.netPayment) / 100).toFixed(2)} บาท`);
+  }
+  return { billSheetName: sheetName, billRowCount: rows.length };
+}
+
 function getRowNumberFromUpdatedRange(updatedRange = "") {
   const match = String(updatedRange).match(/![A-Z]+(\d+):/);
   return match ? Number(match[1]) : 0;
 }
 
-async function recordMonthlyExpense({
+// Rows are found by their position, so recording and deleting never run side by side.
+async function recordMonthlyExpense(options) {
+  const queueKey = path.resolve(String(options?.rootDir || "."));
+  const previous = monthlyExpenseDeletionQueues.get(queueKey) || Promise.resolve();
+  const operation = previous.catch(() => {}).then(() => writeMonthlyExpense(options));
+  monthlyExpenseDeletionQueues.set(queueKey, operation);
+  try {
+    return await operation;
+  } finally {
+    if (monthlyExpenseDeletionQueues.get(queueKey) === operation) monthlyExpenseDeletionQueues.delete(queueKey);
+  }
+}
+
+async function writeMonthlyExpense({
   rootDir,
   entry,
   fetchImpl = fetch,
@@ -333,6 +431,8 @@ async function recordMonthlyExpense({
 }) {
   if (!entry?.sourceKey) throw new Error("Missing monthly expense source key");
   if (!entry?.accountingMonth) throw new Error("Missing accounting month");
+  // Bills that do not add up stop here, before anything is written.
+  const billRows = hasBillRows(entry.accountingMonth) ? buildBillRows(entry) : null;
 
   const accessToken = await getValidAccessToken({ rootDir, fetchImpl });
   const { spreadsheetId, spreadsheetUrl } = await ensureExpenseSpreadsheet({
@@ -373,6 +473,8 @@ async function recordMonthlyExpense({
     rowNumber = getRowNumberFromUpdatedRange(appendResult.updates?.updatedRange) || rowNumber;
   }
 
+  const billResult = billRows ? await recordBillRows({ accessToken, fetchImpl, spreadsheetId, entry, rows: billRows }) : {};
+
   const syncedAt = now();
   return {
     syncStatus: "synced",
@@ -380,6 +482,7 @@ async function recordMonthlyExpense({
     spreadsheetUrl,
     sheetName,
     rowNumber,
+    ...billResult,
     syncedAt,
     updatedAt: syncedAt,
   };
@@ -471,6 +574,23 @@ function resolveMonthlyExpenseSheetId(metadata, sheetName) {
 async function discoverMonthlyExpenseDeletionLocations({ rootDir, accountingMonth, accessToken, fetchImpl, locations }) {
   const discovered = [...locations];
   const seen = new Set(locations.map((location) => `${location.spreadsheetId}\u0000${location.sheetName}`));
+  // The bills of a document go together with its summary row.
+  const addBillSheet = (spreadsheetId, metadata) => {
+    const sheetName = billSheetName(accountingMonth);
+    const locationKey = `${spreadsheetId}\u0000${sheetName}`;
+    if (seen.has(locationKey) || !(metadata.sheets || []).some((sheet) => sheet?.properties?.title === sheetName)) return;
+    seen.add(locationKey);
+    discovered.push({ spreadsheetId, sheetName, kind: "bills" });
+  };
+  if (hasBillRows(accountingMonth)) {
+    for (const spreadsheetId of new Set(locations.map((location) => location.spreadsheetId))) {
+      try {
+        addBillSheet(spreadsheetId, await readMonthlyExpenseSheetMetadata({ accessToken, fetchImpl, spreadsheetId }));
+      } catch {
+        throw monthlyExpenseDeletionError("MONTHLY_EXPENSE_KNOWN_LOCATION_UNREADABLE", "Monthly expense sheet metadata could not be read");
+      }
+    }
+  }
   let destination;
   try {
     destination = await findExpenseSpreadsheetReadOnly({
@@ -491,6 +611,7 @@ async function discoverMonthlyExpenseDeletionLocations({ rootDir, accountingMont
   let metadata;
   try {
     metadata = await readMonthlyExpenseSheetMetadata({ accessToken, fetchImpl, spreadsheetId: destination.id });
+    if (hasBillRows(accountingMonth)) addBillSheet(destination.id, metadata);
     resolveMonthlyExpenseSheetId(metadata, accountingMonth);
   } catch (error) {
     if (error?.code === "MONTHLY_EXPENSE_SHEET_METADATA_INVALID") return discovered;
@@ -695,6 +816,9 @@ module.exports = {
   updateValues,
   buildExpenseRow,
   expenseHeaders,
+  billHeaders,
+  billSheetName,
+  buildBillRows,
   findMonthlyExpenseSourceKeyConflicts,
   recordMonthlyExpense,
   deleteMonthlyExpenseRowsBySourceKey,

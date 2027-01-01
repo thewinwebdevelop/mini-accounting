@@ -228,6 +228,9 @@ const lineChange=z.object({description:z.string().min(1),quantity:z.string().reg
 const changes=z.object({title:z.string(),businessPurpose:z.string(),payeeName:z.string(),payeeTaxId:z.string(),requesterName:z.string(),
   requesterRole:z.string(),documentDate:z.string().date(),paymentChannel:z.string(),paymentReference:z.string(),paymentBankName:z.string(),
   paymentAccountNo:z.string(),reviewerName:z.string(),reviewerPosition:z.string(),payerName:z.string(),payerPosition:z.string(),lines:z.array(lineChange).min(1).max(100)}).partial().strict();
+if (sets) register("expense_set_round","set_round","Read a whole monthly round in one call: every set of an accounting month with its status, net payment, payee account, Ref ID, transfer date and problemBills, and unpaidAtMonthEnd, which lists the sets of that month or earlier that were not transferred by its last day, even when read later. complete=false means something could not be read: name what is in missing, never present incompleteTotal as the total of the round. Account numbers are for the payee and for who prepares or approves the request; never copy them to other chats or files. Only sets made here; bills claimed one by one are not in it. Read-only.",{
+  accountingMonth:z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/)
+},true);
 if (process.env.SWEET_HOUSE_MCP_WRITE === "1") {
   const fields=z.object({documentNo:z.string().min(1),vendorName:z.string().min(1),taxId:z.string().optional(),
     expenseDate:z.string().date(),accountingMonth:z.string().regex(/^\d{4}-\d{2}$/),description:z.string(),

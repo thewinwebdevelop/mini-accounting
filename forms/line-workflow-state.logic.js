@@ -258,6 +258,26 @@ function transition(state, method, a) {
       // Everyone's, as the same bill may have been claimed by someone else.
       return Object.values(state.batches).filter(b => b.state !== 'cancelled' && (b.bills || b.reviewedContext || b.extractedContext))
         .map(({ id, bills, set, reviewedContext, extractedContext, transactionNo, createdAt, source, ownerUserId, refId, slipReleased }) => ({ id, bills, set, reviewedContext, extractedContext, transactionNo, createdAt, source, ownerUserId, refId, slipReleased }));
+    case 'listSetsThrough':
+      {
+        // This user's monthly sets up to a month. Every Ref ID was counted when it was given
+        // out, so one that is not among them is named instead of being left out in silence.
+        const sets = Object.values(state.batches).filter(b => b.bills && b.refId);
+        const found = new Map(sets.map(b => [b.refId, b]));
+        const missing = [];
+        for (const [month, count] of Object.entries(state.setNumbers || {})) {
+          const accountingMonth = `${month.slice(0, 4)}-${month.slice(4)}`;
+          if (accountingMonth > a.accountingMonth) continue;
+          for (let n = 1; n <= count; n++) {
+            const refId = `EXP${month}${String(n).padStart(2, '0')}`;
+            const b = found.get(refId);
+            if (b?.source === 'assistant' && b.ownerUserId === a.actor.userId) continue;
+            missing.push({ refId, accountingMonth, reason: b ? 'เป็นชุดของผู้ใช้อื่น บัญชีนี้ไม่มีสิทธิ์อ่าน' : 'ไม่พบข้อมูลของชุดนี้ในระบบ' });
+          }
+        }
+        return { missing, sets: sets.filter(b => b.source === 'assistant' && b.ownerUserId === a.actor.userId && b.set.accountingMonth <= a.accountingMonth)
+          .sort((x, y) => x.set.accountingMonth.localeCompare(y.set.accountingMonth) || x.refId.length - y.refId.length || x.refId.localeCompare(y.refId)) };
+      }
     case 'queueScan':
       {
         const b = get(a.id);
@@ -439,7 +459,7 @@ function transition(state, method, a) {
 }
 function bindStore(invoke) {
   const store = {};
-  for (const method of ['get', 'queueScan', 'nextJob', 'appendEvidence', 'findActive', 'findByTransaction', 'findExpenseInvoices', 'findAssistantImport', 'beginAssistantImport', 'begin', 'update', 'confirm', 'reviseContext', 'placeEvidence', 'beginSet', 'findSetByRef', 'changeSet', 'moveSetBills', 'assertSlipFree', 'findSlip', 'recordSlip', 'settleSlip', 'discardSlip', 'listExpenseBatches', 'acceptEvent', 'finishEvent', 'claimJob', 'checkpoint', 'renew', 'progress', 'finishJob', 'failJob', 'resume']) store[method] = a => invoke(method, a);
+  for (const method of ['get', 'queueScan', 'nextJob', 'appendEvidence', 'findActive', 'findByTransaction', 'findExpenseInvoices', 'findAssistantImport', 'beginAssistantImport', 'begin', 'update', 'confirm', 'reviseContext', 'placeEvidence', 'beginSet', 'findSetByRef', 'changeSet', 'moveSetBills', 'assertSlipFree', 'findSlip', 'recordSlip', 'settleSlip', 'discardSlip', 'listExpenseBatches', 'listSetsThrough', 'acceptEvent', 'finishEvent', 'claimJob', 'checkpoint', 'renew', 'progress', 'finishJob', 'failJob', 'resume']) store[method] = a => invoke(method, a);
   store.get = id => invoke('get', typeof id === 'string' ? {
     id
   } : id);
