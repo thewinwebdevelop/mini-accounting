@@ -348,6 +348,23 @@ test("getWorkflowTransactionFile raises Thai error messages", async () => {
   }
 });
 
+test("the packet opens while the page refreshes the job", async () => {
+  const rootDir = await mkdtemp(join(tmpdir(), "sweet-house-workflow-"));
+  try {
+    const { transactionNo } = await serverLogic.startWorkflowTransaction({ rootDir, templateId: "director_expense_transfer", accountingMonth: "2026-09", title: "เบิกค่าส่ง" });
+    let refreshing = true;
+    const refreshes = (async () => {
+      for (let n = 0; n < 200; n++) await serverLogic.refreshWorkflowTransaction({ rootDir, transactionNo, regeneratePacket: false });
+    })().finally(() => { refreshing = false; });
+    const problems = [];
+    while (refreshing) await serverLogic.getWorkflowTransactionFile({ rootDir, transactionNo, section: "pdf", fileName: "a.pdf" }).catch((error) => problems.push(error.message));
+    await refreshes;
+    assert.deepEqual(problems, []);
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
+});
+
 test("getWorkflowTransactionFile rejects path traversal and resolves legitimate pdf files", async () => {
   const rootDir = await mkdtemp(join(tmpdir(), "sweet-house-workflow-"));
   try {

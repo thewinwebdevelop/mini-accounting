@@ -4711,10 +4711,10 @@ async function persistWorkflowTransaction(rootDir, transaction, childDocuments =
     await beforeCommit();
   }
 
-  await writeFile(
+  // In one step: the page refreshes the job while its packet is being opened.
+  await storedFiles.replaceWith(
     path.join(dataDir, "workflow-transaction.json"),
-    `${JSON.stringify(transaction, null, 2)}\n`,
-    "utf8",
+    (temporary) => writeFile(temporary, `${JSON.stringify(transaction, null, 2)}\n`, "utf8"),
   );
   // Single write-through choke point for transactions: startWorkflowTransaction,
   // refreshWorkflowTransaction and completeWorkflowTransaction all funnel their

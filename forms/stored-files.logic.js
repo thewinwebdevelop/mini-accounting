@@ -223,4 +223,4 @@ async function assertPacketFits(rawDir, names) {
   throw Object.assign(new Error(`หลักฐานของชุดนี้รวมกันประมาณ ${mb(size)} MB ใน PDF เกิน ${mb(STORAGE_MAX - PACKET_ROOM)} MB ที่ PDF ชุดรวมหนึ่งไฟล์เก็บได้ ยังไม่ได้ส่งขออนุมัติ ให้นำบางบิลออกจากชุดด้วย expense_set_remove แล้วใส่ในอีกชุด`), { statusCode: 413 });
 }
 
-module.exports = { PAGE_COPIES, PHOTO, SMALLEST, STORAGE_MAX, active, assertPacketFits, chunks, fetchBack, fileDigest, originalBytes, originalPart, pageCopyOf, readyForPdf, returnMemory, settlePhoto, shareFile, standIn, storedAt, useStorage, withPageCopies };
+module.exports = { PAGE_COPIES, PHOTO, SMALLEST, STORAGE_MAX, active, assertPacketFits, chunks, fetchBack, fileDigest, originalBytes, originalPart, pageCopyOf, readyForPdf, replaceWith, returnMemory, settlePhoto, shareFile, standIn, storedAt, useStorage, withPageCopies };

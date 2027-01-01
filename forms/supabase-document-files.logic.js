@@ -52,7 +52,7 @@ function assertDocumentFolder(rootDir, folderPath) {
   return { root, folder };
 }
 
-const isStored = (filePath) => path.basename(filePath) !== ".DS_Store" && path.extname(filePath).toLowerCase() !== ".html";
+const isStored = (filePath) => !/^(\.DS_Store|\..+\.tmp)$/.test(path.basename(filePath)) && path.extname(filePath).toLowerCase() !== ".html";
 const isPageCopy = (folder, file) => path.relative(folder, file).startsWith(`${PAGE_COPIES}${path.sep}`);
 const BLOB_FROM = 8 * 1024 * 1024; // read from the disk while it is sent
 
