@@ -5066,9 +5066,14 @@ async function syncWorkflowTransactionToSheets({ rootDir, transactionNo, conflic
 // `packetGenerator` defaults to the real generateWorkflowPacketPdf and is
 // only ever overridden by tests, the same DI pattern already used for
 // expenseRecorder/driveUploader elsewhere in this file.
-async function generatePacketPdfSafely(packetGenerator, { transaction, childDocuments, outputPath }) {
+async function generatePacketPdfSafely(packetGenerator, { rootDir, transaction, childDocuments, outputPath, companySettingsResolver }) {
   try {
-    await packetGenerator({ transaction, childDocuments, outputPath });
+    const company = await resolveWorkflowPacketCompany({ rootDir, transaction, childDocuments, companySettingsResolver });
+    await packetGenerator({
+      transaction: { ...transaction, company },
+      childDocuments: childDocuments.map(formatWorkflowChildDocumentForResponse),
+      outputPath,
+    });
     return { ok: true };
   } catch (error) {
     console.error(
@@ -5076,6 +5081,19 @@ async function generatePacketPdfSafely(packetGenerator, { transaction, childDocu
     );
     return { ok: false, error: error.message };
   }
+}
+
+// The cover must name the same company as the documents behind it, so it uses
+// the one the latest step's document was drawn with. Company settings apply only
+// when no document carries a usable company yet.
+async function resolveWorkflowPacketCompany({ rootDir, transaction, childDocuments, companySettingsResolver }) {
+  for (const { stepId } of [...(transaction.steps || [])].reverse()) {
+    const company = childDocuments.find((doc) => doc.workflowStepId === stepId)?.company;
+    if (company?.legalName && company?.taxId) return normalizeWorkflowCompanySettings(company);
+  }
+  return normalizeWorkflowCompanySettings(
+    typeof companySettingsResolver === "function" ? await companySettingsResolver() : await getCompanySettings(rootDir),
+  );
 }
 
 // The packet repeats each child's own audit PDF, so a child still drawn by an
@@ -5113,6 +5131,7 @@ async function refreshWorkflowTransaction({
   transactionNo,
   now = () => new Date().toISOString(),
   packetGenerator = generateWorkflowPacketPdf,
+  companySettingsResolver,
   regeneratePacket = true,
 }) {
   const transaction = await getWorkflowTransaction(rootDir, transactionNo);
@@ -5157,8 +5176,10 @@ async function refreshWorkflowTransaction({
     await refreshOutdatedChildPdfs(rootDir, childDocuments);
     const absoluteFolderPath = path.join(rootDir, updated.folderPath);
     packetResult = await generatePacketPdfSafely(packetGenerator, {
+      rootDir,
       transaction: updated,
-      childDocuments: formattedChildDocuments,
+      childDocuments,
+      companySettingsResolver,
       outputPath: path.join(absoluteFolderPath, "pdf", WORKFLOW_PACKET_PDF_FILE_NAME),
     });
   }
@@ -5220,6 +5241,7 @@ async function completeWorkflowTransaction({
   now = () => new Date().toISOString(),
   driveUploader = uploadFilesToGoogleDrive,
   packetGenerator = generateWorkflowPacketPdf,
+  companySettingsResolver,
   // false leaves Drive untouched even when the template asks for it: the
   // assistant syncs only after the owner answers, as its own command.
   autoSyncDrive = true,
@@ -5303,8 +5325,10 @@ async function completeWorkflowTransaction({
   const absoluteFolderPath = path.join(rootDir, updated.folderPath);
   await refreshOutdatedChildPdfs(rootDir, childDocuments);
   const packetResult = await generatePacketPdfSafely(packetGenerator, {
+    rootDir,
     transaction: updated,
-    childDocuments: formattedChildDocuments,
+    childDocuments,
+    companySettingsResolver,
     outputPath: path.join(absoluteFolderPath, "pdf", WORKFLOW_PACKET_PDF_FILE_NAME),
   });
 

@@ -2591,9 +2591,9 @@ async function handleWorkflowTransactionRefresh(transactionNo, request, response
     await ensureLocalCloudWorkflowTransaction(transactionNo);
     const body = await readJsonBody(request);
     const regeneratePacket = body.regeneratePacket !== false;
-    await refreshWorkflowTransaction({ rootDir, transactionNo, regeneratePacket });
+    await refreshWorkflowTransaction({ rootDir, transactionNo, regeneratePacket, companySettingsResolver: resolveCompanySettings });
     await persistCloudWorkflowTransactionMutation(transactionNo, {
-      retryMutation: () => refreshWorkflowTransaction({ rootDir, transactionNo, regeneratePacket }),
+      retryMutation: () => refreshWorkflowTransaction({ rootDir, transactionNo, regeneratePacket, companySettingsResolver: resolveCompanySettings }),
     });
     const result = await getWorkflowTransactionDetail(rootDir, transactionNo);
     sendJson(response, 200, omitAbsolutePathsFromWorkflowTransactionResponse(result, request));
@@ -2614,12 +2614,14 @@ async function handleWorkflowTransactionComplete(transactionNo, request, respons
       rootDir,
       transactionNo,
       completedBy: actorForRequest(request, body.completedBy),
+      companySettingsResolver: resolveCompanySettings,
     });
     await persistCloudWorkflowTransactionMutation(transactionNo, {
       retryMutation: () => completeWorkflowTransaction({
         rootDir,
         transactionNo,
         completedBy: actorForRequest(request, body.completedBy),
+        companySettingsResolver: resolveCompanySettings,
       }),
     });
     sendJson(response, 200, omitAbsolutePathsFromWorkflowTransactionResponse(result, request));

@@ -42,6 +42,19 @@ class WorkflowPacketPdfContentTests(unittest.TestCase):
         with pdfplumber.open(str(path)) as pdf:
             return "\n".join(page.extract_text() or "" for page in pdf.pages)
 
+    def test_cover_prints_the_company_it_is_given(self):
+        transaction = {
+            "transactionNo": "TXN-2026-09-0001",
+            "company": {"legalName": "Test Partnership", "taxId": "0000000000001", "branch": "Head Office", "address": "1 Test Road"},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            output_path = Path(tmp) / "workflow-packet.pdf"
+            build_packet_pdf(transaction, [], str(output_path))
+            text = self._extract_text(output_path)
+        for value in transaction["company"].values():
+            self.assertIn(value, text)
+        self.assertNotIn("กรุณาระบุเลขประจำตัวผู้เสียภาษี", text)
+
     def test_packet_text_includes_every_step_document_and_file(self):
         transaction = {
             "transactionNo": "TXN-2026-09-0001",
