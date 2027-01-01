@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { createSupabaseRuntime } from '../fixtures/supabase-runtime.fixture.mjs';
 
@@ -17,24 +18,35 @@ test('goods_receipt returns its stock once when Google Drive fails during the ca
   skip: !process.env.E2E_SUPABASE_CONFIG,
 }, () => checkStockWorkflow({ documentKind: 'goods_receipt', driveFails: true }));
 
+test('goods_receipt waits for its named approver before any stock moves', {
+  skip: !process.env.E2E_SUPABASE_CONFIG,
+}, () => checkStockWorkflow({ documentKind: 'goods_receipt', named: true }));
+
 // 01:00 on 1 January in Bangkok is still 31 December in UTC.
 const CANCELLED_AT = '2001-12-31T18:00:00.000Z';
 const RETURN_DATE = '2002-01-01';
 const REPEATED_AT = '2002-01-02T09:00:00.000Z';
 
-async function checkStockWorkflow({ documentKind, planLost = false, driveFails = false }) {
+async function checkStockWorkflow({ documentKind, planLost = false, driveFails = false, named = false }) {
   const runtime = await createSupabaseRuntime();
   const tag = runtime.runId.replace(/[^a-z0-9]/gi, '').toUpperCase();
   const accountingMonth = '2099-11';
   const receivedDate = '2001-02-03';
   const sourceKeys = [];
   let stockSku;
+  let approverId;
 
   async function onFreshApp(run, options) {
     const app = await runtime.startApp(options);
     try { return await run(app); } finally { await app.stop(); }
   }
   const post = (app, route, body = {}) => app.request(route, { method: 'POST', body });
+  // Only this file approves goods receipts, so the setting does not reach other tests.
+  const saveApprover = approver => onFreshApp(async app => {
+    const { revision } = await app.request('/api/document-approvers');
+    const state = await app.request('/api/document-approvers', { method: 'POST', headers: { origin: new URL(app.baseUrl).origin }, body: { revision, id: approverId, approver } });
+    approverId = approver ? state.approvers.find(item => item.name === approver.name).id : undefined;
+  }, { role: 'owner' });
   const card = app => app.request(`/api/inventory/stock-card?stockSkuId=${stockSku.id}`);
 
   try {
@@ -103,10 +115,37 @@ async function checkStockWorkflow({ documentKind, planLost = false, driveFails =
     });
     const route = isGoodsReceipt ? `/api/workflow-documents/goods_receipt/${documentNo}` : `/api/substitute-receipts/${documentNo}`;
     if (isGoodsReceipt) await onFreshApp(app => post(app, `${route}/submit`));
+    const receiptRow = `documents?source_key=eq.${encodeURIComponent(`document:${documentKind}:${documentNo}`)}&select=payload`;
+    const approver = { userId: runtime.userId, name: `Approver ${tag}`, position: 'Test position', documentKinds: ['goods_receipt'], startDate: '2001-01-01', endDate: '' };
+    if (named) {
+      const someoneElse = randomUUID();
+      runtime.track('app_users', 'id', someoneElse);
+      await runtime.db('app_users', { method: 'POST', body: { id: someoneElse, line_user_id: `${runtime.runId}-other`, display_name: 'Other', status: 'active' } });
+      await runtime.db('app_user_roles', { method: 'POST', body: { user_id: someoneElse, role_code: 'accounting' } });
+      await runtime.db(`app_user_roles?user_id=eq.${runtime.userId}`, { method: 'DELETE' });
+      await runtime.db('app_user_roles', { method: 'POST', body: { user_id: runtime.userId, role_code: 'owner' } });
+      await saveApprover({ ...approver, userId: someoneElse });
+      await onFreshApp(async app => {
+        await assert.rejects(post(app, `${route}/approve`), /403.*ไม่ใช่ผู้มีสิทธิ์อนุมัติ/);
+        await assert.rejects(post(app, `${route}/complete`), /: 4\d\d /);
+        assert.equal((await card(app)).movements.length, 0, 'a refused approval adds no stock');
+      });
+      const [{ payload }] = await runtime.db(receiptRow);
+      assert.deepEqual([payload.status, payload.approverSnapshot], ['pending_approval', undefined]);
+      await saveApprover(approver);
+    }
     await onFreshApp(async app => {
       await post(app, `${route}/approve`);
       assert.equal((await card(app)).movements.length, 0, 'approval alone does not add stock');
     });
+
+    if (named) {
+      await saveApprover({ ...approver, name: `Renamed ${tag}` });
+      await onFreshApp(app => post(app, `${route}/approve`));
+      const [{ payload }] = await runtime.db(receiptRow);
+      assert.deepEqual(payload.approverSnapshot, { userId: runtime.userId, name: approver.name, position: approver.position });
+      await saveApprover(null);
+    }
 
     const receive = app => post(app, `${route}/${isGoodsReceipt ? 'complete' : 'receive-stock'}`, isGoodsReceipt ? {} : { receivedDate });
     const completed = await onFreshApp(receive);
@@ -175,6 +214,7 @@ async function checkStockWorkflow({ documentKind, planLost = false, driveFails =
     assert.equal(receipt.statusHistory.filter(entry => entry.parentCancellation?.transactionNo === transaction.transactionNo).length, 1,
       'the receipt records the cancellation once in Supabase');
   } finally {
+    if (approverId) await saveApprover(null);
     if (stockSku) {
       const movements = await runtime.db(`inventory_stock_movements?stock_sku_source_id=eq.${stockSku.id}&select=source_id`);
       for (const { source_id: id } of movements) runtime.track('inventory_stock_movements', 'source_id', id);

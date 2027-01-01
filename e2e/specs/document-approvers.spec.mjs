@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { writeFile } from "node:fs/promises";
 import { test, expect } from "@playwright/test";
 import { createE2EEnvironment } from "../fixtures/app-server.fixture.mjs";
 import { createTestSession, sessionCookie } from "../fixtures/auth.fixture.mjs";
@@ -53,7 +54,7 @@ test("the owner names approvers, only they approve, and the printed name stays w
   await form.getByLabel("ตำแหน่งที่พิมพ์ในเอกสาร").fill("ผู้จัดการทดสอบ");
   await form.locator('[name="userId"]').selectOption("accounting-1");
   await expect(form.locator('option[value="employee-a"]')).toHaveCount(0);
-  await expect(form.locator('[name="documentKinds"]')).toHaveCount(3);
+  await expect(form.locator('[name="documentKinds"]')).toHaveCount(7);
   await form.getByRole("button", { name: "บันทึกผู้อนุมัติ" }).click();
   await expect(owner.locator("#approverMessage")).toHaveText("เลือกประเภทเอกสารอย่างน้อย 1 ประเภท");
   await form.getByLabel("ใบเบิก").check();
@@ -116,4 +117,98 @@ test("the owner names approvers, only they approve, and the printed name stays w
   expect((await detail(owner, second)).payload.approverSnapshot).toBeUndefined();
   expect(await printed(owner, second)).not.toContain("ตำแหน่ง:");
   for (const page of [owner, accounting, admin]) await page.context().close();
+});
+
+test("one approver covers every document kind, and goods enter the stock only after that approval", async ({ browser }, info) => {
+  test.setTimeout(180000);
+  const owner = await open(browser, "owner");
+  const accounting = await open(browser, "accounting");
+  const ok = async (page, url, options) => {
+    const response = await page.request.post(url, { headers: origin(), ...options });
+    expect(response.ok(), `${url}: ${await response.text()}`).toBe(true);
+    return response.json();
+  };
+
+  await owner.goto("/company-settings");
+  const form = owner.locator("#approverForm");
+  const kinds = form.locator('[name="documentKinds"]');
+  const count = owner.locator("#approverKindCount");
+  await form.getByLabel("ชื่อ-นามสกุลที่พิมพ์ในเอกสาร").fill("สมชาย ทดสอบ");
+  await form.getByLabel("ตำแหน่งที่พิมพ์ในเอกสาร").fill("ผู้จัดการทดสอบ");
+  await form.locator('[name="userId"]').selectOption("accounting-1");
+  await form.locator('[name="startDate"]').fill("2026-01-01");
+  await expect(count).toHaveText("เลือก 0 จาก 7 ประเภท");
+  // Every choice is one comfortable tap, also on a phone.
+  for (const target of [...await form.locator("#approverKinds .check").all(), form.locator("#checkAllKinds"), form.locator("#clearKinds")]) {
+    expect((await target.boundingBox()).height).toBeGreaterThanOrEqual(44);
+  }
+  await form.getByText("ใบสั่งซื้อ", { exact: true }).click();
+  await expect(count).toHaveText("เลือก 1 จาก 7 ประเภท");
+  await form.getByRole("button", { name: "เลือกทั้งหมด" }).click();
+  await expect(count).toHaveText("เลือก 7 จาก 7 ประเภท");
+  await form.getByRole("button", { name: "ล้าง", exact: true }).click();
+  await expect(form.locator('[name="documentKinds"]:checked')).toHaveCount(0);
+  await form.getByRole("button", { name: "เลือกทั้งหมด" }).click();
+  await form.locator("fieldset").screenshot({ path: info.outputPath("approver-kinds.png") });
+  expect(await owner.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+  await form.getByRole("button", { name: "บันทึกผู้อนุมัติ" }).click();
+  await expect(owner.locator("#approverMessage")).toHaveText("บันทึกผู้อนุมัติแล้ว");
+  await expect(kinds.first()).not.toBeChecked();
+  await owner.getByRole("button", { name: "แก้ไข สมชาย ทดสอบ" }).click();
+  await expect(count).toHaveText("เลือก 7 จาก 7 ประเภท");
+
+  const { product } = await ok(owner, "/api/inventory/products", { data: { productCode: "APPROVER", name: "Approver fixture", category: "เสื้อ" } });
+  const { stockSku } = await ok(owner, "/api/inventory/stock-skus", { data: { productId: product.id, sku: "APPROVER-M", defaultUnitCost: "100" } });
+  const stock = async () => (await owner.request.get(`/api/inventory/stock-card?stockSkuId=${stockSku.id}`)).json();
+  const transaction = await ok(owner, "/api/workflow-transactions", { data: { templateId: "stock_no_tax_invoice_company_bank", accountingMonth: "2026-10", title: "Approver fixture" } });
+  const snapshot = { userId: "accounting-1", name: "สมชาย ทดสอบ", position: "ผู้จัดการทดสอบ" };
+
+  for (const documentKind of ["purchase_order", "payment_voucher", "cash_spend_declaration", "payee_acknowledgement", "goods_receipt"]) {
+    const isGoods = documentKind === "goods_receipt";
+    const { documentNo } = await ok(owner, "/api/workflow-documents", { multipart: { payload: JSON.stringify({
+      documentKind, accountingMonth: "2026-10", documentDate: "2026-10-09", title: "Approver fixture", businessPurpose: "ทดสอบผู้อนุมัติ",
+      requesterName: "ผู้จัดทำ ทดสอบ", payeeName: "ผู้รับเงิน ทดสอบ", vendorName: "ผู้ขาย ทดสอบ",
+      approverSnapshot: { userId: "x", name: "ชื่อปลอม", position: "x" },
+      ...(isGoods && { receivedDate: "2026-10-12", transactionNo: transaction.transactionNo, workflowStepId: transaction.templateSnapshot.documentSteps.at(-1).stepId }),
+      lines: [{ stockSkuId: isGoods ? String(stockSku.id) : "", sku: isGoods ? stockSku.sku : "", description: "รายการทดสอบ", quantity: "3", unitCost: "100", vatMode: "none" }],
+    }) } });
+    const api = `/api/workflow-documents/${documentKind}/${documentNo}`;
+    const read = async () => (await owner.request.get(api)).json();
+    await ok(owner, `${api}/submit`, { data: {} });
+
+    const denied = await post(owner, `${api}/approve`);
+    expect(denied.status(), documentKind).toBe(403);
+    expect((await denied.json()).error).toContain("ไม่ใช่ผู้มีสิทธิ์อนุมัติ");
+    // Closing the document cannot be used to go around the approver.
+    expect((await post(owner, `${api}/complete`)).ok(), documentKind).toBe(false);
+    expect((await read()).payload.status).toBe("pending_approval");
+    expect((await read()).payload.approverSnapshot).toBeUndefined();
+
+    if (isGoods) {
+      const press = async page => {
+        await page.goto(`/workflow-document?documentKind=${documentKind}&documentNo=${documentNo}`);
+        await page.locator("#approveWorkflowDocument").click();
+        await page.locator("#workflowReviewConfirm").click();
+      };
+      await press(owner);
+      await expect(owner.locator("#workflowDocumentStatus")).toContainText("ไม่ใช่ผู้มีสิทธิ์อนุมัติ");
+      expect((await stock()).movements).toHaveLength(0);
+      await press(accounting);
+      await expect(accounting.locator("#workflowDocumentStatus")).toContainText("รับสินค้าเข้าคลัง 1 รายการ");
+      for (const action of ["approve", "complete", "complete"]) await post(accounting, `${api}/${action}`);
+      const { balance, movements } = await stock();
+      expect([Number(balance.quantityOnHand), movements.length]).toEqual([3, 1]);
+    } else {
+      await ok(accounting, `${api}/approve`, { data: {} });
+    }
+    const saved = await read();
+    expect(saved.payload).toMatchObject({ status: isGoods ? "completed" : "approved", approverSnapshot: snapshot });
+    const bytes = await (await owner.request.get(saved.pdfFiles[0].url)).body();
+    await writeFile(info.outputPath(`${documentKind}.pdf`), bytes);
+    const text = pdfText(bytes);
+    expect(text).toMatch(/\(สมชาย ทดสอบ\)\s*ลงชื่อผู้อนุมัติ/);
+    expect(text).toContain("ตำแหน่ง: ผู้จัดการทดสอบ");
+    expect(text).not.toContain("ชื่อปลอม");
+  }
+  for (const page of [owner, accounting]) await page.context().close();
 });

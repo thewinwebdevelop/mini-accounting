@@ -35,12 +35,19 @@
     return `${new Date(entry.changedAt).toLocaleString("th-TH", { timeZone: "Asia/Bangkok" })} ${entry.changedByName}: ${change}`;
   }
 
+  const kindInputs = () => [...form.querySelectorAll('[name="documentKinds"]')];
+  const countKinds = () => { $("#approverKindCount").textContent = `เลือก ${kindInputs().filter(input => input.checked).length} จาก ${kindInputs().length} ประเภท`; };
+  function checkKinds(isChecked) {
+    for (const input of kindInputs()) input.checked = isChecked(input.value);
+    countKinds();
+  }
+
   // An empty form adds an approver; with one it changes that approver.
   function fillForm(approver) {
     editingId = approver?.id || "";
     for (const name of ["name", "position", "userId", "endDate"]) fields[name].value = approver?.[name] || "";
     fields.startDate.value = approver?.startDate || state.today;
-    for (const input of form.querySelectorAll('[name="documentKinds"]')) input.checked = Boolean(approver?.documentKinds.includes(input.value));
+    checkKinds(kind => Boolean(approver?.documentKinds.includes(kind)));
     $("#approverFormTitle").textContent = editingId ? `แก้ไขผู้อนุมัติ: ${approver.name}` : "เพิ่มผู้อนุมัติ";
     $("#cancelApproverEdit").hidden = !editingId;
   }
@@ -81,7 +88,7 @@
 
   const approverInput = () => ({
     ...Object.fromEntries(["name", "position", "userId", "startDate", "endDate"].map(name => [name, fields[name].value])),
-    documentKinds: [...form.querySelectorAll('[name="documentKinds"]:checked')].map(input => input.value),
+    documentKinds: kindInputs().filter(input => input.checked).map(input => input.value),
   });
 
   async function save(url, body, target, done) {
@@ -104,6 +111,9 @@
     event.preventDefault();
     save("/api/document-approvers", { ...(editingId ? { id: editingId } : {}), approver: approverInput() }, $("#approverMessage"), "บันทึกผู้อนุมัติแล้ว");
   });
+  $("#approverKinds").addEventListener("change", countKinds);
+  $("#checkAllKinds").addEventListener("click", () => checkKinds(() => true));
+  $("#clearKinds").addEventListener("click", () => checkKinds(() => false));
   $("#cancelApproverEdit").addEventListener("click", () => fillForm(null));
   $("#positionForm").addEventListener("submit", async event => {
     event.preventDefault();
