@@ -2442,7 +2442,7 @@ test("getSubmittedExpenseRequest returns editable saved request data with raw ev
   }
 });
 
-test("saveExpenseSubmission allows edits while pending approval without resetting history or evidence", async () => {
+test("saveExpenseSubmission sends an edit while pending approval again and keeps its history and evidence", async () => {
   const rootDir = await mkdtemp(join(tmpdir(), "sweet-house-expense-"));
 
   try {
@@ -2507,8 +2507,9 @@ test("saveExpenseSubmission allows edits while pending approval without resettin
     assert.equal(saved.payload.requesterName, "คุณส่ง");
     assert.equal(saved.payload.requestTitle, "แก้ไขหลังส่ง");
     assert.equal(saved.payload.status, "pending_approval");
-    assert.equal(saved.payload.statusHistory.length, 1);
+    assert.equal(saved.payload.statusHistory.length, 2);
     assert.equal(saved.payload.statusHistory[0].toStatus, "pending_approval");
+    assert.equal(saved.payload.statusHistory[1].previousSubmittedAt, saved.payload.statusHistory[0].changedAt);
     assert.equal(saved.evidenceFiles.receipt[0].storedName, "A1_receipt_001.jpg");
     const requests = await listExpenseRequests(rootDir);
     assert.equal(requests.filter((request) => request.status === "pending_approval").length, 1);
@@ -2521,7 +2522,7 @@ test("saveExpenseSubmission allows edits while pending approval without resettin
   }
 });
 
-test("saveSubstituteReceiptSubmission allows edits while pending approval without resetting history or evidence", async () => {
+test("saveSubstituteReceiptSubmission sends an edit while pending approval again and keeps its history and evidence", async () => {
   const rootDir = await mkdtemp(join(tmpdir(), "sweet-house-substitute-edit-"));
 
   try {
@@ -2543,8 +2544,9 @@ test("saveSubstituteReceiptSubmission allows edits while pending approval withou
     const saved = await getSubmittedSubstituteReceipt(rootDir, submitted.receiptNo);
     assert.equal(saved.payload.receiptTitle, "แก้ไขหลังส่ง");
     assert.equal(saved.payload.status, "pending_approval");
-    assert.equal(saved.payload.statusHistory.length, 1);
+    assert.equal(saved.payload.statusHistory.length, 2);
     assert.equal(saved.payload.statusHistory[0].toStatus, "pending_approval");
+    assert.equal(saved.payload.statusHistory[1].previousSubmittedAt, saved.payload.statusHistory[0].changedAt);
     assert.equal(saved.evidenceFiles.paymentSlip[0].storedName, "B1_payment-slip_001.jpg");
   } finally {
     await rm(rootDir, { recursive: true, force: true });

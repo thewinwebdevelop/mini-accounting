@@ -36,7 +36,7 @@ const {
   validateGoodsReceiptStock,
   validateStockCostCompletion,
 } = require("./workflow-document.logic.js");
-const { SERVER_FIELDS, assertMatchesSet, cleanSignerNames, lastSubmittedAt, pickServerFields } = require("./document-signing.logic.js");
+const { SERVER_FIELDS, assertMatchesSet, assertPayerNamed, cleanSignerNames, contentHash, lastSubmittedAt, pickServerFields } = require("./document-signing.logic.js");
 const { assertDocumentTransition } = require("./document-lifecycle.logic.js");
 const { bangkokDate } = require("./bangkok-date.logic.js");
 const { canonicalHash } = require("./data-backend.logic.js");
@@ -1609,16 +1609,26 @@ function setSignerNames(payload, options) {
   else delete payload.signerNames;
 }
 
+// What the cloud copy of a web submission must get from the server.
+const savedServerFields = (payload) => ({ ...pickServerFields(payload), statusHistory: payload.statusHistory || [] });
+
 // A draft has no printed names yet.
 function clearSubmission(payload, onServerFields) {
   for (const field of SERVER_FIELDS) delete payload[field];
   setSignerNames(payload, { strict: false });
-  onServerFields?.(pickServerFields(payload));
+  onServerFields?.(savedServerFields(payload));
 }
 
 // Writes the date and the printed names of one submission. An edit of a document that
-// still waits keeps its date, but its review has to be pressed again.
-async function stampSubmission({ rootDir, payload, stored = {}, documentKind, now, isEdit = false, signing }) {
+// still waits (`before`) is a new submission: it gets the date of today, keeps the earlier
+// one in its history, and has to be reviewed again. Saving it unchanged is not.
+async function stampSubmission({ rootDir, payload, before, documentKind, now, signing }) {
+  // Sent before the names and dates were printed: it keeps its layout until it is sent again.
+  if (before && !before.signers) {
+    for (const field of SERVER_FIELDS) if (before[field] === undefined) delete payload[field];
+    delete payload.signerNames;
+    return [];
+  }
   setSignerNames(payload);
   delete payload.setRef;
   delete payload.payeeAccount;
@@ -1626,10 +1636,17 @@ async function stampSubmission({ rootDir, payload, stored = {}, documentKind, no
   const { setRef } = payload;
   if (setRef) assertMatchesSet(payload, documentKind, setRef);
   const { signers = {}, requesterAccount, warnings = [] } = await signing?.({ documentKind, payload, inSet: Boolean(payload.expenseSet || setRef) }) || {};
-  payload.submittedAt = isEdit ? lastSubmittedAt(stored) || now : now;
-  payload.signers = signers;
   if (requesterAccount) payload.requesterAccount = requesterAccount;
   else delete payload.requesterAccount;
+  const edited = before && contentHash(before) !== contentHash(payload);
+  const sentAt = before && lastSubmittedAt(before);
+  payload.submittedAt = edited || !sentAt ? now : sentAt;
+  if (edited) payload.statusHistory = [...(payload.statusHistory || []), { fromStatus: "pending_approval", toStatus: "pending_approval", changedAt: now, note: "resubmitted", previousSubmittedAt: sentAt }];
+  for (const [role, signer] of Object.entries(signers)) {
+    const { reviewedAt, reviewedBy, ...printed } = before?.signers[role] || {};
+    if (!edited && reviewedAt && canonicalHash(printed) === canonicalHash(signer)) signers[role] = before.signers[role];
+  }
+  payload.signers = signers;
   return warnings;
 }
 
@@ -2262,8 +2279,8 @@ async function saveExpenseSubmission({ rootDir, payload, uploads = [], removedEv
     setRemovedEvidence(nextPayload, removedEvidence);
     const validationErrors = validateExpenseRequest({ ...nextPayload, accountingMonth, evidenceFiles });
     if (validationErrors.length) throw new Error(validationErrors.join(", "));
-    const warnings = await stampSubmission({ rootDir, payload: nextPayload, stored, documentKind: "expense_request", now, isEdit: isPendingEdit, signing });
-    onServerFields?.(pickServerFields(nextPayload));
+    const warnings = await stampSubmission({ rootDir, payload: nextPayload, before: isPendingEdit ? normalizeExpensePayloadForWrite(stored) : undefined, documentKind: "expense_request", now, signing });
+    onServerFields?.(savedServerFields(nextPayload));
     const absoluteFolderPath = assertPathWithinDirectory(rootDir, path.join(rootDir, existing.folderPath), "ที่อยู่โฟลเดอร์เอกสารไม่ถูกต้อง");
     const rawDir = path.join(absoluteFolderPath, "raw");
     await mkdir(rawDir, { recursive: true });
@@ -2339,10 +2356,10 @@ async function saveSubstituteReceiptSubmission({ rootDir, payload, uploads = [],
     preserveNumberedServerMetadata(nextPayload, stored, ["sheetSync", "driveSync", "syncMetadata", "submittedAt", "submittedBy", "approvedAt", "approvedBy", "stockReceipt", "revisions", "completedAt", "completedBy", "ownerUserId"]);
     nextPayload.ownerUserId = String(stored.ownerUserId || "").trim();
     setRemovedEvidence(nextPayload, removedEvidence);
-    const warnings = await stampSubmission({ rootDir, payload: nextPayload, stored, documentKind: "substitute_receipt", now, isEdit: isPendingEdit, signing });
+    const warnings = await stampSubmission({ rootDir, payload: nextPayload, before: isPendingEdit ? normalizeSubstituteReceiptPayloadForWrite(stored) : undefined, documentKind: "substitute_receipt", now, signing });
     const errors = validateSubstituteReceipt(nextPayload);
     if (errors.length) throw new Error(errors.join(", "));
-    onServerFields?.(pickServerFields(nextPayload));
+    onServerFields?.(savedServerFields(nextPayload));
     const absoluteFolderPath = assertPathWithinDirectory(rootDir, path.join(rootDir, existing.folderPath), "ที่อยู่โฟลเดอร์เอกสารไม่ถูกต้อง");
     const rawDir = path.join(absoluteFolderPath, "raw");
     await mkdir(rawDir, { recursive: true });
@@ -3461,7 +3478,7 @@ async function assertStockCostEvidenceAvailable(rootDir, payload) {
   }
 }
 
-async function saveWorkflowDocumentUnlocked({ rootDir, payload, uploads = [], removedEvidenceFiles = [], existingPayload = null, vendorResolver }) {
+async function saveWorkflowDocumentUnlocked({ rootDir, payload, uploads = [], removedEvidenceFiles = [], existingPayload = null, vendorResolver, signing }) {
   if (!LIGHTWEIGHT_DOCUMENT_KINDS.includes(payload.documentKind)) {
     throw new Error(`Invalid workflow document kind: ${payload.documentKind}`);
   }
@@ -3514,6 +3531,8 @@ async function saveWorkflowDocumentUnlocked({ rootDir, payload, uploads = [], re
   };
   setRemovedEvidence(finalPayload, removedEvidence);
   setSignerNames(finalPayload, { strict: false });
+  const warnings = existingPayload && sourceStatus === "pending_approval"
+    ? await stampSubmission({ rootDir, payload: finalPayload, before: existingPayload, documentKind: finalPayload.documentKind, now: new Date().toISOString(), signing }) : [];
 
   // Defense in depth: folderPath is meant to be server-derived (fresh for a new
   // document, carried forward from the stored record for an edit — see
@@ -3579,10 +3598,11 @@ async function saveWorkflowDocumentUnlocked({ rootDir, payload, uploads = [], re
     absoluteFolderPath,
     pdfFiles,
     rawFiles,
+    ...(warnings.length && { warnings }),
   };
 }
 
-async function saveWorkflowDocument({ rootDir, payload, uploads = [], removedEvidenceFiles = [], vendorResolver }) {
+async function saveWorkflowDocument({ rootDir, payload, uploads = [], removedEvidenceFiles = [], vendorResolver, signing }) {
   // Existing records share the same local-process queue as lifecycle actions.
   // New records have no server document number until their allocator-backed save.
   if (!payload.documentNo) return saveWorkflowDocumentUnlocked({ rootDir, payload, uploads, removedEvidenceFiles, vendorResolver });
@@ -3593,7 +3613,6 @@ async function saveWorkflowDocument({ rootDir, payload, uploads = [], removedEvi
     const storedStatus = stored.status || "draft";
     if (storedStatus === "completed") throw new Error(WORKFLOW_DOCUMENT_COMPLETED_GUARD_MESSAGE);
     if ((payload.status || "draft") !== storedStatus) throw new Error(WORKFLOW_DOCUMENT_STALE_GUARD_MESSAGE);
-    if (storedStatus === "pending_approval" && stored.setRef) assertMatchesSet(payload, record.documentKind, stored.setRef);
     if (stored.stockCostSettlement && !payload.stockCostSettlement) {
       throw new Error("ใบสำคัญจ่ายนี้ใช้การชำระค่าสต๊อกเดิมแล้ว กรุณาเปิดเอกสารใหม่ก่อนบันทึก");
     }
@@ -3614,8 +3633,9 @@ async function saveWorkflowDocument({ rootDir, payload, uploads = [], removedEvi
       approvedAt: stored.approvedAt ?? "",
       approvedBy: stored.approvedBy ?? "",
       approverSnapshot: stored.approverSnapshot,
-      // Names printed for this document only may still change while it waits.
-      ...(stored.signers && { signers: storedStatus === "pending_approval" ? { ...stored.signers, ...cleanSignerNames(payload.signerNames) } : stored.signers }),
+      ...(stored.signers && { signers: stored.signers }),
+      // The name that was typed for this document is part of what was approved.
+      ...(!["draft", "pending_approval"].includes(storedStatus) && { signerNames: stored.signerNames }),
       ...(stored.setRef && { setRef: stored.setRef }),
       ...(stored.payeeAccount && { payeeAccount: stored.payeeAccount }),
       completedAt: stored.completedAt ?? "",
@@ -3630,7 +3650,7 @@ async function saveWorkflowDocument({ rootDir, payload, uploads = [], removedEvi
       vendorId: Object.prototype.hasOwnProperty.call(payload, "vendorId") ? payload.vendorId : (stored.vendorId ?? ""),
       vendorSnapshot: Object.prototype.hasOwnProperty.call(payload, "vendorSnapshot") ? payload.vendorSnapshot : (stored.vendorSnapshot ?? {}),
     };
-    return saveWorkflowDocumentUnlocked({ rootDir, payload: authoritativePayload, uploads, removedEvidenceFiles, existingPayload: stored, vendorResolver });
+    return saveWorkflowDocumentUnlocked({ rootDir, payload: authoritativePayload, uploads, removedEvidenceFiles, existingPayload: stored, vendorResolver, signing });
   });
 }
 
@@ -3704,6 +3724,7 @@ async function transitionWorkflowDocument({ rootDir, documentKind, documentNo, t
     }
     assertDocumentTransition(documentKind, sourceStatus, targetStatus);
     if (targetStatus === "completed") {
+      assertPayerNamed({ ...payload, documentKind });
       const errors = validateStockCostCompletion(payload);
       if (errors.length) throw new Error(errors.join("\n"));
       if (payload.stockCostSettlement) {
@@ -3724,7 +3745,7 @@ async function transitionWorkflowDocument({ rootDir, documentKind, documentNo, t
     payload[stampAt] = changedAt;
     payload[stampBy] = actor || "";
     if (targetStatus === "approved") payload.approverSnapshot = approverSnapshot || undefined;
-    const warnings = targetStatus === "pending_approval" ? await stampSubmission({ rootDir, payload, stored: record.payload, documentKind, now: changedAt, signing }) : [];
+    const warnings = targetStatus === "pending_approval" ? await stampSubmission({ rootDir, payload, documentKind, now: changedAt, signing }) : [];
     if (targetStatus === "draft") {
       payload.rejectedAt = changedAt;
       payload.rejectedBy = actor || "";

@@ -3,6 +3,7 @@
 // reviewer or payer to print and, on a request, the account that gets the money.
 // A later change of the settings never reaches a document that was already sent.
 const { SIGNER_ROLES } = require("./document-approver.logic.js");
+const { canonicalHash } = require("./data-backend.logic.js");
 
 // Written by the server only. A browser must not claim them.
 const SERVER_FIELDS = ["submittedAt", "submittedBy", "signers", "requesterAccount", "setRef", "payeeAccount"];
@@ -33,6 +34,20 @@ function lastSubmittedAt(payload) {
   return payload.submittedAt || [...(Array.isArray(payload.statusHistory) ? payload.statusHistory : [])].reverse()
     .find(entry => ["submitted", "pending_approval"].includes(entry?.toStatus))?.changedAt || "";
 }
+
+// What the server, and not a person, writes on a document. The names printed from the
+// settings and the review are in `signers`; a name typed for one document is an edit.
+const NOT_CONTENT = new Set([...SERVER_FIELDS.filter(name => !["requesterAccount", "payeeAccount"].includes(name)), "status", "statusLabel", "statusHistory", "revisions",
+  "createdAt", "updatedAt", "approvedAt", "approvedBy", "approverSnapshot", "rejectedAt", "rejectedBy", "rejectionReason", "completedAt", "completedBy",
+  "company", "pdfVersion", "sequence", "folderPath", "draftId", "documentKind", "duplicateCheck", "sheetSync", "driveSync", "syncMetadata", "removedEvidence"]);
+function withoutEmpty(value) {
+  if (Array.isArray(value)) return value.map(withoutEmpty);
+  if (!value || typeof value !== "object") return value ?? "";
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, withoutEmpty(item)])
+    .filter(([, item]) => item !== "" && !(typeof item === "object" && !Object.keys(item).length)));
+}
+// The same text means that no person changed the document since it was sent.
+const contentHash = payload => canonicalHash(withoutEmpty(Object.fromEntries(Object.entries(payload).filter(([name]) => !NOT_CONTENT.has(name)))));
 
 // `signerFor(role, kind)` and `accountOf(userId)` read the settings. `accountChange` says
 // whether the requester's account differs from the one of their previous set. A monthly set is
@@ -93,4 +108,10 @@ function assertMatchesSet(payload, documentKind, setRef) {
   if (!setRef.bills.length || problems.length) stop(problems.join("\n") || "ใบเบิกไม่มีรายการบิล");
 }
 
-module.exports = { SERVER_FIELDS, assertMatchesSet, cleanSignerNames, createDocumentSigning, lastSubmittedAt, pickServerFields, roleFor };
+// The voucher of a monthly set is never closed without the name of who pays.
+function assertPayerNamed({ documentKind, setRef, signers }) {
+  if (documentKind === "payment_voucher" && setRef && !signers?.payer?.name)
+    throw Object.assign(new Error(`ยังไม่ได้ตั้ง${SIGNER_ROLES.payer.label} ให้เจ้าของตั้งในหน้าข้อมูลบริษัทก่อน`), { statusCode: 409, code: "SIGNING_SETTINGS_MISSING" });
+}
+
+module.exports = { SERVER_FIELDS, assertMatchesSet, assertPayerNamed, cleanSignerNames, contentHash, createDocumentSigning, lastSubmittedAt, pickServerFields, roleFor };

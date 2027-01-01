@@ -183,6 +183,24 @@ test("a daily request and voucher are sent with a warning, and keep a name typed
   text = pdfText(await voucher.pdfBody());
   for (const part of ["ลงชื่อผู้จ่ายเงิน", "(ผู้จ่าย เฉพาะใบ)", "การเงินเฉพาะใบ", "ผู้ช่วยทดสอบ"]) expect(text).toContain(part);
 
+  // Without the typed name the document uses the settings, which have nobody yet.
+  const sent = (await voucher.detail()).payload;
+  await voucher.reload();
+  await page.locator("#signerName").fill("");
+  await page.locator("#signerPosition").fill("");
+  await voucher.save();
+  await expect(page.locator("#signerWarnings")).toContainText("ยังไม่ได้ตั้งผู้จ่ายเงิน");
+  await voucher.reload();
+  await expect(page.locator("#signerName")).toHaveValue("");
+  await expect(page.locator("#signerStatus")).toContainText("ช่องนี้ในเอกสารจะว่าง");
+  const resent = (await voucher.detail()).payload;
+  expect(resent).toMatchObject({ status: "pending_approval", signers: {} });
+  expect(resent.submittedAt > sent.submittedAt).toBe(true);
+  expect(resent.statusHistory.at(-1)).toMatchObject({ note: "resubmitted", previousSubmittedAt: sent.submittedAt });
+  text = pdfText(await voucher.pdfBody());
+  expect(text).toContain("ลงชื่อผู้จ่ายเงิน");
+  expect(text).not.toContain("เฉพาะใบ");
+
   // The goods receiver and the payee have boxes of their own.
   const receipt = new WorkflowDocumentPage(page, "goods_receipt");
   await receipt.open();

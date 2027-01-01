@@ -428,8 +428,29 @@ test("the names, the account and the review are kept in Supabase, and the full n
   const { reviewedAt } = stored().signers.reviewer;
   expect(reviewedAt).toBeTruthy();
 
+  // Saved without a change it is the same submission. A changed one is sent and reviewed again.
+  const sentAt = stored().submittedAt;
+  const save = async (title) => {
+    await request.open();
+    await expect(owner.locator("#saveStatus")).toContainText("โหลดใบเบิกจ่ายแล้ว");
+    await owner.locator("#requestTitle").fill(title);
+    const saved = owner.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith("/api/expense-requests"));
+    await owner.locator("#saveDraft").click();
+    expect((await saved).ok()).toBe(true);
+  };
+  await save("Cloud signing");
+  expect(stored()).toMatchObject({ submittedAt: sentAt, signers: { reviewer: { reviewedAt } } });
+  await save("Cloud signing changed");
+  expect(stored().submittedAt > sentAt).toBe(true);
+  expect(stored().signers.reviewer.reviewedAt).toBeUndefined();
+  expect(stored().statusHistory.map((entry) => [entry.note, entry.previousSubmittedAt])).toEqual([["submitted", undefined], ["resubmitted", sentAt]]);
+  await accounting.reload();
+  await expect(accounting.locator("#requestTitle")).toHaveValue("Cloud signing changed");
+  await accounting.getByRole("button", { name: "ตรวจแล้ว" }).click();
+  await expect(accounting.locator("#signerStatus")).toContainText("· ตรวจแล้ว ");
+
   await request.approve();
-  expect(stored()).toMatchObject({ signers: { reviewer: { name: REVIEWER.name, reviewedAt } }, requesterAccount: { last4: "1234" } });
+  expect(stored()).toMatchObject({ signers: { reviewer: { name: REVIEWER.name, reviewedAt: expect.any(String) } }, requesterAccount: { last4: "1234" } });
   const text = pdfText(await (await owner.request.get((await request.detail()).pdfFiles[0].url)).body());
   for (const part of [REVIEWER.name, REVIEWER.position, "ลงท้าย 1234"]) expect(text).toContain(part);
   expect(text).not.toContain("0000001234");

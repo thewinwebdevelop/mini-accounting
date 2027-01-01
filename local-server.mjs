@@ -1614,7 +1614,7 @@ async function withSavedEvidence(payload, save) {
 // Fields only the server writes. A browser must not claim them.
 function dropServerFields(payload) {
   const confirmed = payload.confirmedDuplicateIds;
-  for (const name of ["expenseSet", "duplicateCheck", "confirmedDuplicateIds", "removedEvidence", ...SERVER_FIELDS]) delete payload[name];
+  for (const name of ["expenseSet", "duplicateCheck", "confirmedDuplicateIds", "removedEvidence", "statusHistory", ...SERVER_FIELDS]) delete payload[name];
   return Array.isArray(confirmed) ? confirmed.map(String) : [];
 }
 
@@ -2284,7 +2284,7 @@ async function handleWorkflowDocumentSubmission(request, response) {
     const company = await resolveCompanySettings();
     const payload = buildWorkflowDocumentPayload({ ...data, company, ...serverOwnedFields });
     files.push(...await lineWorkflowEvidenceUploads(request,payload,payload.documentKind,files,!existingDocument));
-    const { payload: savedPayload, ...saved } = await saveWorkflowDocument({ rootDir, payload, uploads: files, removedEvidenceFiles, vendorResolver });
+    const { payload: savedPayload, ...saved } = await saveWorkflowDocument({ rootDir, payload, uploads: files, removedEvidenceFiles, vendorResolver, signing: documentSigning });
     const result = await documentDataAdapter.save({
       documentKind: payload.documentKind,
       documentNo: payload.documentNo,

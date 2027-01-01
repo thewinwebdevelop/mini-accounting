@@ -422,11 +422,13 @@ test("O9 HTTP edits preserve pending and approved lifecycle authority while appe
     assert.equal(approvedSaved.status, "approved");
     const stored = await requestJsonOk(baseUrl, `/api/workflow-documents/purchase_order/${created.documentNo}`);
     assert.equal(stored.payload.title, "แก้ไขอนุมัติแล้ว");
-    assert.equal(stored.payload.submittedAt, submitted.submittedAt);
+    // The edit while it waited was a new submission. The one after the approval was not.
+    assert.equal(stored.payload.statusHistory[1].previousSubmittedAt, submitted.submittedAt);
+    assert.equal(stored.payload.submittedAt, stored.payload.statusHistory[1].changedAt);
     assert.equal(stored.payload.submittedBy, "ผู้ส่ง");
     assert.equal(stored.payload.approvedAt, approved.approvedAt);
     assert.equal(stored.payload.approvedBy, "ผู้อนุมัติ");
-    assert.equal(stored.payload.statusHistory.length, 2);
+    assert.equal(stored.payload.statusHistory.length, 3);
     assert.equal(stored.payload.transactionNo, "TXN-2026-09-0001");
     assert.equal(await (await fetch(`${baseUrl}/workflow-documents/purchase_order/${created.documentNo}/raw/evidence_001.txt`)).text(), "original");
     assert.equal(await (await fetch(`${baseUrl}/workflow-documents/purchase_order/${created.documentNo}/raw/evidence_002.txt`)).text(), "appended");
@@ -460,9 +462,11 @@ test("O9 HTTP edits retain lifecycle audit fields for every lightweight kind", a
       const final = await requestJsonOk(baseUrl, "/api/workflow-documents", { method: "POST", body: purchaseOrderFormData({ documentKind, documentNo: created.documentNo, title: `${documentKind} approved edit`, status: "draft", statusHistory: [], submittedAt: "forged", approvedAt: "forged" }) });
       assert.equal(final.status, "approved");
       const stored = await requestJsonOk(baseUrl, `/api/workflow-documents/${documentKind}/${created.documentNo}`);
-      assert.equal(stored.payload.submittedAt, submitted.submittedAt);
+      // The edit while it waited was a new submission. The one after the approval was not.
+    assert.equal(stored.payload.statusHistory[1].previousSubmittedAt, submitted.submittedAt);
+    assert.equal(stored.payload.submittedAt, stored.payload.statusHistory[1].changedAt);
       assert.equal(stored.payload.approvedAt, approved.approvedAt);
-      assert.equal(stored.payload.statusHistory.length, 2);
+      assert.equal(stored.payload.statusHistory.length, 3);
       assert.deepEqual(final.rawFiles.slice().sort(), ["evidence_001.txt", "evidence_002.txt"]);
       const completed = await requestJsonOk(baseUrl, `/api/workflow-documents/${documentKind}/${created.documentNo}/complete`, { method: "POST", body: JSON.stringify({ completedBy: "ผู้ปิด" }) });
       assert.equal(completed.status, "completed");

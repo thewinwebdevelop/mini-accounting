@@ -685,7 +685,7 @@ ${reason}`);
       renderExistingEvidenceFiles(state.existingEvidenceFiles);
     }
     clearSubmittedUploads();
-    if (state.status !== "draft") await refreshSigners().catch(() => {});
+    if (state.status !== "draft") await refreshSigners(result.warnings).catch(() => {});
     setStatus(vendorPresetError || `บันทึกเอกสาร ${state.documentNo} แล้ว\nPDF ${(result.pdfFiles || []).length} ไฟล์`, vendorPresetError ? "error" : "success");
   }
 
