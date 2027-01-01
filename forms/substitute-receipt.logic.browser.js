@@ -792,6 +792,7 @@ window.addEventListener("DOMContentLoaded", async () => {
       status: state.status,
       evidenceFiles: payload.evidenceFiles || receipt.evidenceFiles || {},
     };
+    state.setRef = payload.setRef;
     await companyPositionLoader?.loadInto(form.elements.requesterRole, { selectedValue: payloadWithState.requesterRole || payloadWithState.preparedByRole });
     fillForm(payloadWithState);
     renderLegacyEvidence(payload.evidenceFiles || receipt.evidenceFiles || {}, receipt.rawFiles || []);
@@ -878,7 +879,8 @@ window.addEventListener("DOMContentLoaded", async () => {
     clearStatus();
     const payload = { ...collectPayload(), removedEvidenceFiles: savedRemovals.names() };
     delete payload.draftId;
-    const errors = logic.validateSubstituteReceipt(payload);
+    // Certificates of a monthly set name the evidence of every bill. The server checks them again.
+    const errors = logic.validateSubstituteReceipt({ ...payload, setRef: state.setRef });
     if (errors.length) throw new Error(errors.join("\n"));
 
     const result = await submitReceipt(payload);

@@ -16,6 +16,7 @@
     .menu-group-title { margin: 5px 8px; color: var(--muted); font-size: 11px; font-weight: 900; } .menu-item { display: block; width: 100%; padding: 9px 10px; color: var(--brand-strong); border-radius: 6px; text-decoration: none; font-weight: 800; } .menu-item:hover { background: var(--soft); }
     .page { max-width: 860px; margin: 0 auto; padding: 18px; } .panel { padding: 18px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: var(--shadow); }
     .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; } label { display: grid; gap: 6px; color: var(--brand); font-size: 12px; font-weight: 800; } input, select { width: 100%; min-height: 40px; padding: 9px 10px; color: var(--ink); background: #fff; border: 1px solid #bcccdc; border-radius: 6px; } .hint { grid-column: 1 / -1; margin: -4px 0 0; color: var(--muted); font-size: 12px; }
+    .panel + .panel { margin-top: 14px; } .panel h2 { margin: 0; color: var(--brand-strong); font-size: 16px; } .note { margin: 4px 0 12px; color: var(--muted); font-size: 12px; }
     .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; } .button { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; padding: 9px 13px; border: 1px solid transparent; border-radius: 6px; cursor: pointer; font-weight: 800; text-decoration: none; } .button.primary { color: #fff; background: var(--accent); }
     .message { min-height: 22px; margin-top: 12px; color: var(--muted); font-weight: 800; } .message.error { color: var(--danger); }
     .auth-gate-status { margin: 18px; color: var(--muted); font-weight: 800; text-align: center; }
@@ -49,6 +50,20 @@
       <div class="actions"><button class="button primary" id="save-user-profile-btn" type="submit">บันทึกข้อมูลส่วนตัว</button></div>
       <div class="message" id="userProfileMessage" role="status" aria-live="polite"></div>
     </form>
+  </section>
+  <section class="panel" id="paymentAccountPanel" aria-labelledby="paymentAccountTitle">
+    <h2 id="paymentAccountTitle">บัญชีรับเงินคืน</h2>
+    <p class="note">ใช้กับใบเบิกของคุณที่ส่งขออนุมัติหลังบันทึก ใบเบิกที่ส่งแล้วไม่เปลี่ยน เลขเต็มเห็นได้เฉพาะคุณและผู้มีสิทธิ์จัดทำหรืออนุมัติใบเบิก ใน PDF พิมพ์เฉพาะ 4 ตัวท้าย</p>
+    <form id="paymentAccountForm">
+      <div class="grid">
+        <label for="payment-bank-input">ธนาคาร<input id="payment-bank-input" name="bankName" maxlength="100" required></label>
+        <label for="payment-account-no-input">เลขที่บัญชี<input id="payment-account-no-input" name="accountNo" inputmode="numeric" autocomplete="off" maxlength="25" required></label>
+        <label for="payment-account-name-input">ชื่อบัญชี<input id="payment-account-name-input" name="accountName" maxlength="150" autocomplete="off" required></label>
+      </div>
+      <div class="actions"><button class="button primary" id="save-payment-account-btn" type="submit" disabled>บันทึกบัญชีรับเงิน</button></div>
+      <div class="message" id="paymentAccountMessage" role="status" aria-live="polite"></div>
+    </form>
+    <details id="paymentAccountHistory" hidden><summary>ประวัติการเปลี่ยนบัญชี</summary><ol></ol></details>
   </section></main>
   <script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
   <script src="/line-auth.browser.js" data-line-liff-id="__LINE_LIFF_ID__" data-auth-gate="true"></script>

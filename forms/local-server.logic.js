@@ -36,6 +36,7 @@ const {
   validateGoodsReceiptStock,
   validateStockCostCompletion,
 } = require("./workflow-document.logic.js");
+const { SERVER_FIELDS, assertMatchesSet, cleanSignerNames, lastSubmittedAt, pickServerFields } = require("./document-signing.logic.js");
 const { assertDocumentTransition } = require("./document-lifecycle.logic.js");
 const { bangkokDate } = require("./bangkok-date.logic.js");
 const { canonicalHash } = require("./data-backend.logic.js");
@@ -1272,6 +1273,7 @@ async function buildSubmittedExpenseRequestRecord(rootDir, folderPath) {
     status,
     statusLabel: EXPENSE_NUMBERED_STATUS_LABELS[status] || payload.statusLabel || status,
     requestNo: payload.requestNo,
+    refId: payload.expenseSet?.refId || "",
     requestTitle: getRequestTitleFromFolderPath(resolvedFolderPath, payload.requestNo),
     requesterName: payload.requesterName || "",
     accountingMonth: getAccountingMonthFromRequestNo(payload.requestNo),
@@ -1581,6 +1583,56 @@ async function assertSubstituteReceiptTypeMatchesWorkflowStep(rootDir, payload =
   return expectedReceiptType;
 }
 
+// What a later document repeats from the request of its workflow: in a monthly set the
+// request and its bills, and on a voucher that repays the requester the account to pay.
+async function readRequestRef(rootDir, payload) {
+  if (!payload.transactionNo || payload.documentKind === "expense_request") return {};
+  const request = (await findWorkflowChildDocuments(rootDir, payload.transactionNo)).find((child) => child.documentKind === "expense_request");
+  if (!request) return {};
+  const { requesterAccount, expenseSet } = request;
+  return {
+    ...(requesterAccount && payload.documentKind === "payment_voucher" && payload.payeeName === request.requesterName && {
+      payeeAccount: { bankName: requesterAccount.bankName, accountName: requesterAccount.accountName, last4: requesterAccount.last4 },
+    }),
+    ...(expenseSet && { setRef: {
+      refId: expenseSet.refId || "", requestNo: request.requestNo, requesterName: request.requesterName,
+      businessPurpose: request.businessPurpose, amount: request.totals?.netPayment || "",
+      bills: (request.expenseLines || []).map(({ billId, date, vendor, purpose, billNo, paidAmount, note, attachmentNos }) => ({ billId, date, vendor, purpose, billNo, paidAmount, note, attachmentNos })),
+    } }),
+  };
+}
+
+// Names typed for this document only. A draft may hold half of one.
+function setSignerNames(payload, options) {
+  const names = cleanSignerNames(payload.signerNames, options);
+  if (Object.keys(names).length) payload.signerNames = names;
+  else delete payload.signerNames;
+}
+
+// A draft has no printed names yet.
+function clearSubmission(payload, onServerFields) {
+  for (const field of SERVER_FIELDS) delete payload[field];
+  setSignerNames(payload, { strict: false });
+  onServerFields?.(pickServerFields(payload));
+}
+
+// Writes the date and the printed names of one submission. An edit of a document that
+// still waits keeps its date, but its review has to be pressed again.
+async function stampSubmission({ rootDir, payload, stored = {}, documentKind, now, isEdit = false, signing }) {
+  setSignerNames(payload);
+  delete payload.setRef;
+  delete payload.payeeAccount;
+  Object.assign(payload, await readRequestRef(rootDir, { ...payload, documentKind }));
+  const { setRef } = payload;
+  if (setRef) assertMatchesSet(payload, documentKind, setRef);
+  const { signers = {}, requesterAccount, warnings = [] } = await signing?.({ documentKind, payload, inSet: Boolean(payload.expenseSet || setRef) }) || {};
+  payload.submittedAt = isEdit ? lastSubmittedAt(stored) || now : now;
+  payload.signers = signers;
+  if (requesterAccount) payload.requesterAccount = requesterAccount;
+  else delete payload.requesterAccount;
+  return warnings;
+}
+
 function preserveNumberedServerMetadata(nextPayload, storedPayload, fields) {
   for (const field of fields) {
     if (storedPayload && Object.prototype.hasOwnProperty.call(storedPayload, field)) nextPayload[field] = storedPayload[field];
@@ -1687,7 +1739,7 @@ function assertLegacyDraftWriteId(id, kind) {
   throw createStateError("INVALID_DRAFT_ID", "รหัสแบบร่างไม่ถูกต้อง", 400);
 }
 
-async function saveSubstituteReceiptDraft({ rootDir, payload, uploads = [], removedEvidenceFiles = [], vendorResolver, numberAllocator, companySettingsResolver }) {
+async function saveSubstituteReceiptDraft({ rootDir, payload, uploads = [], removedEvidenceFiles = [], vendorResolver, numberAllocator, companySettingsResolver, onServerFields }) {
   assertLegacyDraftWriteId(payload.draftId, "substitute_receipt");
   getMonthParts(payload.accountingMonth);
   const requestedNo = String(payload.receiptNo || "");
@@ -1730,6 +1782,7 @@ async function saveSubstituteReceiptDraft({ rootDir, payload, uploads = [], remo
     draftPayload.ownerUserId = existing ? String(existingPayload.ownerUserId || "").trim() : String(base.ownerUserId || "").trim();
     if (existingPayload.accountingMonth) draftPayload.accountingMonth = existingPayload.accountingMonth;
     setRemovedEvidence(draftPayload, removedEvidence);
+    clearSubmission(draftPayload, onServerFields);
     const result = await writeNumberedDraftFiles(rootDir, draftPayload, "substitute-receipt.json", preparedUploads.writes);
     return { receiptNo: draftPayload.receiptNo, status: "draft", statusLabel: draftPayload.statusLabel, folderPath: draftPayload.folderPath, absoluteFolderPath: result.absoluteFolderPath, updatedAt: draftPayload.updatedAt, evidenceFiles, removedEvidence, rawFiles: flattenEvidenceFiles(evidenceFiles) };
   };
@@ -1775,7 +1828,7 @@ async function removeOtherRawFiles(rawDir, evidenceFiles) {
   for (const name of await readdir(rawDir)) if (!keep.has(name)) await rm(path.join(rawDir, name), { force: true });
 }
 
-async function saveExpenseDraft({ rootDir, payload, uploads = [], removedEvidenceFiles = [], evidence, fromSet = false, vendorResolver, numberAllocator, companySettingsResolver }) {
+async function saveExpenseDraft({ rootDir, payload, uploads = [], removedEvidenceFiles = [], evidence, fromSet = false, vendorResolver, numberAllocator, companySettingsResolver, onServerFields }) {
   assertLegacyDraftWriteId(payload.draftId, "expense_request");
   getMonthParts(payload.accountingMonth);
   const requestedNo = String(payload.requestNo || "");
@@ -1816,6 +1869,7 @@ async function saveExpenseDraft({ rootDir, payload, uploads = [], removedEvidenc
     preserveNumberedServerMetadata(draftPayload, existingPayload, ["sheetSync", "driveSync", "syncMetadata", "completedAt", "completedBy", "ownerUserId"]);
     draftPayload.ownerUserId = existing ? String(existingPayload.ownerUserId || "").trim() : String(base.ownerUserId || "").trim();
     setRemovedEvidence(draftPayload, removedEvidence);
+    clearSubmission(draftPayload, onServerFields);
     const result = await writeNumberedDraftFiles(rootDir, draftPayload, "submission.json", preparedUploads.writes);
     return { requestNo: draftPayload.requestNo, status: "draft", statusLabel: draftPayload.statusLabel, folderPath: draftPayload.folderPath, absoluteFolderPath: result.absoluteFolderPath, updatedAt: draftPayload.updatedAt, evidenceFiles, removedEvidence, rawFiles: flattenEvidenceFiles(evidenceFiles) };
   };
@@ -2163,12 +2217,14 @@ function numberedSubmissionResult(payload, pdfFiles, rawFiles) {
   };
 }
 
-async function saveExpenseSubmission({ rootDir, payload, uploads = [], removedEvidenceFiles = [], fromSet = false, vendorResolver, numberAllocator, companySettingsResolver }) {
+async function saveExpenseSubmission({ rootDir, payload, uploads = [], removedEvidenceFiles = [], fromSet = false, vendorResolver, numberAllocator, companySettingsResolver, signing, onServerFields }) {
   assertLegacyDraftWriteId(payload.draftId, "expense_request");
   if (payload.requestNo && !EXPENSE_NUMBER_PATTERN.test(String(payload.requestNo))) throw new Error("เลขที่ใบเบิกจ่ายไม่ถูกต้อง");
   if (!payload.requestNo) {
+    // Checked first, so a refused submission does not leave a draft behind.
+    cleanSignerNames(payload.signerNames);
     const draft = await saveExpenseDraft({ rootDir, payload, uploads, vendorResolver, numberAllocator, companySettingsResolver });
-    return saveExpenseSubmission({ rootDir, payload: { requestNo: draft.requestNo }, uploads: [], vendorResolver, numberAllocator, companySettingsResolver });
+    return saveExpenseSubmission({ rootDir, payload: { requestNo: draft.requestNo }, uploads: [], vendorResolver, numberAllocator, companySettingsResolver, signing, onServerFields });
   }
   return withExpenseRequestMutation(rootDir, payload.requestNo, async () => {
     const existing = await loadNumberedExpense(rootDir, payload.requestNo);
@@ -2206,6 +2262,8 @@ async function saveExpenseSubmission({ rootDir, payload, uploads = [], removedEv
     setRemovedEvidence(nextPayload, removedEvidence);
     const validationErrors = validateExpenseRequest({ ...nextPayload, accountingMonth, evidenceFiles });
     if (validationErrors.length) throw new Error(validationErrors.join(", "));
+    const warnings = await stampSubmission({ rootDir, payload: nextPayload, stored, documentKind: "expense_request", now, isEdit: isPendingEdit, signing });
+    onServerFields?.(pickServerFields(nextPayload));
     const absoluteFolderPath = assertPathWithinDirectory(rootDir, path.join(rootDir, existing.folderPath), "ที่อยู่โฟลเดอร์เอกสารไม่ถูกต้อง");
     const rawDir = path.join(absoluteFolderPath, "raw");
     await mkdir(rawDir, { recursive: true });
@@ -2231,16 +2289,16 @@ async function saveExpenseSubmission({ rootDir, payload, uploads = [], removedEv
     await writeFile(path.join(workingMdDir, "submission.md"), formatPayloadMarkdown(nextPayload), "utf8");
     const pdfFiles = await generateExpensePdfs({ payloadPath: dataPath, outputDir: pdfDir, rawDir });
     const rawFiles = await listRawFiles(rootDir, existing.folderPath);
-    return numberedSubmissionResult({ ...nextPayload, __rootDir: rootDir }, pdfFiles, rawFiles);
+    return { ...numberedSubmissionResult({ ...nextPayload, __rootDir: rootDir }, pdfFiles, rawFiles), ...(warnings.length && { warnings }) };
   });
 }
 
-async function saveSubstituteReceiptSubmission({ rootDir, payload, uploads = [], removedEvidenceFiles = [], createStockMovements = true, vendorResolver, numberAllocator, companySettingsResolver }) {
+async function saveSubstituteReceiptSubmission({ rootDir, payload, uploads = [], removedEvidenceFiles = [], createStockMovements = true, vendorResolver, numberAllocator, companySettingsResolver, signing, onServerFields }) {
   assertLegacyDraftWriteId(payload.draftId, "substitute_receipt");
   if (payload.receiptNo && !SUBSTITUTE_RECEIPT_NUMBER_PATTERN.test(String(payload.receiptNo))) throw new Error("เลขที่ใบรับรองแทนใบเสร็จไม่ถูกต้อง");
   if (!payload.receiptNo) {
     const draft = await saveSubstituteReceiptDraft({ rootDir, payload, uploads, vendorResolver, numberAllocator, companySettingsResolver });
-    return saveSubstituteReceiptSubmission({ rootDir, payload: { receiptNo: draft.receiptNo }, uploads: [], createStockMovements, vendorResolver, numberAllocator, companySettingsResolver });
+    return saveSubstituteReceiptSubmission({ rootDir, payload: { receiptNo: draft.receiptNo }, uploads: [], createStockMovements, vendorResolver, numberAllocator, companySettingsResolver, signing, onServerFields });
   }
   return withSubstituteReceiptMutation(rootDir, payload.receiptNo, async () => {
     const existing = await loadNumberedReceipt(rootDir, payload.receiptNo);
@@ -2281,8 +2339,10 @@ async function saveSubstituteReceiptSubmission({ rootDir, payload, uploads = [],
     preserveNumberedServerMetadata(nextPayload, stored, ["sheetSync", "driveSync", "syncMetadata", "submittedAt", "submittedBy", "approvedAt", "approvedBy", "stockReceipt", "revisions", "completedAt", "completedBy", "ownerUserId"]);
     nextPayload.ownerUserId = String(stored.ownerUserId || "").trim();
     setRemovedEvidence(nextPayload, removedEvidence);
+    const warnings = await stampSubmission({ rootDir, payload: nextPayload, stored, documentKind: "substitute_receipt", now, isEdit: isPendingEdit, signing });
     const errors = validateSubstituteReceipt(nextPayload);
     if (errors.length) throw new Error(errors.join(", "));
+    onServerFields?.(pickServerFields(nextPayload));
     const absoluteFolderPath = assertPathWithinDirectory(rootDir, path.join(rootDir, existing.folderPath), "ที่อยู่โฟลเดอร์เอกสารไม่ถูกต้อง");
     const rawDir = path.join(absoluteFolderPath, "raw");
     await mkdir(rawDir, { recursive: true });
@@ -2303,7 +2363,7 @@ async function saveSubstituteReceiptSubmission({ rootDir, payload, uploads = [],
     await writeFile(path.join(workingMdDir, "substitute-receipt.md"), formatSubstituteReceiptMarkdown(nextPayload), "utf8");
     const pdfFiles = await generateSubstituteReceiptPdfs({ payloadPath: dataPath, outputDir: pdfDir, rawDir });
     const rawFiles = await listSubstituteReceiptRawFiles(rootDir, existing.folderPath, existing.receiptNo);
-    return numberedSubmissionResult({ ...nextPayload, __rootDir: rootDir }, pdfFiles, rawFiles);
+    return { ...numberedSubmissionResult({ ...nextPayload, __rootDir: rootDir }, pdfFiles, rawFiles), ...(warnings.length && { warnings }) };
   });
 }
 
@@ -2673,6 +2733,26 @@ async function approveExpenseRequest({
   };
 }
 
+// Records who checked the request and when. It changes neither the content nor the PDF;
+// the date is printed when the request is approved.
+async function reviewExpenseRequest({ rootDir, requestNo, userId = "", reviewedBy = "", now = () => new Date().toISOString() }) {
+  return withExpenseRequestMutation(rootDir, requestNo, async () => {
+    const request = await getSubmittedExpenseRequest(rootDir, requestNo);
+    const payload = { ...request.payload, folderPath: request.folderPath };
+    await assertWorkflowMutationAllowed(rootDir, payload.transactionNo);
+    const reviewer = payload.signers?.reviewer;
+    if (!reviewer?.userId || reviewer.userId !== String(userId)) throw createStateError("AUTH_FORBIDDEN", "บัญชีนี้ไม่ใช่ผู้ตรวจของใบเบิกนี้", 403);
+    if (normalizeExpenseRequestStatus(payload.status) !== "pending_approval") throw createStateError("DOCUMENT_NOT_PENDING", "กดตรวจแล้วได้เฉพาะใบเบิกที่รอตรวจอนุมัติ", 409);
+    if (!reviewer.reviewedAt) {
+      payload.signers = { ...payload.signers, reviewer: { ...reviewer, reviewedAt: now(), reviewedBy } };
+      await withWorkflowMutationGate(rootDir, payload.transactionNo, async () => {
+        await writeFile(path.join(rootDir, payload.folderPath, "data", "submission.json"), `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+      });
+    }
+    return { requestNo, status: payload.status, signers: payload.signers, pdfFiles: request.pdfFiles };
+  });
+}
+
 async function approveSubstituteReceipt({
   rootDir,
   receiptNo,
@@ -2738,6 +2818,7 @@ async function rejectExpenseRequest({
   payload.rejectedAt = rejectedAt;
   payload.rejectedBy = rejectedBy || "";
   payload.rejectionReason = rejectionReason;
+  clearSubmission(payload);
   await assertWorkflowMutationAllowed(rootDir, payload.transactionNo);
   const { pdfFiles } = await withWorkflowMutationGate(rootDir, payload.transactionNo, async () => {
     await assertWorkflowMutationAllowed(rootDir, payload.transactionNo);
@@ -2776,6 +2857,7 @@ async function rejectSubstituteReceipt({
   payload.rejectedAt = rejectedAt;
   payload.rejectedBy = rejectedBy || "";
   payload.rejectionReason = rejectionReason;
+  clearSubmission(payload);
   await assertWorkflowMutationAllowed(rootDir, payload.transactionNo);
   const { pdfFiles } = await withWorkflowMutationGate(rootDir, payload.transactionNo, async () => {
     await assertWorkflowMutationAllowed(rootDir, payload.transactionNo);
@@ -3431,6 +3513,7 @@ async function saveWorkflowDocumentUnlocked({ rootDir, payload, uploads = [], re
     rawFiles: rawFiles.length || removedEvidence.length ? rawFiles : payload.rawFiles ?? [],
   };
   setRemovedEvidence(finalPayload, removedEvidence);
+  setSignerNames(finalPayload, { strict: false });
 
   // Defense in depth: folderPath is meant to be server-derived (fresh for a new
   // document, carried forward from the stored record for an edit — see
@@ -3510,6 +3593,7 @@ async function saveWorkflowDocument({ rootDir, payload, uploads = [], removedEvi
     const storedStatus = stored.status || "draft";
     if (storedStatus === "completed") throw new Error(WORKFLOW_DOCUMENT_COMPLETED_GUARD_MESSAGE);
     if ((payload.status || "draft") !== storedStatus) throw new Error(WORKFLOW_DOCUMENT_STALE_GUARD_MESSAGE);
+    if (storedStatus === "pending_approval" && stored.setRef) assertMatchesSet(payload, record.documentKind, stored.setRef);
     if (stored.stockCostSettlement && !payload.stockCostSettlement) {
       throw new Error("ใบสำคัญจ่ายนี้ใช้การชำระค่าสต๊อกเดิมแล้ว กรุณาเปิดเอกสารใหม่ก่อนบันทึก");
     }
@@ -3530,6 +3614,10 @@ async function saveWorkflowDocument({ rootDir, payload, uploads = [], removedEvi
       approvedAt: stored.approvedAt ?? "",
       approvedBy: stored.approvedBy ?? "",
       approverSnapshot: stored.approverSnapshot,
+      // Names printed for this document only may still change while it waits.
+      ...(stored.signers && { signers: storedStatus === "pending_approval" ? { ...stored.signers, ...cleanSignerNames(payload.signerNames) } : stored.signers }),
+      ...(stored.setRef && { setRef: stored.setRef }),
+      ...(stored.payeeAccount && { payeeAccount: stored.payeeAccount }),
       completedAt: stored.completedAt ?? "",
       completedBy: stored.completedBy ?? "",
       createdAt: stored.createdAt ?? "",
@@ -3604,7 +3692,7 @@ async function receiveGoodsReceiptStock({ rootDir, payload, inventoryCloudReposi
   return movements;
 }
 
-async function transitionWorkflowDocument({ rootDir, documentKind, documentNo, targetStatus, stampAt, stampBy, actor = "", historyNote, reason = "", audit = {}, now, inventoryCloudRepository = null, approverSnapshot = null }) {
+async function transitionWorkflowDocument({ rootDir, documentKind, documentNo, targetStatus, stampAt, stampBy, actor = "", historyNote, reason = "", audit = {}, now, inventoryCloudRepository = null, approverSnapshot = null, signing }) {
   return withWorkflowDocumentMutation(rootDir, documentKind, documentNo, async () => {
     const record = await getWorkflowDocument(rootDir, documentKind, documentNo);
     if (!record) throw new Error("ไม่พบเอกสาร");
@@ -3636,10 +3724,12 @@ async function transitionWorkflowDocument({ rootDir, documentKind, documentNo, t
     payload[stampAt] = changedAt;
     payload[stampBy] = actor || "";
     if (targetStatus === "approved") payload.approverSnapshot = approverSnapshot || undefined;
+    const warnings = targetStatus === "pending_approval" ? await stampSubmission({ rootDir, payload, stored: record.payload, documentKind, now: changedAt, signing }) : [];
     if (targetStatus === "draft") {
       payload.rejectedAt = changedAt;
       payload.rejectedBy = actor || "";
       payload.rejectionReason = reason;
+      clearSubmission(payload);
     }
     payload.statusHistory = [...(Array.isArray(payload.statusHistory) ? payload.statusHistory : []), {
       ...audit, fromStatus: sourceStatus, toStatus: targetStatus, changedAt, note: historyNote, actor: actor || "",
@@ -3666,7 +3756,7 @@ async function transitionWorkflowDocument({ rootDir, documentKind, documentNo, t
       }
       return writeWorkflowDocumentFiles(rootDir, payload, { beforeCommit });
     });
-    return { ...workflowDocumentTransitionResult(payload, pdfFiles), ...(stockMovements ? { stockMovements } : {}) };
+    return { ...workflowDocumentTransitionResult(payload, pdfFiles), ...(stockMovements ? { stockMovements } : {}), ...(warnings.length && { warnings }) };
   });
 }
 
@@ -3685,8 +3775,8 @@ function workflowDocumentTransitionResult(payload, pdfFiles) {
   };
 }
 
-async function submitWorkflowDocument({ rootDir, documentKind, documentNo, submittedBy = "", now = () => new Date().toISOString() }) {
-  return transitionWorkflowDocument({ rootDir, documentKind, documentNo, targetStatus: "pending_approval", stampAt: "submittedAt", stampBy: "submittedBy", actor: submittedBy, historyNote: "submitted", now });
+async function submitWorkflowDocument({ rootDir, documentKind, documentNo, submittedBy = "", signing, now = () => new Date().toISOString() }) {
+  return transitionWorkflowDocument({ rootDir, documentKind, documentNo, targetStatus: "pending_approval", stampAt: "submittedAt", stampBy: "submittedBy", actor: submittedBy, historyNote: "submitted", signing, now });
 }
 
 async function approveWorkflowDocument({ rootDir, documentKind, documentNo, approvedBy = "", approverSnapshot = null, audit = {}, now = () => new Date().toISOString() }) {
@@ -5887,6 +5977,7 @@ module.exports = {
   normalizeExpensePayloadForWrite,
   normalizeSubstituteReceiptPayloadForWrite,
   approveExpenseRequest,
+  reviewExpenseRequest,
   approveSubstituteReceipt,
   approveWorkflowDocument,
   assertPathWithinDirectory,

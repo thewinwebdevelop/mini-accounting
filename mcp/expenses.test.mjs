@@ -648,7 +648,10 @@ test("every expense template runs step by step to completion without touching Go
       assert.equal(answer.bad,false,JSON.stringify(answer));
       assert.deepEqual([doc.documentKind,doc.status,doc.step,doc.totalSteps,doc.canApprove,doc.netPayment,answer.nextAction],
         [kind,"pending_approval",i+1,expected.length,true,"107.00","ask_owner_approval"],JSON.stringify(answer));
-      assert.equal(doc.warnings,undefined);
+      // Nothing is set up here: a single bill still goes on, and says what will be blank.
+      const unset={expense_request:[/ผู้ตรวจเอกสารบัญชี/,/บัญชีรับเงิน/],payment_voucher:[/ผู้จ่ายเงิน/]}[kind] || [];
+      assert.equal(doc.warnings?.length || 0,unset.length,JSON.stringify(doc.warnings));
+      unset.forEach((pattern,at)=>assert.match(doc.warnings[at],pattern));
       assert.equal(doc.pdfFiles.filter(x=>x.sendToOwner).length,1);
       for (const pdf of doc.pdfFiles) {
         const bytes=await readFile(pdf.path);
@@ -694,8 +697,18 @@ test("every expense template runs step by step to completion without touching Go
       answer=await call("expense_approve_step",approveArgs(d.batchId,doc));
       assert.equal(answer.continueError,undefined,answer.continueError);
       assert.equal(answer.approved.status,"completed");
-      // Completing renders the file again, but the pages stay exactly as reviewed.
-      assert.deepEqual(pdfPages(join(folder,"pdf")),reviewed);
+      // Completing renders the file again. The approval date fills its blank, and everything else stays as reviewed.
+      const today=new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Bangkok"}).format(new Date());
+      const approved=pdfPages(join(folder,"pdf"));
+      assert.deepEqual(Object.keys(approved),Object.keys(reviewed));
+      let dated=0;
+      for (const [name,pages] of Object.entries(approved)) for (const [n,[text,...rest]] of pages.entries()) {
+        const undated=text.replace(/(ลงชื่อผู้อนุมัติ\n *วันที่ )(\S+)/g,(all,label,day)=>{ assert.equal(day,today); return `${label}........../........../..........`; });
+        assert.equal(undated,reviewed[name][n][0],name);
+        if (undated===text) assert.deepEqual(rest,reviewed[name][n].slice(1),name);
+        else dated++;
+      }
+      if (kind==="expense_request") assert.ok(dated>0);
     }
     assert.equal(answer.document,undefined);
     assert.equal(answer.workflowStatus,"completed");

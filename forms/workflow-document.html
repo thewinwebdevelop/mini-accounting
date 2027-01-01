@@ -137,7 +137,7 @@
       grid-column: 1 / -1;
     }
 
-    #stockCostOption[hidden], #stockCostPayee[hidden], #receivedDateField[hidden], #goodsReceiptNotice[hidden] { display: none; }
+    #stockCostOption[hidden], #stockCostPayee[hidden], .field[hidden], #goodsReceiptNotice[hidden] { display: none; }
 
     .stock-sku-field[hidden] {
       display: none !important;
@@ -550,6 +550,14 @@
               <label for="receivedDate">วันที่รับสินค้าจริง</label>
               <input id="receivedDate" name="receivedDate" type="date">
             </div>
+            <div class="field span-4" data-receiver-field hidden>
+              <label for="receiverName">ผู้รับสินค้า</label>
+              <input id="receiverName" name="receiverName" maxlength="100">
+            </div>
+            <div class="field span-4" data-receiver-field hidden>
+              <label for="receiverPosition">ตำแหน่งผู้รับสินค้า</label>
+              <input id="receiverPosition" name="receiverPosition" maxlength="100" list="companyPositions">
+            </div>
             <p id="goodsReceiptNotice" class="hint field span-12" hidden></p>
           </div>
         </div>
@@ -565,6 +573,11 @@
               <label for="requesterName">ผู้ขอ/ผู้จัดทำ</label>
               <input id="requesterName" name="requesterName">
               <span class="field-badge" data-badge-for="requesterName" hidden></span>
+            </div>
+            <div class="field span-6">
+              <label for="requesterRole">ตำแหน่งผู้ขอ/ผู้จัดทำ</label>
+              <input id="requesterRole" name="requesterRole" maxlength="100" list="companyPositions">
+              <datalist id="companyPositions"></datalist>
             </div>
             <div class="field span-12">
               <label for="vendorPresetSelect">เลือกผู้ขายที่บันทึกไว้</label>
@@ -602,6 +615,7 @@
               <span class="field-badge" data-badge-for="businessPurpose" hidden></span>
             </div>
           </div>
+          <div id="documentSigners" hidden></div>
         </div>
       </section>
 
@@ -802,6 +816,7 @@
   <script src="./file-picker.browser.js"></script>
   <script src="./workflow-return-link.browser.js"></script>
   <script src="./user-profile-autofill.browser.js"></script>
+  <script src="./document-signers.browser.js"></script>
   <script>
     (function () {
       var params = new URLSearchParams(location.search);

@@ -111,7 +111,7 @@
     }
 
     label { color: var(--brand); font-size: 12px; font-weight: 800; }
-    select {
+    select, #searchText {
       min-height: 38px;
       padding: 8px 10px;
       border: 1px solid #bcccdc;
@@ -313,6 +313,8 @@
           <option value="submitted">บันทึกแล้ว</option>
           <option value="approved">อนุมัติแล้ว</option>
         </select>
+        <label for="searchText">ค้นหา</label>
+        <input id="searchText" type="search" placeholder="เลขเอกสาร Ref ID รายการ หรือผู้ขอ" autocomplete="off">
         <span class="muted" id="listStatus">กำลังโหลดรายการ...</span>
       </div>
       <a class="button primary" href="/expense-request">สร้างใบเบิกจ่ายใหม่</a>
@@ -359,6 +361,7 @@
   <script>
     const requestTableBody = document.querySelector("#requestTableBody");
     const statusFilter = document.querySelector("#statusFilter");
+    const searchText = document.querySelector("#searchText");
     const listStatus = document.querySelector("#listStatus");
     const emptyState = document.querySelector("#emptyState");
     const errorState = document.querySelector("#errorState");
@@ -483,9 +486,14 @@
       return `<div class="actions">${approveButton}${completeButton}${editTarget}${pdfTarget}${rawTarget}${driveTarget}${sheetTarget}${syncButton}${drivePath}</div>`;
     }
 
+    // Local records carry the Ref ID itself, cloud records the set it belongs to.
+    const refIdOf = (request) => request.refId || request.expenseSet?.refId || "";
+
     function render() {
       const filter = statusFilter.value;
-      const requests = allRequests.filter((request) => filter === "all" || request.status === filter);
+      const term = searchText.value.trim().toLowerCase();
+      const requests = allRequests.filter((request) => (filter === "all" || request.status === filter)
+        && [request.requestNo, refIdOf(request), request.requestTitle, request.requesterName, request.transactionNo].join(" ").toLowerCase().includes(term));
       requestTableBody.innerHTML = "";
       emptyState.hidden = requests.length > 0;
       errorState.hidden = true;
@@ -495,7 +503,7 @@
         const row = document.createElement("tr");
         row.innerHTML = `
           <td><span class="mobile-label">สถานะ</span>${statusHtml(request)}</td>
-          <td><span class="mobile-label">เลข/เดือน</span>${escapeHtml(request.requestNo || request.accountingMonth || "-")}</td>
+          <td><span class="mobile-label">เลข/เดือน</span>${escapeHtml(request.requestNo || request.accountingMonth || "-")}${refIdOf(request) ? `<div class="muted">Ref ${escapeHtml(refIdOf(request))}</div>` : ""}</td>
           <td>
             <span class="mobile-label">รายการ</span>
             <div class="title">${escapeHtml(request.requestTitle || "ยังไม่ได้ตั้งชื่อ")}</div>
@@ -660,6 +668,7 @@
       statusFilter.value = initialStatus;
     }
     statusFilter.addEventListener("change", render);
+    searchText.addEventListener("input", render);
     requestTableBody.addEventListener("click", (event) => {
       const button = event.target.closest("[data-sync-drive]");
       if (button) {

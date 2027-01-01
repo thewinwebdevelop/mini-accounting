@@ -214,12 +214,12 @@ test("workflow document shell provides the generic document form", async () => {
   assert.match(html, /src="\.\/user-profile-autofill\.browser\.js"/);
 });
 
-test("workflow new-document path autofills requester name without a position field", async () => {
+test("workflow new-document path autofills the requester name and position", async () => {
   const browserLogic = await readFile(browserLogicPath, "utf8");
   assert.match(browserLogic, /SweetHouseUserProfileAutofill\?\.loadProfile\(fetch\)/);
   assert.match(browserLogic, /isNewDocument: true/);
   assert.match(browserLogic, /nameField: form\.elements\.requesterName/);
-  assert.doesNotMatch(browserLogic, /positionField: form\.elements\.requesterRole/);
+  assert.match(browserLogic, /positionField: form\.elements\.requesterRole/);
 });
 
 test("workflow document line items render as collapsible details with live summaries", async () => {

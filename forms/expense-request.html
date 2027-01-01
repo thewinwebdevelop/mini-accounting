@@ -160,6 +160,7 @@
 
     .form-stack {
       display: grid;
+      grid-template-columns: minmax(0, 1fr);
       gap: 12px;
     }
 
@@ -619,6 +620,7 @@
       width: fit-content;
     }
 
+    .field[hidden],
     .field-badge[hidden] {
       display: none;
     }
@@ -795,7 +797,7 @@
 
     @media (max-width: 1060px) {
       .layout {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
       }
 
       .summary-panel {
@@ -984,6 +986,7 @@
                 <span class="field-badge" data-badge-for="businessPurpose" hidden></span>
               </div>
             </div>
+            <div id="documentSigners"></div>
           </div>
         </section>
 
@@ -1112,6 +1115,7 @@
     <div class="bottom-action-bar">
       <button class="button secondary" type="button" id="saveDraft">บันทึกแบบร่าง</button>
       <button class="button primary" type="button" id="submitRequest">บันทึกใบเบิกจ่าย</button>
+      <button class="button secondary" type="button" id="reviewRequest" hidden>ตรวจแล้ว</button>
       <button class="button primary" type="button" id="approveRequest" hidden>อนุมัติ</button>
       <button class="button primary" type="button" id="completeRequest" hidden>เสร็จสิ้นเอกสาร</button>
     </div>
@@ -1203,6 +1207,7 @@
   <script src="./workflow-review-modal.browser.js"></script>
   <script src="./file-picker.browser.js"></script>
   <script src="./expense-duplicate.browser.js"></script>
+  <script src="./document-signers.browser.js"></script>
   <script>
   window.addEventListener("DOMContentLoaded", async () => {
     const authReady = window.SweetHouseAuth?.ready;
@@ -1326,6 +1331,9 @@
     let expenseSet = null;
     let mutationInFlight = false;
     let currentStatus = "draft";
+    const signers = window.DocumentSigners?.mount(document.querySelector("#documentSigners"), "reviewer");
+    let loadedPayload = {};
+    let currentUserId = "";
     let stockSkus = [];
     const moneyIds = {
       amountBeforeVat: document.querySelector("#sumBeforeVat"),
@@ -1403,7 +1411,7 @@
       if (!expenseSet) return;
       const lines = payload.expenseLines || [];
       const cells = (line) => [line.date, line.category, line.purpose || line.description, line.vendor, line.billNo];
-      bills.innerHTML = `<p class="hint">ชุดหลายบิล ${lines.length} บิล แก้บิลและไฟล์ผ่านผู้ช่วยบัญชี (MCP) เท่านั้น หน้านี้ใช้ตรวจและอนุมัติ</p>
+      bills.innerHTML = `<p class="hint">${expenseSet.refId ? `Ref ID ${escapeHtml(expenseSet.refId)} · ` : ""}ชุดหลายบิล ${lines.length} บิล แก้บิลและไฟล์ผ่านผู้ช่วยบัญชี (MCP) เท่านั้น หน้านี้ใช้ตรวจและอนุมัติ</p>
         <table><thead><tr><th>ลำดับ</th><th>วันที่</th><th>หมวด</th><th>จุดประสงค์</th><th>ผู้ขาย</th><th>เลขบิล</th><th class="amount">ยอดจ่าย</th><th>หมายเหตุ</th><th>ไฟล์แนบ</th></tr></thead>
         <tbody>${lines.map((line, index) => `<tr><td>${index + 1}</td>${cells(line).map((value) => `<td>${escapeHtml(value || "-")}</td>`).join("")}<td class="amount">${escapeHtml(line.paidAmount || "-")}</td><td>${escapeHtml(line.note || "-")}</td><td>${escapeHtml((line.attachmentNos || []).join(", ") || "-")}</td></tr>`).join("")}</tbody></table>
         <p>${(expenseSet.categoryTotals || []).map((row) => `${escapeHtml(row.category)} ${escapeHtml(row.billCount)} บิล ${escapeHtml(row.amount)} บาท`).join(" · ")}</p>`;
@@ -1588,6 +1596,7 @@
         transactionNo: fields.transactionNo.value,
         workflowTemplateId: fields.workflowTemplateId.value,
         workflowStepId: fields.workflowStepId.value,
+        signerNames: signers?.collect() || {},
         expenseLines,
         evidenceFiles: collectEvidenceFiles(),
       };
@@ -1706,6 +1715,9 @@
       document.querySelector("#submitRequest").hidden = legacyReadOnly || !!expenseSet || currentStatus !== "draft";
       const approveButton = document.querySelector("#approveRequest");
       const completeButton = document.querySelector("#completeRequest");
+      const reviewButton = document.querySelector("#reviewRequest");
+      reviewButton.disabled = mutationInFlight;
+      reviewButton.hidden = legacyReadOnly || !signers?.canReview(loadedPayload, currentStatus, currentUserId);
       if (approveButton) {
         approveButton.disabled = legacyReadOnly || mutationInFlight || currentStatus !== "pending_approval";
         approveButton.hidden = legacyReadOnly || currentStatus !== "pending_approval";
@@ -1865,6 +1877,8 @@
         savedEvidenceFileState[key] = request.evidenceFiles?.[key] ?? [];
       }
       renderExpenseSet(payload);
+      loadedPayload = payload;
+      signers?.load(payload, currentStatus);
       uploadCards.forEach(renderUploadCard);
       window.ExpenseDuplicate?.renderNotice(form, payload.duplicateCheck);
       await updateNextRequestNo();
@@ -1942,6 +1956,7 @@
       // The detail reload updates the status panel; restore the preset result
       // afterward so a failed optional vendor save remains visible.
       setSaveStatus(vendorPresetError || `${isPendingEdit ? "บันทึกการแก้ไขแล้ว" : "บันทึกแบบร่างแล้ว"}: ${currentRequestNo}`, vendorPresetError ? "error" : "success");
+      signers?.warn(result.warnings);
     }
 
     async function submitRequest() {
@@ -1991,6 +2006,7 @@
       output.value = JSON.stringify(result, null, 2);
       try { await loadSubmittedRequest(currentRequestNo); showReloadSavedRequest(false); } catch (error) { showReloadSavedRequest(true); setSaveStatus("บันทึกสำเร็จแต่โหลดรายละเอียดไม่สำเร็จ; กดโหลดซ้ำ", "error"); return; }
       setSaveStatus(vendorPresetError || `ส่งตรวจอนุมัติแล้ว: ${result.requestNo} - สร้าง PDF ${pdfCount} ไฟล์`, vendorPresetError ? "error" : "success");
+      signers?.warn(result.warnings);
       updatePreview();
     }
 
@@ -2018,6 +2034,21 @@
       currentStatus = "approved";
       setReadOnlyMode(false);
       setSaveStatus(`อนุมัติใบเบิกจ่ายแล้ว: ${currentRequestNo}`, "success");
+    }
+
+    // The linked reviewer says the papers were checked. It gives no right to approve.
+    async function reviewRequest() {
+      if (!currentRequestNo) return;
+      const response = await fetch(`/api/expense-requests/${encodeURIComponent(currentRequestNo)}/review`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "บันทึกการตรวจไม่สำเร็จ");
+      adoptLifecycleResult(result, "pending_approval");
+      await loadSubmittedRequest(currentRequestNo);
+      setSaveStatus(`บันทึกว่าตรวจแล้ว: ${currentRequestNo}`, "success");
     }
 
     async function completeRequest() {
@@ -2095,6 +2126,7 @@
     document.querySelector("#copyJson").addEventListener("click", () => copyOutput("json"));
     document.querySelector("#saveDraft").addEventListener("click", () => runMutation(saveDraft).catch((error) => setSaveStatus(error.message, "error")));
     document.querySelector("#submitRequest").addEventListener("click", () => openReview("submit"));
+    document.querySelector("#reviewRequest").addEventListener("click", () => runMutation(reviewRequest, { allowedStatuses: ["pending_approval"] }).catch((error) => setSaveStatus(error.message, "error")));
     document.querySelector("#approveRequest").addEventListener("click", () => openReview("approve"));
     document.querySelector("#completeRequest").addEventListener("click", () => runMutation(completeRequest, { allowedStatuses: ["approved"] }).catch((error) => setSaveStatus(error.message, "error")));
     reloadSavedRequestButton?.addEventListener("click", reloadSavedRequest);
@@ -2108,6 +2140,8 @@
       currentFolderPath = "";
       currentCreatedAt = "";
       form.reset();
+      loadedPayload = {};
+      signers?.load();
       setDateDefaults();
       lineItems.innerHTML = "";
       for (const key of Object.keys(uploadedFileState)) {
@@ -2157,6 +2191,10 @@
 
     applyWorkflowHiddenFields();
     applyWorkflowReturnLink();
+    window.DocumentSigners?.currentUserId().then((userId) => {
+      currentUserId = userId;
+      setReadOnlyMode(legacyReadOnly);
+    });
 
     setDateDefaults();
     await companyPositionLoader?.loadInto(form.elements.requesterRole);

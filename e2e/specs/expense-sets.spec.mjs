@@ -1,5 +1,6 @@
 import { expect } from "@playwright/test";
 import { test } from "../fixtures/playwright.fixture.mjs";
+import { configureSigning } from "../fixtures/signing.fixture.mjs";
 import { ExpenseRequestPage } from "../pages/expense-request.page.mjs";
 import { SubstituteReceiptPage } from "../pages/substitute-receipt.page.mjs";
 import { WorkflowDocumentPage } from "../pages/workflow-document.page.mjs";
@@ -171,6 +172,7 @@ test("a set shows its bills read-only, can be sent back, corrected and submitted
   const bill = (number, more = {}) => ({ documentNo: `SET-${number}`, vendorName: `ร้านชุด ${number}`, expenseDate: `2026-09-0${number}`, category: "ค่าส่ง/ขนส่ง", purpose: `ส่งของ ${number}`, amountBeforeVat: "100.00", vatAmount: "7.00", paidAmount: "107.00", ...more });
   const save = (batchId, number, more) => ok({ action: "set_save_bill", batchId, billId: String(number), bill: bill(number, more), files: [{ name: `set-${number}.png`, dataBase64: Buffer.concat([png, Buffer.from(String(number))]).toString("base64"), evidenceType: "receipt" }] });
 
+  await configureSigning(page, localApp.baseUrl);
   const made = await ok({ action: "set_create", templateId: "director_expense_transfer", title: "งวดทดสอบ", accountingMonth: "2026-09", businessPurpose: "ค่าใช้จ่ายประจำเดือน", requesterName: "Owner" });
   const { batchId } = made;
   await save(batchId, 5);

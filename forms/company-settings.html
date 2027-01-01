@@ -274,6 +274,29 @@
       <div class="message" id="approverMessage" role="status"></div>
     </section>
 
+    <section class="panel" id="signerPanel" aria-labelledby="signerTitle" hidden>
+      <h2 id="signerTitle">ผู้ตรวจเอกสารและผู้จ่ายเงิน</h2>
+      <p class="hint">ชื่อและตำแหน่งในส่วนนี้ใช้พิมพ์ในช่องผู้ตรวจของใบเบิกและช่องผู้จ่ายเงินของใบสำคัญจ่าย ไม่ได้ให้สิทธิ์อนุมัติ เอกสารที่ส่งอนุมัติแล้วไม่เปลี่ยนตามการแก้ไขในหน้านี้</p>
+      <div id="signerList"></div>
+      <form id="signerForm">
+        <h3 id="signerFormTitle">เพิ่มผู้ตรวจหรือผู้จ่ายเงิน</h3>
+        <div class="grid">
+          <label class="span-2">หน้าที่<select name="role" required></select></label>
+          <label>ชื่อ-นามสกุลที่พิมพ์ในเอกสาร<input name="name" maxlength="100" required autocomplete="off"></label>
+          <label>ตำแหน่งที่พิมพ์ในเอกสาร<input name="position" maxlength="100" required autocomplete="off" list="positionOptions"></label>
+          <label class="span-2">บัญชีผู้ใช้ที่ผูก<select name="userId" required></select></label>
+          <fieldset class="span-2"><legend>ประเภทเอกสาร</legend><div id="signerKinds"></div></fieldset>
+          <label>วันที่เริ่ม<input name="startDate" type="date" required></label>
+          <label>วันที่สิ้นสุด (เว้นว่างได้)<input name="endDate" type="date"></label>
+        </div>
+        <div class="actions">
+          <button class="button primary" type="submit">บันทึกชื่อในเอกสาร</button>
+          <button class="button secondary" type="button" id="cancelSignerEdit" hidden>ยกเลิกการแก้ไขชื่อ</button>
+        </div>
+      </form>
+      <div class="message" id="signerMessage" role="status"></div>
+    </section>
+
     <section class="panel" id="positionPanel" aria-labelledby="positionTitle" hidden>
       <h2 id="positionTitle">รายการตำแหน่ง</h2>
       <p class="hint">ใช้เป็นตัวเลือกในข้อมูลส่วนตัวและในช่องตำแหน่งผู้อนุมัติ</p>

@@ -25,6 +25,9 @@ window.addEventListener("DOMContentLoaded", () => {
   const form = document.querySelector("#workflowDocumentForm");
   const statusBox = document.querySelector("#workflowDocumentStatus");
   const receivedDateField = document.querySelector("#receivedDateField");
+  const receiverFields = [...(document.querySelectorAll?.("[data-receiver-field]") || [])];
+  const signersPanel = document.querySelector("#documentSigners");
+  const signers = state.documentKind === "payment_voucher" && signersPanel ? window.DocumentSigners?.mount(signersPanel, "payer") : null;
   const goodsReceiptNotice = document.querySelector("#goodsReceiptNotice");
   const stockCostOption = document.querySelector("#stockCostOption");
   const stockCostPayee = document.querySelector("#stockCostPayee");
@@ -318,7 +321,11 @@ window.addEventListener("DOMContentLoaded", () => {
   function updateGoodsReceiptFields() {
     if (!receivedDateField) return;
     const isGoodsReceipt = state.documentKind === "goods_receipt";
-    receivedDateField.hidden = !isGoodsReceipt;
+    const isAcknowledgement = state.documentKind === "payee_acknowledgement";
+    receivedDateField.hidden = !isGoodsReceipt && !isAcknowledgement;
+    if (isAcknowledgement) receivedDateField.querySelector("label").textContent = "วันที่รับเงินจริง";
+    receiverFields.forEach((field) => { field.hidden = !isGoodsReceipt; });
+    if (signersPanel) signersPanel.hidden = !signers;
     form.elements.receivedDate.disabled = state.status === "completed";
     goodsReceiptNotice.hidden = !isGoodsReceipt || !(state.stockReceipt || state.receivesStock);
     goodsReceiptNotice.textContent = state.stockReceipt
@@ -381,6 +388,8 @@ window.addEventListener("DOMContentLoaded", () => {
       documentDate: form.elements.documentDate.value,
       title: form.elements.title.value,
       requesterName: form.elements.requesterName.value,
+      requesterRole: form.elements.requesterRole?.value || "",
+      ...(signers ? { signerNames: signers.collect() } : {}),
       payeeName: form.elements.payeeName.value,
       vendorId: form.dataset.vendorId || "",
       ...(isStockCostSettlement() ? {
@@ -389,7 +398,11 @@ window.addEventListener("DOMContentLoaded", () => {
         payeeAddress: form.elements.payeeAddress.value,
         paymentDate: form.elements.paymentDate.value,
       } : {}),
-      ...(state.documentKind === "goods_receipt" ? { receivedDate: form.elements.receivedDate?.value || "" } : {}),
+      ...(["goods_receipt", "payee_acknowledgement"].includes(state.documentKind) ? { receivedDate: form.elements.receivedDate?.value || "" } : {}),
+      ...(state.documentKind === "goods_receipt" ? {
+        receiverName: form.elements.receiverName?.value || "",
+        receiverPosition: form.elements.receiverPosition?.value || "",
+      } : {}),
       vendorSnapshot: (() => { try { return JSON.parse(form.dataset.vendorSnapshot || "null") || undefined; } catch { return undefined; } })(),
       businessPurpose: form.elements.businessPurpose.value,
       transactionNo: state.transactionNo,
@@ -468,7 +481,7 @@ window.addEventListener("DOMContentLoaded", () => {
       // (data-badge-for="title" and "businessPurpose"), so both must be
       // applied, not just businessPurpose.
       purpose: ["title", "businessPurpose"],
-      parties: ["requesterName"],
+      parties: ["requesterName", "requesterRole"],
     },
     applyLines(lines) {
       lineItems.replaceChildren();
@@ -481,7 +494,10 @@ window.addEventListener("DOMContentLoaded", () => {
     formDirty = false;
     form.elements.accountingMonth.value = payload.accountingMonth || currentMonthValue();
     form.elements.documentDate.value = payload.documentDate || todayInputValue();
-    if (form.elements.receivedDate) form.elements.receivedDate.value = payload.receivedDate || "";
+    for (const name of ["receivedDate", "requesterRole", "receiverName", "receiverPosition"]) {
+      if (form.elements[name]) form.elements[name].value = payload[name] || "";
+    }
+    signers?.load(payload, payload.status || state.status);
     state.stockReceipt = payload.stockReceipt || null;
     form.elements.title.value = payload.title || "";
     form.elements.requesterName.value = payload.requesterName || "";
@@ -563,6 +579,14 @@ window.addEventListener("DOMContentLoaded", () => {
     renderExistingEvidenceFiles(state.existingEvidenceFiles);
     await loadStockReceivingRule();
     setStatus(`โหลดเอกสาร ${state.documentNo} แล้ว`, "success");
+  }
+
+  // The printed names come from the server when the document is sent or changed.
+  async function refreshSigners(warnings) {
+    if (!signers) return;
+    const record = await api(`/api/workflow-documents/${encodeURIComponent(state.documentKind)}/${encodeURIComponent(state.documentNo)}`);
+    signers.load(record.payload && typeof record.payload === "object" ? record.payload : record, state.status);
+    signers.warn(warnings);
   }
 
   async function resumeExistingWorkflowDocument() {
@@ -661,6 +685,7 @@ ${reason}`);
       renderExistingEvidenceFiles(state.existingEvidenceFiles);
     }
     clearSubmittedUploads();
+    if (state.status !== "draft") await refreshSigners().catch(() => {});
     setStatus(vendorPresetError || `บันทึกเอกสาร ${state.documentNo} แล้ว\nPDF ${(result.pdfFiles || []).length} ไฟล์`, vendorPresetError ? "error" : "success");
   }
 
@@ -723,6 +748,7 @@ ${reason}`);
       body: JSON.stringify(body),
     });
     adoptAuthoritativeResult(result);
+    await refreshSigners(result.warnings).catch(() => {});
     if (result.stockReceipt) {
       state.stockReceipt = result.stockReceipt;
       updateGoodsReceiptFields();
@@ -781,6 +807,9 @@ ${reason}`);
   // lets that later callback erase values the user has already entered.
   fillForm();
   vendorPicker?.load();
+  api("/api/company-positions").then(({ positions }) => {
+    document.querySelector("#companyPositions")?.replaceChildren(...(positions || []).map(({ label }) => new Option(label, label)));
+  }).catch(() => {});
   api("/api/inventory/stock-skus")
     .then((result) => { state.stockSkus = result.stockSkus || []; })
     .catch(() => { state.stockSkus = []; })
@@ -798,6 +827,7 @@ ${reason}`);
                 form,
                 isNewDocument: true,
                 nameField: form.elements.requesterName,
+                positionField: form.elements.requesterRole,
                 profile: profileResult?.profile,
               });
             }).catch(() => {}).finally(() => prefillBanner.load());

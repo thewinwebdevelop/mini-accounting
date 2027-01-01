@@ -304,8 +304,7 @@ function workflowDocumentShellToContext(payload = {}) {
   });
   if (purpose) context.purpose = purpose;
 
-  // The generic shell has no requesterRole field.
-  const parties = compactGroup({ requesterName: payload.requesterName });
+  const parties = compactGroup({ requesterName: payload.requesterName, requesterRole: payload.requesterRole });
   if (parties) context.parties = parties;
 
   const lines = (Array.isArray(payload.lines) ? payload.lines : []).map(workflowDocumentShellLineToCanonical);
@@ -333,6 +332,7 @@ function applyWorkflowContextToWorkflowDocumentShell(context = {}, groups = []) 
 
   if (context.parties) {
     copyIfSupplied(patch, "requesterName", context.parties.requesterName);
+    copyIfSupplied(patch, "requesterRole", context.parties.requesterRole);
   }
 
   return patch;

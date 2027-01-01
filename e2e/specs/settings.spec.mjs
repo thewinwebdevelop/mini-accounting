@@ -1,8 +1,8 @@
-import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test } from "../fixtures/playwright.fixture.mjs";
 import { SettingsPage } from "../pages/settings.page.mjs";
+import { pdfText } from "../fixtures/pdf-text.mjs";
 
 test("company settings normalize persisted values and Google Drive edits preserve secrets and callback origin", async ({ adminPage, localApp }) => {
   const settings = new SettingsPage(adminPage);
@@ -27,6 +27,6 @@ test("company settings normalize persisted values and Google Drive edits preserv
   const draft = await created.json();
   expect(draft.pdfFiles.length).toBeGreaterThan(0);
   const pdfPath = path.join(localApp.rootDir, draft.folderPath, draft.pdfFiles[0].path);
-  const text = execFileSync(process.env.SWEET_HOUSE_PYTHON_BIN || "python3", ["-c", "import sys; from pypdf import PdfReader; import io; print('\\n'.join(page.extract_text() or '' for page in PdfReader(io.BytesIO(sys.stdin.buffer.read())).pages))"], { input: await readFile(pdfPath), encoding: "utf8" });
+  const text = pdfText(await readFile(pdfPath));
   expect(text).toContain("E2E Company");
 });

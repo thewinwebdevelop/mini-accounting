@@ -14,6 +14,7 @@ const ENDPOINTS = {
     ["POST", "/rest/v1/document_files", "on_conflict=source_key"], ["GET", "/rest/v1/document_files", "query"], ["POST", "/rest/v1/storage_migration_records", "migration-conflict"], ["GET", "/rest/v1/storage_migration_records", "query"],
     ["GET", "/rest/v1/app_user_profiles", "query"], ["GET", "/rest/v1/company_positions", "query"],
     ["GET", "/rest/v1/document_approver_revisions", "query"], ["POST", "/rest/v1/document_approver_revisions", "on_conflict=seq"], ["POST", "/rest/v1/rpc/add_company_position", "none"],
+    ["GET", "/rest/v1/user_payment_accounts", "query"], ["POST", "/rest/v1/user_payment_accounts", "on_conflict=user_id,version"],
     ["GET", "/rest/v1/company_settings", "query"], ["GET", "/rest/v1/vendors", "query"], ["GET", "/rest/v1/inventory_products", "query"],
     ["GET", "/rest/v1/inventory_stock_skus", "query"], ["GET", "/rest/v1/inventory_stock_movements", "query"],
     ["GET", /^\/storage\/v1\/object\/[a-z0-9._-]+\/[A-Za-z0-9._~!$&'()*+,;=:@%/-]+$/, "none"], ["POST", /^\/storage\/v1\/object\/[a-z0-9._-]+\/[A-Za-z0-9._~!$&'()*+,;=:@%/-]+$/, "none"],
@@ -30,6 +31,7 @@ function matchEndpoint(provider, method, pathname, search) {
     if (queryRule === "none" && search) continue;
     if (queryRule === "drive-credentials" && !/^\?credential_key=eq\.google-drive-(config|token)&select=payload&limit=1$/.test(search)) continue;
     if (queryRule === "on_conflict=seq" && search !== "?on_conflict=seq") continue;
+    if (queryRule === "on_conflict=user_id,version" && search !== "?on_conflict=user_id,version") continue;
     if (queryRule === "on_conflict=source_key" && search !== "?on_conflict=source_key") continue;
     if (queryRule === "migration-conflict" && search !== "?on_conflict=migration_name%2Csource_key" && search !== "?on_conflict=migration_name,source_key") continue;
     if (queryRule === "intake" && ![...new URLSearchParams(search)].every(([key, value]) => key === "limit" || ["id", "event_id", "message_id", "status"].includes(key) && value.startsWith("eq."))) continue;
@@ -87,6 +89,7 @@ function validBody(provider, method, pathname, body, endpoint, headers = {}) {
   if (provider === "supabase" && pathname.endsWith("compare_and_swap_document")) return exactKeys(value, ["p_source_key", "p_expected_source_hash", "p_record"], ["p_source_key", "p_expected_source_hash", "p_record"]);
   if (provider === "supabase" && pathname.endsWith("commit_document_file_manifest")) return exactKeys(value, ["p_document_source_key", "p_expected_source_hash", "p_files"], ["p_document_source_key", "p_expected_source_hash", "p_files"]) && Array.isArray(value.p_files);
   if (provider === "supabase" && pathname.endsWith("document_approver_revisions")) return exactKeys(value, ["seq", "entry"], ["seq", "entry"]);
+  if (provider === "supabase" && pathname.endsWith("user_payment_accounts")) { const keys = ["user_id", "version", "bank_name", "account_no", "account_name", "changed_at"]; return exactKeys(value, keys, keys); }
   if (provider === "supabase" && pathname.endsWith("add_company_position")) return exactKeys(value, ["p_seq", "p_entry", "p_id", "p_code", "p_label"], ["p_seq", "p_entry", "p_id", "p_code", "p_label"]);
   if (provider === "supabase" && pathname.endsWith("e2e_documents")) return exactKeys(value, ["documentNo", "title"], ["documentNo"]);
   if (provider === "supabase" && pathname.endsWith("e2e_reservations")) return exactKeys(value, ["requestKey", "transactionNo"], ["requestKey", "transactionNo"]);
@@ -195,6 +198,14 @@ export async function createMockProviders({ profile = "local", runId = "run", st
           if (method === "GET") return json(response, 200, state.approverRevisions.slice(Number(parsed.searchParams.get("offset") || 0)).map(entry => ({ entry })));
           if (value.seq !== state.approverRevisions.length + 1) return json(response, 201, []);
           state.approverRevisions.push(value.entry);
+          return json(response, 201, [value]);
+        }
+        if (provider === "supabase" && parsed.pathname === "/rest/v1/user_payment_accounts") {
+          state.paymentAccounts ||= [];
+          const value = parseJson(body);
+          if (method === "GET") return json(response, 200, state.paymentAccounts.filter(row => `eq.${row.user_id}` === parsed.searchParams.get("user_id")).sort((a, b) => b.version - a.version));
+          if (state.paymentAccounts.some(row => row.user_id === value.user_id && row.version === value.version)) return json(response, 201, []);
+          state.paymentAccounts.push(value);
           return json(response, 201, [value]);
         }
         if (provider === "supabase" && parsed.pathname === "/rest/v1/rpc/add_company_position") {

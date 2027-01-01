@@ -272,6 +272,35 @@ test("uploadFolderToGoogleDrive creates Drive folders and uploads local files", 
   }
 });
 
+test("Drive gets the last 4 digits of a requester's account, and a file without one unchanged", async (t) => {
+  const rootDir = await mkdtemp(join(tmpdir(), "sweet-house-drive-"));
+  t.after(() => rm(rootDir, { recursive: true, force: true }));
+  const folderPath = "documents/2026/09/REQ";
+  await mkdir(join(rootDir, folderPath, "data"), { recursive: true });
+  const secret = { requestNo: "REQ", requesterAccount: { bankName: "ธนาคารตัวอย่าง", accountNo: "0000001234", last4: "1234" } };
+  await writeFile(join(rootDir, folderPath, "data", "submission.json"), JSON.stringify(secret));
+  await writeFile(join(rootDir, folderPath, "data", "other.json"), '{"a":1}');
+  await saveGoogleDriveConfig({ rootDir, clientId: "client-id.apps.googleusercontent.com", clientSecret: "client-secret", driveBasePath: "base" });
+  await writeFile(join(rootDir, "config", "google-drive-token.json"), JSON.stringify({ access_token: "a", refresh_token: "r", expiresAt: Date.now() + 3_600_000 }));
+  const sizes = [];
+  const sent = [];
+  await uploadFolderToGoogleDrive({ rootDir, folderPath, fetchImpl: async (url, options = {}) => {
+    if (String(url).includes("uploadType=resumable")) {
+      sizes.push(Number(options.headers["x-upload-content-length"]));
+      return { ok: true, headers: { get: () => "https://upload.example/1" } };
+    }
+    if (options.method === "PUT") sent.push(Buffer.from(options.body).toString());
+    return { ok: true, json: async () => ({ id: "x", files: [] }) };
+  } });
+  assert.deepEqual(sent.map((body) => Buffer.byteLength(body)), sizes);
+  assert.equal(sent.length, 2);
+  assert.ok(sent.includes('{"a":1}'));
+  const record = JSON.parse(sent.find((body) => body.includes("REQ")));
+  assert.deepEqual(record.requesterAccount, { bankName: "ธนาคารตัวอย่าง", last4: "1234" });
+  // The stored copy keeps the number the owner needs to pay.
+  assert.deepEqual(JSON.parse(await readFile(join(rootDir, folderPath, "data", "submission.json"), "utf8")), secret);
+});
+
 test("uploadFilesToGoogleDrive uploads a manifest into a shared remote folder and preserves raw subfolders", async () => {
   const rootDir = await mkdtemp(join(tmpdir(), "sweet-house-drive-manifest-"));
   const sourceDir = join(rootDir, "source");

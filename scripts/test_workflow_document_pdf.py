@@ -159,10 +159,10 @@ class WorkflowDocumentPdfTests(unittest.TestCase):
                 }
                 extracted = self.pdf_text(payload)
                 self.assertIn("(สมชาย ทดสอบ)", extracted)
-                # Only the approver stays blank. Without a name, the preparer is blank too.
+                # Without a name, the preparer is one more blank. The PDF holds all text twice.
                 unnamed = self.pdf_text({**payload, "requesterName": ""})
                 self.assertGreater(extracted.count("(....."), 0)
-                self.assertEqual(unnamed.count("(....."), 2 * extracted.count("(....."))
+                self.assertEqual(unnamed.count("(....."), 2 + extracted.count("(....."))
 
     def test_goods_receipt_shows_the_date_the_goods_arrived(self):
         payload = {

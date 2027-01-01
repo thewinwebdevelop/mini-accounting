@@ -101,6 +101,11 @@ function transition(state, method, a) {
       return get(a.id);
     case 'findActive':
       return Object.values(state.batches).find(b => key(b) === key(a.scope) && !['cancelled', 'completed', 'manual'].includes(b.state)) || null;
+    case 'findSetByRef':
+      {
+        const b = Object.values(state.batches).find(b => b.refId === a.refId);
+        return b ? owned(b.id, a.actor) : fail(404, `ไม่พบชุด ${a.refId}`);
+      }
     case 'findByTransaction':
       return Object.values(state.batches).find(b => b.transactionNo === a.transactionNo) || null;
     case 'findExpenseInvoices':
@@ -196,6 +201,7 @@ function transition(state, method, a) {
           id: randomUUID(), source: 'assistant', channelId: 'assistant', conversationId: a.requestId,
           lineUserId: 'assistant:' + a.actor.userId, ownerUserId: a.actor.userId, importRequestId: a.requestId,
           templateSnapshot: a.template, state: 'ready', revision: 1,
+          refId: expenseSets.nextRefId(state.setNumbers ||= {}, a.set.accountingMonth),
           set: a.set, bills: [], evidenceIds: [], evidenceHashes: [], evidenceTypes: {}, evidenceSteps: {}, evidenceNames: {},
           primaryEvidenceId: '', primaryChosen: true, steps: [], createdAt: new Date().toISOString()
         };
@@ -401,7 +407,7 @@ function transition(state, method, a) {
 }
 function bindStore(invoke) {
   const store = {};
-  for (const method of ['get', 'queueScan', 'nextJob', 'appendEvidence', 'findActive', 'findByTransaction', 'findExpenseInvoices', 'findAssistantImport', 'beginAssistantImport', 'begin', 'update', 'confirm', 'reviseContext', 'placeEvidence', 'beginSet', 'changeSet', 'moveSetBills', 'listExpenseBatches', 'acceptEvent', 'finishEvent', 'claimJob', 'checkpoint', 'renew', 'progress', 'finishJob', 'failJob', 'resume']) store[method] = a => invoke(method, a);
+  for (const method of ['get', 'queueScan', 'nextJob', 'appendEvidence', 'findActive', 'findByTransaction', 'findExpenseInvoices', 'findAssistantImport', 'beginAssistantImport', 'begin', 'update', 'confirm', 'reviseContext', 'placeEvidence', 'beginSet', 'findSetByRef', 'changeSet', 'moveSetBills', 'listExpenseBatches', 'acceptEvent', 'finishEvent', 'claimJob', 'checkpoint', 'renew', 'progress', 'finishJob', 'failJob', 'resume']) store[method] = a => invoke(method, a);
   store.get = id => invoke('get', typeof id === 'string' ? {
     id
   } : id);

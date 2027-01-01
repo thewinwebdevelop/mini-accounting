@@ -81,7 +81,7 @@ The MCP never draws a PDF. It downloads the files the web page opens, rendered b
 
 ### Sets of many bills (off by default)
 
-One expense request that covers many bills. SETS needs `EXPENSE_SETS=1` on the backend, and `SWEET_HOUSE_MCP_SETS=1` with `SWEET_HOUSE_MCP_WRITE=1` on the client. The backend switch also offers the "complete documents" template (expense request, then payment voucher) in expense_templates. Release the backend first. No database migration is needed.
+One expense request that covers many bills. SETS needs `EXPENSE_SETS=1` on the backend, and `SWEET_HOUSE_MCP_SETS=1` with `SWEET_HOUSE_MCP_WRITE=1` on the client. The backend switch also offers the "complete documents" template (expense request, then payment voucher) in expense_templates. Release the backend first. Apply `supabase/migrations/202701010003_user_payment_accounts.sql` before it: until the table exists no set can be submitted, while other documents are submitted with a warning.
 
 | Tool | Switch | What it does |
 | --- | --- | --- |
@@ -94,6 +94,10 @@ One expense request that covers many bills. SETS needs `EXPENSE_SETS=1` on the b
 
 - SETS tools only prepare and edit drafts. A client without APPROVE has no tool that approves, completes, revises or syncs.
 - Bills change only while the request is a draft. After that every change returns 409 and stores nothing. The web shows such a request read-only, with approval as usual.
+- A set is submitted only when the company page names a reviewer and a payer and the requester has filled in a bank account on the profile page. `submitErrors` names what is missing. Other documents only return `warnings`.
+- Each set has a `refId` such as EXP20270101, unique and at most 12 letters and digits. expense_set_status accepts it as `batchId`. It is printed on every document of the set and stays the same after a pull-back.
+- `document.requesterAccount.accountNo` is the full number the owner transfers to. PDFs and copies sent to Google Drive hold the last 4 digits. Never log it.
+- Certificates and the voucher of a set repeat the request: its amount, bills, purpose and requester, who is the payee. A different amount or payee is refused.
 - expense_import compares the bill with web documents and other imports. A possible repeat returns `existing: true` with `duplicates` and stores nothing until `duplicateDecision` is sent, which needs APPROVE.
 - PDFs larger than one answer are downloaded in parts. Release the backend before a client that asks for parts; an older backend still answers small files whole.
 

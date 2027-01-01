@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+from copy import copy
 
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import mm
@@ -9,6 +10,8 @@ from reportlab.platypus import Spacer
 
 from pdf_common import (
     document_header, detail_grid, totals_table, signature_table, approver_role,
+    account_rows, approver_signer, certified_bill_table, configured_signer, prints_signers, set_reference_rows,
+    signature_date, submitted_signer,
     build_doc,
     amount,
     baht,
@@ -35,7 +38,26 @@ def document_title(payload):
     return DOCUMENT_KIND_LABELS.get(document_kind, document_kind or "เอกสาร")
 
 
+def _printed_signers(payload, stock_cost_settlement):
+    document_kind = payload.get("documentKind")
+    proof = payload.get("transferProof") or {}
+    received = signature_date(payload.get("receivedDate"))
+    roles = [submitted_signer(payload, "ผู้จัดทำ", payload.get("requesterName"), payload.get("requesterRole")), approver_signer(payload)]
+    if document_kind == "payment_voucher":
+        paid = signature_date(proof.get("date") or (stock_cost_settlement and payload.get("paymentDate")) or "")
+        roles.append(configured_signer(payload, "ผู้จ่ายเงิน", "payer", paid))
+        if stock_cost_settlement:
+            roles.append(("ผู้รับเงิน", payload.get("payeeName"), "", paid))
+    elif document_kind == "payee_acknowledgement":
+        roles.append(("ผู้รับเงิน", payload.get("payeeName"), "", received))
+    elif document_kind == "goods_receipt":
+        roles.append(("ผู้รับสินค้า", payload.get("receiverName"), payload.get("receiverPosition"), received))
+    return roles
+
+
 def _signature_table(payload, stock_cost_settlement):
+    if prints_signers(payload):
+        return signature_table(_printed_signers(payload, stock_cost_settlement), compact=bool(payload.get("transferProof")))
     roles = [("ผู้จัดทำ", payload.get("requesterName")), approver_role(payload)]
     if stock_cost_settlement:
         roles.append(("ผู้รับเงิน", payload.get("payeeName")))
@@ -143,6 +165,12 @@ def build_document_story(payload):
         ])
     if document_kind == "goods_receipt" and text(payload.get("receivedDate"), ""):
         header_rows.append(("วันที่รับสินค้าจริง", payload.get("receivedDate")))
+    set_ref = payload.get("setRef") or {}
+    bills = set_ref.get("bills") if document_kind == "cash_spend_declaration" else None
+    if bills:
+        header_rows = []
+    header_rows.extend(set_reference_rows(payload))
+    header_rows.extend(account_rows(payload.get("payeeAccount")))
     header_rows.extend([
         ("ผู้ขอ/ผู้จัดทำ", payload.get("requesterName")),
         ("ชื่อเอกสาร", payload.get("title")),
@@ -150,12 +178,26 @@ def build_document_story(payload):
     if text(payload.get("transactionNo"), ""):
         if document_kind not in ("payment_voucher", "goods_receipt"):
             header_rows.append(("เลขที่ธุรกรรม", payload.get("transactionNo")))
-    header_rows.append(("วัตถุประสงค์ทางธุรกิจ", payload.get("businessPurpose")))
+    header_rows.append(("วัตถุประสงค์ทางธุรกิจ", set_ref.get("businessPurpose") or payload.get("businessPurpose")))
+    if bills:
+        header_rows.append(("ช่วงวันที่จ่ายเงิน", f"{min(b['date'] for b in bills)} ถึง {max(b['date'] for b in bills)}"))
     story = [
         document_header(header_payload, document_title(payload)),
         detail_grid(header_rows),
         paragraph("รายการ", "DocHeading"),
     ]
+
+    if bills:
+        # Kept with a table longer than a page, the heading would leave the first page empty.
+        story[-1].style = copy(story[-1].style)
+        story[-1].style.keepWithNext = 0
+        return story + [
+            certified_bill_table(bills),
+            Spacer(1, 4),
+            totals_table([("รวมทั้งสิ้น (บาท)", set_ref.get("amount"))]),
+            Spacer(1, 8),
+            _signature_table(payload, stock_cost_settlement),
+        ]
 
     item_rows = [[
         paragraph("ลำดับ"), paragraph("รายละเอียด"), paragraph("จำนวน"),

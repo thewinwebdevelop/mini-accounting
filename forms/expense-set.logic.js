@@ -10,7 +10,7 @@ const SET_MAX_FILES = 200;
 const SET_MAX_BILLS = 100;
 // What a receipt must show to stand without a substitute receipt. A full tax invoice is enough by itself.
 const COMPLETE_RECEIPT_FIELDS = { vendorName: 'ผู้ขาย', documentNo: 'เลขบิล', expenseDate: 'วันที่', paidAmount: 'ยอดจ่าย' };
-const INFO_FIELDS = ['title', 'businessPurpose', 'requesterName', 'requesterRole', 'paymentChannel', 'paymentReference'];
+const INFO_FIELDS = ['title', 'businessPurpose', 'requesterName', 'requesterRole', 'paymentChannel', 'paymentReference', 'reviewerName', 'reviewerPosition'];
 const BILL_TEXT = ['documentNo', 'vendorName', 'taxId', 'expenseDate', 'category', 'purpose', 'description', 'note'];
 const BILL_MONEY = ['amountBeforeVat', 'vatAmount', 'withholdingTax', 'paidAmount'];
 const LOCKED = 'ใบเบิกส่งขออนุมัติหรืออนุมัติแล้ว แก้บิลไม่ได้ ต้องดึงกลับเป็นร่างก่อน';
@@ -114,13 +114,34 @@ function setContext(batch) {
   context.purpose.title = set.title;
   return context;
 }
+// EXP + accounting month + running number of the month. Never longer than the 12
+// characters a bank memo is sure to keep, and never given out twice.
+function nextRefId(counters, accountingMonth) {
+  const month = accountingMonth.replace('-', '');
+  const sequence = (counters[month] || 0) + 1;
+  if (sequence > 999) fail(409, `เดือนบัญชี ${accountingMonth} มีชุดครบ 999 ชุดแล้ว`);
+  counters[month] = sequence;
+  return `EXP${month}${String(sequence).padStart(2, '0')}`;
+}
+const REF_ID = /^EXP\d{8,9}$/;
+// The bills as lines of a later document. Substitute receipts hold what was paid, without VAT.
+const certificateLines = bills => bills.map(b => {
+  const value = money(paid(b));
+  return { description: [b.purpose || b.description, b.vendorName, b.documentNo].filter(Boolean).join(' · '), quantity: '1', unitCost: value, amountBeforeVat: value,
+    vatAmount: '0.00', withholdingTax: '0.00', vatMode: 'unspecified', lineTotal: value, netPayment: value };
+});
+const billPeriod = bills => {
+  const dates = bills.map(b => b.expenseDate || '').filter(Boolean).sort();
+  return { certificationStartDate: dates[0] || '', certificationEndDate: dates.at(-1) || '' };
+};
 // Tells whether a stored request still shows exactly these bills and files.
 function setDigest(batch) {
   return createHash('sha256').update(JSON.stringify([['accountingMonth', ...INFO_FIELDS].map(k => batch.set[k] || ''), expenseLines(batch), attachments(batch).map(a => [a.evidenceKey, a.hash, a.name])])).digest('hex');
 }
 const requestFields = batch => ({
   expenseLines: expenseLines(batch),
-  expenseSet: { setId: batch.id, digest: setDigest(batch), billCount: batch.bills.length, categoryTotals: categoryTotals(batch.bills) }
+  signerNames: { reviewer: { name: batch.set.reviewerName || '', position: batch.set.reviewerPosition || '' } },
+  expenseSet: { setId: batch.id, refId: batch.refId || '', digest: setDigest(batch), billCount: batch.bills.length, categoryTotals: categoryTotals(batch.bills) }
 });
 
 const unresolvedDuplicates = bill => {
@@ -136,6 +157,7 @@ function checkSet(batch) {
   if (!bills.length) errors.push('ชุดนี้ยังไม่มีบิล');
   if (!set.businessPurpose) errors.push('ระบุจุดประสงค์รวมของรอบ');
   if (!set.requesterName) errors.push('ระบุผู้ขอเบิก');
+  if (!set.reviewerName !== !set.reviewerPosition) errors.push('ระบุทั้งชื่อและตำแหน่งของผู้ตรวจที่แก้เฉพาะใบ');
   for (const b of bills) {
     const name = billName(b);
     const need = (value, label) => value || errors.push(`${name}: ระบุ${label}`);
@@ -176,7 +198,7 @@ function billView(batch, bill, numbers = new Map(attachments(batch).map(a => [a.
 function setSummary(batch) {
   const numbers = new Map(attachments(batch).map(a => [a.id, a.attachmentNo]));
   const { errors, warnings } = checkSet(batch);
-  return { batchId: batch.id, state: batch.state, revision: batch.revision, templateId: batch.templateSnapshot.templateId,
+  return { batchId: batch.id, refId: batch.refId, state: batch.state, revision: batch.revision, templateId: batch.templateSnapshot.templateId,
     templateName: batch.templateSnapshot.name, ...batch.set, billCount: batch.bills.length, fileCount: batch.evidenceIds.length,
     netPayment: netPayment(batch.bills), categoryTotals: categoryTotals(batch.bills), submitErrors: errors, warnings,
     bills: batch.bills.map(b => billView(batch, b, numbers)), transactionNo: batch.transactionNo, steps: batch.steps, error: batch.error };
@@ -292,5 +314,5 @@ function moveBills(from, to, billIds) {
 
 module.exports = {
   SET_MAX_FILES, SET_MAX_BILLS, LOCKED, INFO_FIELDS, isSet, isCompleteDocsTemplate, cleanInfo, attachments, expenseLines, categoryTotals, setContext,
-  setDigest, requestFields, checkSet, setSummary, changeSet, moveBills, fileIdOf
+  setDigest, requestFields, nextRefId, REF_ID, certificateLines, billPeriod, checkSet, setSummary, changeSet, moveBills, fileIdOf
 };

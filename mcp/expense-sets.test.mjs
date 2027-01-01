@@ -10,13 +10,14 @@ import {execFileSync,spawn} from "node:child_process";
 import {createInterface} from "node:readline";
 import {randomBytes,createHash} from "node:crypto";
 import {createRequire} from "node:module";
+import {saveSigningSettings,ACCOUNT,PAYER,REVIEWER} from "../tests/helpers/signing-settings.mjs";
 
 const logic=createRequire(import.meta.url)("../forms/local-server.logic.js");
 const python=process.env.SWEET_HOUSE_PYTHON||"python3";
 const sha=b=>createHash("sha256").update(b).digest("hex");
 const COMPLETE={templateId:"complete_docs",name:"เอกสารครบ",active:true,documentSteps:[{documentKind:"expense_request"},{documentKind:"payment_voucher"}]};
 
-async function fixture(t,{sets="1",approve="1"}={}) {
+async function fixture(t,{sets="1",approve="1",signing=true}={}) {
   const root=await mkdtemp(join(tmpdir(),"expense-sets-"));
   const key=randomBytes(32).toString("hex");
   const secret=join(root,"key");
@@ -37,6 +38,7 @@ async function fixture(t,{sets="1",approve="1"}={}) {
     if(m){base="http://127.0.0.1:"+m[1];break}
   }
   assert.ok(base);
+  if(signing) await saveSigningSettings({base});
   const connect=async env=>{
     const c=new Client({name:"test",version:"1"});
     await c.connect(new StdioClientTransport({command:process.execPath,args:["mcp/expenses.mjs",base,secret],
@@ -244,6 +246,91 @@ test("complete documents: a request and voucher without a substitute receipt, on
     if(good) await f.ok("prepare_step",{batchId:i.batchId});
     else await f.refused(/ไม่มีทั้งใบกำกับภาษีและใบเสร็จ/,"prepare_step",{batchId:i.batchId});
   }
+});
+
+test("a monthly cash set prints who signs, the bank account and the Ref ID on every document",{timeout:240000},async t=>{
+  const f=await fixture(t,{signing:false});
+  const thai=value=>new Date(Date.parse(value)+7*3600e3).toISOString().slice(0,10);
+  const files=f.pictures(["trip1","trip2","trip3"]);
+  const create=(title,more)=>f.create(title,{templateId:"director_expense_cash",requesterRole:"กรรมการ",...more});
+  const a=await create("งวดเงินสด");
+  const A={batchId:a.batchId};
+  assert.equal(a.refId,"EXP20260901");
+  let s;
+  for(const [i,file] of files.entries()) s=await f.ok("set_save_bill",{...A,billId:String(i+1),paths:[file],evidenceTypes:["vendorPaymentSlip"],
+    bill:bill(i+1,{documentNo:`TRIP-${i+1}`,vendorName:`คนขับ ${i+1}`,category:"ค่าส่ง/ขนส่ง",expenseDate:`2026-09-${String(3+i*9).padStart(2,"0")}`,note:`เที่ยว ${i+1}`})});
+  // Everything that is not set up is named at once, before and at submission.
+  const unset=[/ผู้ตรวจเอกสารบัญชี/,/ผู้จ่ายเงิน/,/Owner ยังไม่ได้กรอกบัญชีรับเงิน/];
+  for(const pattern of unset) assert.match(s.submitErrors.join("\n"),pattern);
+  s=await f.ok("set_create_draft",{...A,revision:s.revision,confirmManual:true});
+  for(const pattern of unset) await f.refused(pattern,"prepare_step",A);
+  const requestNo=s.steps[0].documentNo;
+  assert.equal((await f.request(requestNo)).status,"draft");
+
+  const {call}=await saveSigningSettings({base:f.base});
+  assert.deepEqual((await f.ok("set_status",A)).submitErrors,[]);
+  let step=await f.ok("prepare_step",A);
+  let doc=step.document;
+  assert.deepEqual([doc.documentNo,doc.refId,doc.signers.reviewer.name],[requestNo,"EXP20260901",REVIEWER.name]);
+  // The owner needs the whole number to pay. The paper shows its last four digits.
+  assert.equal(doc.requesterAccount.accountNo,"0000001234");
+  const file=()=>pdfText(doc.pdfFiles.find(x=>x.sendToOwner).path);
+  let text=file();
+  for(const value of ["EXP20260901",ACCOUNT.bankName,"ลงท้าย 1234",REVIEWER.name,REVIEWER.position]) assert.ok(text.includes(value),value);
+  assert.ok(!/0000001234|000-0-00123-4|ลงชื่อผู้จ่ายเงิน/.test(text));
+
+  // "ตรวจแล้ว" is pressed on the web, once. It never approves and does not stop an approval that was already shown.
+  const reviewed=await call(`/api/expense-requests/${requestNo}/review`,{});
+  const {reviewedAt}=reviewed.signers.reviewer;
+  assert.deepEqual([reviewed.status,(await call(`/api/expense-requests/${requestNo}/review`,{})).signers.reviewer.reviewedAt],["pending_approval",reviewedAt]);
+  // The settings change afterwards. This document keeps the names it was sent with.
+  const settings=await call("/api/document-approvers");
+  const reviewer=settings.signers.find(x=>x.role==="reviewer");
+  await call("/api/document-approvers",{revision:settings.revision,id:reviewer.id,role:"reviewer",signer:{userId:"fixture",name:"คนใหม่",position:"ใหม่",documentKinds:["expense_request"],startDate:"2026-01-01"}});
+  step=await f.ok("approve_step",approval(a.batchId,doc));
+  const request=await f.request(requestNo);
+  assert.deepEqual([request.status,request.signers.reviewer.name,request.signers.reviewer.reviewedAt],["completed",REVIEWER.name,reviewedAt]);
+  const approved=(await logic.getSubmittedExpenseRequest(f.root,requestNo)).pdfFiles.find(x=>/ใบเบิกจ่าย/.test(x.name));
+  assert.ok(approved,"the approved request has a PDF");
+  text=pdfText(join(f.root,request.folderPath,"pdf",approved.name));
+  for(const value of [thai(request.submittedAt),thai(reviewedAt),thai(request.approvedAt)]) assert.ok(text.includes(`วันที่ ${value}`),value);
+  assert.ok(!text.includes("วันที่ ...."));
+  await assert.rejects(call(`/api/expense-requests/${requestNo}/review`,{}),/รอตรวจอนุมัติ/);
+
+  // Both certificates repeat the request and list every bill with its own payee, date and evidence.
+  for(const kind of ["cash_spend_declaration","substitute_receipt"]) {
+    if(!step.document) step=await f.ok("prepare_step",A);
+    doc=step.document;
+    assert.deepEqual([doc.documentKind,doc.netPayment,doc.refId],[kind,"321.00","EXP20260901"]);
+    text=file();
+    for(const value of [requestNo,"EXP20260901","ค่าใช้จ่ายประจำเดือน","2026-09-03 ถึง","2026-09-21","คนขับ 1","คนขับ 2","คนขับ 3","2026-09-12","เที่ยว 2","TRIP-3","321.00","ตำแหน่ง: กรรมการ"])
+      assert.ok(text.replace(/ถึงวันที่/g,"ถึง").includes(value),`${kind} ${value}`);
+    step=await f.ok("approve_step",approval(a.batchId,doc));
+  }
+  if(!step.document) step=await f.ok("prepare_step",A);
+  doc=step.document;
+  assert.deepEqual([doc.documentKind,doc.netPayment,doc.payeeName,doc.signers.payer.name,doc.payeeAccount.last4],["payment_voucher","321.00","Owner",PAYER.name,"1234"]);
+  assert.equal(JSON.stringify(doc.payeeAccount).includes("0000001234"),false);
+  text=file();
+  for(const value of [requestNo,"EXP20260901","ลงท้าย 1234",PAYER.name,"ลงชื่อผู้จ่ายเงิน","วันที่ ...."]) assert.ok(text.includes(value),value);
+  assert.ok(!text.includes("0000001234"));
+  // The payee of a set is who claimed the money, also when the shops were paid in cash.
+  const voucher=(await logic.getWorkflowDocument(f.root,"payment_voucher",doc.documentNo)).payload;
+  await assert.rejects(logic.saveWorkflowDocument({rootDir:f.root,payload:{...voucher,payeeName:"คนขับ 1"}}),/ต้องเป็นผู้ขอเบิก Owner/);
+  await assert.rejects(logic.saveWorkflowDocument({rootDir:f.root,payload:{...voucher,totals:{...voucher.totals,netPayment:"320.00"}}}),/ไม่ตรงกับใบเบิก/);
+  await f.ok("approve_step",approval(a.batchId,doc));
+
+  // The set is found by its Ref ID. The next one has its own, and warns of a changed account.
+  assert.equal((await f.ok("set_status",{batchId:"EXP20260901"})).batchId,a.batchId);
+  await f.refused(/ไม่พบชุด EXP20260909/,"set_status",{batchId:"EXP20260909"});
+  const {revision}=await call("/api/auth/payment-account");
+  await call("/api/auth/payment-account",{revision,account:{...ACCOUNT,accountNo:"0000005678"}});
+  const b=await create("งวดเงินสด 2");
+  assert.deepEqual([b.refId,(await create("งวดเงินสด 2")).refId],["EXP20260902","EXP20260902"]);
+  assert.match(b.warnings.join("\n"),/บัญชีรับเงินเปลี่ยนจากรอบก่อน.*ลงท้าย 1234.*ลงท้าย 5678/);
+  assert.equal((await create("งวด ต.ค.",{accountingMonth:"2026-10"})).refId,"EXP20261001");
+  // The request that was already paid keeps the account it was sent with.
+  assert.equal((await f.request(requestNo)).requesterAccount.accountNo,"0000001234");
 });
 
 test("30 bills with 90 files all arrive, a lost file is named, and the combined PDF downloads whole",{timeout:600000},async t=>{

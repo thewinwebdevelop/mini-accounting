@@ -226,7 +226,8 @@ function validateSubstituteReceipt(data = {}) {
   if (periodError) errors.push(periodError);
   if (!cleanText(data.payeeName)) errors.push("ระบุผู้ขาย/ผู้รับเงิน");
   if (!cleanText(data.businessPurpose)) errors.push("ระบุวัตถุประสงค์ทางธุรกิจ");
-  if (evidenceFileCount(evidenceFiles) === 0) {
+  // In a monthly set every bill names its evidence, which is attached to the request.
+  if (evidenceFileCount(evidenceFiles) === 0 && !data.setRef?.bills?.length) {
     errors.push("แนบหลักฐานการชำระเงินหรือหลักฐานการสั่งซื้ออย่างน้อย 1 ไฟล์");
   }
 

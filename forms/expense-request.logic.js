@@ -190,6 +190,7 @@ function buildExpensePayload(data = {}) {
     sheetSync: data.sheetSync,
     requesterName: String(data.requesterName ?? "").trim(),
     requesterRole: String(data.requesterRole ?? "").trim(),
+    ...(data.signerNames && { signerNames: data.signerNames }),
     requesterContact: String(data.requesterContact ?? "").trim(),
     expenseDate: String(data.expenseDate ?? "").trim(),
     businessPurpose: String(data.businessPurpose ?? "").trim(),
