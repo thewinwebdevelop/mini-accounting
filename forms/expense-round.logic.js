@@ -7,6 +7,8 @@ const LABELS = {
   draft: "ร่าง ยังไม่ส่งขออนุมัติ", waiting_approval: "รออนุมัติ", rejected: "ไม่ได้รับอนุมัติ รอแก้", waiting_transfer: "อนุมัติแล้ว รอโอน",
   waiting_decision: "มีสลิปแล้วแต่ข้อมูลไม่ตรง รอเจ้าของตัดสิน", paid: "โอนแล้ว", cancellation_pending: "อยู่ระหว่างยกเลิก", cancelled: "ยกเลิกแล้ว",
 };
+// A total by status always names these, also at zero; the others only when there is one.
+const ALWAYS = ["draft", "waiting_approval", "waiting_transfer", "paid"];
 const AT_ONCE = 4;
 const cents = value => Math.round(Number(value || 0) * 100);
 const sum = rows => (rows.reduce((total, row) => total + cents(row.netPayment), 0) / 100).toFixed(2);
@@ -90,13 +92,17 @@ async function expenseRound({ actor, workflow, accountingMonth, signing, now = (
   const part = (list, gaps) => gaps.length
     ? { complete: false, total: null, missing: gaps, incompleteTotal: sum(list), message: `ดึงได้ไม่ครบ ขาด ${gaps.map(gap => gap.refId).join(", ")} ยอดที่เห็นยังไม่ใช่ยอดสมบูรณ์` }
     : { complete: true, total: sum(list), missing: [] };
+  // A set that could not be read may have any status, so then no status has a full total either.
+  const byStatus = (list, gaps) => Object.keys(LABELS).map(status => ({ status, list: list.filter(r => r.status === status) }))
+    .filter(({ status, list: own }) => own.length || ALWAYS.includes(status))
+    .map(({ status, list: own }) => ({ status, statusLabel: LABELS[status], setCount: own.length, total: gaps.length ? null : sum(own), ...(gaps.length && { incompleteTotal: sum(own) }) }));
   const inMonth = r => r.accountingMonth === accountingMonth;
   const counted = read.filter(r => inMonth(r) && !cancelled(r));
   const unpaid = read.filter(r => !cancelled(r) && !(r.transferDate && r.transferDate <= asOf));
   return {
-    accountingMonth, readAt: now().toISOString(), ...part(counted, unread.filter(inMonth)), setCount: counted.length, sets: counted,
+    accountingMonth, readAt: now().toISOString(), ...part(counted, unread.filter(inMonth)), setCount: counted.length, totalsByStatus: byStatus(counted, unread.filter(inMonth)), sets: counted,
     cancelledSets: read.filter(r => inMonth(r) && cancelled(r)).map(({ refId, title, status, statusLabel }) => ({ refId, title, status, statusLabel })),
-    unpaidAtMonthEnd: { asOf, ...part(unpaid, unread), setCount: unpaid.length,
+    unpaidAtMonthEnd: { asOf, ...part(unpaid, unread), setCount: unpaid.length, totalsByStatus: byStatus(unpaid, unread),
       sets: unpaid.map(({ refId, accountingMonth: month, title, requesterName, status, statusLabel, netPayment: amount, account, transferDate }) => ({ refId, accountingMonth: month, title, requesterName, status, statusLabel, netPayment: amount, account, transferDate })) },
   };
 }
