@@ -709,6 +709,21 @@ test("createPurchaseInMovement stores unit cost, total cost, and increases balan
   }
 });
 
+test("stock dates left empty use the Bangkok date", async () => {
+  const rootDir = await mkdtemp(join(tmpdir(), "sweet-house-inventory-date-"));
+  try {
+    const product = createProduct(rootDir, { productCode: "DATE", name: "สินค้า", category: "เดรส" });
+    const sku = createStockSku(rootDir, { productId: product.id, sku: "DATE-M", color: "ขาว", size: "M", defaultUnitCost: "100" });
+    const now = () => "2026-12-31T18:00:00.000Z";
+    const movement = createPurchaseInMovement(rootDir, { stockSkuId: sku.id, quantity: "1", unitCost: "100" }, { now });
+    assert.equal(movement.movementDate, "2027-01-01");
+    assert.equal(movement.movementNo, "MOV-20270101-00001");
+    assert.equal(getInventoryDashboardSummary(rootDir, { now }).asOfDate, "2027-01-01");
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
+});
+
 test("listStockMovementsByReference returns movements for idempotent document receiving", async () => {
   const rootDir = await mkdtemp(join(tmpdir(), "sweet-house-inventory-ref-"));
   try {

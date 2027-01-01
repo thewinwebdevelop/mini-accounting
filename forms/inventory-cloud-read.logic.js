@@ -1,3 +1,5 @@
+const { bangkokDate } = require("./bangkok-date.logic.js");
+
 const IN_TYPES = new Set(["purchase_in", "return_in", "adjustment_in"]);
 const OUT_TYPES = new Set(["sale_out", "adjustment_out"]);
 
@@ -142,7 +144,7 @@ function buildCloudInventoryStockGroups({ products = [], stockSkus = [], movemen
   }).filter(group => group.children.length > 0 || (matchesSearch(group, [], filters.search) && String(filters.stockStatus || filters.stock || "all") === "all"));
 }
 
-function buildCloudInventoryDashboard({ balances = [], asOfDate = new Date().toISOString().slice(0, 10) } = {}) {
+function buildCloudInventoryDashboard({ balances = [], asOfDate = bangkokDate() } = {}) {
   const totalQuantityOnHand = balances.reduce((sum, sku) => sum + Number(sku.quantityOnHand || 0), 0);
   const totalReservedQuantity = balances.reduce((sum, sku) => sum + Number(sku.reservedQuantity || 0), 0);
   return {

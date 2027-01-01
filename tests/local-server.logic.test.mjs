@@ -3157,6 +3157,73 @@ for (const lost of ["document", "document and plan"]) test(`a repeated cancellat
   } finally { await rm(rootDir, { recursive: true, force: true }); }
 });
 
+for (const [requestedAt, expected] of [
+  ["2026-09-21T17:00:00.000Z", "2026-09-22"], // 00:00 in Bangkok
+  ["2026-09-21T23:59:59.999Z", "2026-09-22"], // 06:59
+  ["2026-09-22T00:00:00.000Z", "2026-09-22"], // 07:00
+  ["2026-09-22T16:59:59.999Z", "2026-09-22"], // 23:59
+  ["2026-09-30T18:30:00.000Z", "2026-10-01"],
+  ["2026-12-31T20:00:00.000Z", "2027-01-01"],
+]) test(`a cancellation at ${requestedAt} returns the stock on the Bangkok date ${expected}`, async () => {
+  const rootDir = await mkdtemp(join(tmpdir(), "sweet-house-workflow-cancel-date-"));
+  try {
+    const flow = await seedReceivedStockWorkflow(rootDir);
+    const done = await flow.cancel({ requestedAt });
+    assert.equal(done.status, "cancelled");
+    assert.equal(done.cancellation.requestedAt, requestedAt);
+    const [reversal] = flow.reversals();
+    assert.equal(reversal.movementDate, expected);
+    assert.equal(reversal.movementNo, `MOV-${expected.replaceAll("-", "")}-00001`);
+  } finally { await rm(rootDir, { recursive: true, force: true }); }
+});
+
+// Both plans below are for 1 January in Bangkok. The release before this rule
+// dated them 31 December (UTC) and did not publish the date with the workflow.
+for (const plannedBy of ["this release", "the previous release"]) {
+  for (const planLost of [false, true]) test(`a cancellation planned by ${plannedBy} keeps its stock date when repeated later${planLost ? " without the plan" : ""}`, async () => {
+    const rootDir = await mkdtemp(join(tmpdir(), "sweet-house-workflow-cancel-same-date-"));
+    try {
+      const flow = await seedReceivedStockWorkflow(rootDir);
+      const original = await readFile(flow.receiptPath, "utf8");
+      const requestedAt = "2026-12-31T18:00:00.000Z";
+      const isOld = plannedBy === "the previous release";
+      const expected = isOld ? "2026-12-31" : "2027-01-01";
+      const first = await flow.cancel({ requestedAt: isOld ? "2026-12-31T09:00:00.000Z" : requestedAt, sheetDeleter: sheetOutage });
+      assert.equal(first.status, "cancellation_pending");
+      const cancellation = { ...first.cancellation, requestedAt };
+      if (isOld) {
+        delete cancellation.cancellationDate;
+        const plan = JSON.parse(await readFile(flow.sidecarPath, "utf8"));
+        await writeFile(flow.sidecarPath, JSON.stringify({ ...plan, requestedAt }));
+      }
+      await writeFile(flow.receiptPath, original);
+      const row = JSON.parse(await readFile(flow.transactionPath, "utf8"));
+      await writeFile(flow.transactionPath, JSON.stringify({ ...row, status: first.status, baseStatus: first.baseStatus, cancellation }));
+      if (planLost) await rm(flow.sidecarPath);
+
+      for (const later of ["2027-01-02T09:00:00.000Z", "2027-02-01T01:00:00.000Z"]) {
+        assert.equal((await flow.cancel({ requestedAt: later })).status, "cancelled");
+        assert.equal(flow.onHand(), 0);
+        assert.deepEqual(flow.reversals().map((movement) => movement.movementDate), [expected]);
+      }
+    } finally { await rm(rootDir, { recursive: true, force: true }); }
+  });
+}
+
+test("a workflow being cancelled refuses a new draft before it takes a number", async () => {
+  const rootDir = await mkdtemp(join(tmpdir(), "sweet-house-workflow-cancel-draft-"));
+  try {
+    const flow = await seedReceivedStockWorkflow(rootDir);
+    const payload = await flow.receipt();
+    await flow.cancel({ requestedAt: "2026-09-22T09:00:00.000Z", sheetDeleter: sheetOutage });
+    await assert.rejects(saveSubstituteReceiptDraft({
+      rootDir,
+      payload: validSubstituteReceiptPayload({ receiptType: "stock_purchase", transactionNo: payload.transactionNo, workflowTemplateId: payload.workflowTemplateId, workflowStepId: payload.workflowStepId }),
+      numberAllocator: () => assert.fail("no number may be taken"),
+    }), { code: "WORKFLOW_CANCELLATION_IN_PROGRESS" });
+  } finally { await rm(rootDir, { recursive: true, force: true }); }
+});
+
 test("a repeated cancellation still refuses a document that moved on after the plan", async () => {
   const rootDir = await mkdtemp(join(tmpdir(), "sweet-house-workflow-cancel-moved-"));
   try {

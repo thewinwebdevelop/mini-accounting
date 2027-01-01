@@ -97,6 +97,7 @@ const {
   stockReceivingStep,
 } = require("./forms/workflow.logic.js");
 const { validateExpenseRequest } = require("./forms/expense-request.logic.js");
+const { bangkokDate } = require("./forms/bangkok-date.logic.js");
 const {
   getDocumentTypeDefinition,
 } = require("./forms/workflow.logic.js");
@@ -1545,6 +1546,17 @@ async function lineWorkflowEvidenceUploads(request,payload,documentKind,files,is
   return uploads;
 }
 
+// Saving a document checks the workflow it belongs to. A Cloud Run instance can
+// start without that workflow, so load it first. A workflow that does not exist
+// stays missing, and the save itself refuses it.
+async function loadParentWorkflow(...records) {
+  if (!cloudRun) return;
+  const numbers = new Set(records.map((record) => String(record?.payload?.transactionNo || record?.transactionNo || "").trim()));
+  for (const transactionNo of numbers) {
+    if (/^TXN-\d{4}-(0[1-9]|1[0-2])-\d{4}$/.test(transactionNo)) await ensureLocalCloudWorkflowTransaction(transactionNo);
+  }
+}
+
 async function handleExpenseSubmission(request, response) {
   try {
     const body = await readRequestBody(request);
@@ -1562,7 +1574,8 @@ async function handleExpenseSubmission(request, response) {
       loadExisting: (requestNo) => getSubmittedExpenseRequest(rootDir, requestNo),
       existingAction: ACTIONS.DOCUMENT_SUBMIT,
     })) return;
-    if (cloudRun && payload.requestNo) await ensureLocalCloudDocument({ documentKind: "expense_request", documentNo: payload.requestNo, localLoad: () => getSubmittedExpenseRequest(rootDir, payload.requestNo) });
+    const existing = cloudRun && payload.requestNo ? await ensureLocalCloudDocument({ documentKind: "expense_request", documentNo: payload.requestNo, localLoad: () => getSubmittedExpenseRequest(rootDir, payload.requestNo) }) : null;
+    await loadParentWorkflow(payload, existing);
     files.push(...await lineWorkflowEvidenceUploads(request,payload,"expense_request",files));
     const result = await documentDataAdapter.save({
       documentKind: "expense_request",
@@ -1603,7 +1616,8 @@ async function handleSubstituteReceiptSubmission(request, response) {
       loadExisting: (receiptNo) => getSubmittedSubstituteReceipt(rootDir, receiptNo),
       existingAction: ACTIONS.DOCUMENT_SUBMIT,
     })) return;
-    if (cloudRun && payload.receiptNo) await ensureLocalCloudDocument({ documentKind: "substitute_receipt", documentNo: payload.receiptNo, localLoad: () => getSubmittedSubstituteReceipt(rootDir, payload.receiptNo) });
+    const existing = cloudRun && payload.receiptNo ? await ensureLocalCloudDocument({ documentKind: "substitute_receipt", documentNo: payload.receiptNo, localLoad: () => getSubmittedSubstituteReceipt(rootDir, payload.receiptNo) }) : null;
+    await loadParentWorkflow(payload, existing);
     files.push(...await lineWorkflowEvidenceUploads(request,payload,"substitute_receipt",files));
     const result = await documentDataAdapter.save({
       documentKind: "substitute_receipt",
@@ -1643,7 +1657,8 @@ async function handleSubstituteReceiptDraftSave(request, response) {
       documentKind: "substitute_receipt",
       loadExisting: (receiptNo) => getSubmittedSubstituteReceipt(rootDir, receiptNo),
     })) return;
-    if (cloudRun && payload.receiptNo) await ensureLocalCloudDocument({ documentKind: "substitute_receipt", documentNo: payload.receiptNo, localLoad: () => getSubmittedSubstituteReceipt(rootDir, payload.receiptNo) });
+    const existing = cloudRun && payload.receiptNo ? await ensureLocalCloudDocument({ documentKind: "substitute_receipt", documentNo: payload.receiptNo, localLoad: () => getSubmittedSubstituteReceipt(rootDir, payload.receiptNo) }) : null;
+    await loadParentWorkflow(payload, existing);
     files.push(...await lineWorkflowEvidenceUploads(request,payload,"substitute_receipt",files));
     const result = await documentDataAdapter.save({
       documentKind: "substitute_receipt",
@@ -2063,13 +2078,14 @@ async function handleWorkflowDocumentSubmission(request, response) {
     const expectedSourceHash = cloudRun && requestedDocumentNo
       ? await documentDataAdapter.getSourceHash({ documentKind: data.documentKind, documentNo: requestedDocumentNo })
       : undefined;
-    if (cloudRun && requestedDocumentNo) {
-      await ensureLocalCloudDocument({
+    const loadedDocument = cloudRun && requestedDocumentNo
+      ? await ensureLocalCloudDocument({
         documentKind: data.documentKind,
         documentNo: requestedDocumentNo,
         localLoad: () => getWorkflowDocument(rootDir, data.documentKind, requestedDocumentNo),
-      });
-    }
+      })
+      : null;
+    await loadParentWorkflow(data, loadedDocument);
     const existingDocument = requestedDocumentNo
       ? await getWorkflowDocument(rootDir, data.documentKind, requestedDocumentNo)
       : null;
@@ -2982,9 +2998,8 @@ async function handleDraftSave(request, response) {
       documentKind: "expense_request",
       loadExisting: (requestNo) => getSubmittedExpenseRequest(rootDir, requestNo),
     })) return;
-    if (cloudRun && payload.requestNo) {
-      await ensureLocalCloudDocument({ documentKind: "expense_request", documentNo: payload.requestNo, localLoad: () => getSubmittedExpenseRequest(rootDir, payload.requestNo) });
-    }
+    const existing = cloudRun && payload.requestNo ? await ensureLocalCloudDocument({ documentKind: "expense_request", documentNo: payload.requestNo, localLoad: () => getSubmittedExpenseRequest(rootDir, payload.requestNo) }) : null;
+    await loadParentWorkflow(payload, existing);
     files.push(...await lineWorkflowEvidenceUploads(request,payload,"expense_request",files));
     const result = await documentDataAdapter.save({
       documentKind: "expense_request",
@@ -3351,7 +3366,7 @@ function platformOrderImportDetail(payload = {}) {
 
 async function createCloudPlatformOrderImport(parsed, { platform, fileName }) {
   const timestamp = new Date().toISOString();
-  const importNo = `IMP-${timestamp.slice(0, 10).replace(/-/g, "")}-${randomUUID()}`;
+  const importNo = `IMP-${bangkokDate(timestamp).replace(/-/g, "")}-${randomUUID()}`;
   const [saleSkus, balances] = await Promise.all([
     inventoryCloudRepository.listSaleSkus({ includeInactive: false }),
     inventoryCloudRepository.listInventoryBalances(),
@@ -3528,7 +3543,7 @@ async function handlePlatformOrderImportPost(importId, response) {
           source_id: id,
           stock_sku_source_id: component.stockSkuId,
           movement_type: "sale_out",
-          movement_date: postedAt.slice(0, 10),
+          movement_date: bangkokDate(postedAt),
           quantity: component.requiredQuantity,
           unit_cost: Number(component.unitCost || 0).toFixed(2),
           total_cost: (Math.round(Number(component.unitCost || 0) * component.requiredQuantity * 100) / 100).toFixed(2),

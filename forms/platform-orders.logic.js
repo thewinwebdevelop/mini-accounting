@@ -1,4 +1,5 @@
 const { openInventoryDatabase, ensureInventorySchema } = require("./inventory-db.logic.js");
+const { bangkokDate } = require("./bangkok-date.logic.js");
 
 const PLATFORM_VALUES = new Set(["shopee", "tiktok", "manual"]);
 const HEADER_ALIASES = {
@@ -128,7 +129,7 @@ function mapOrder(row) {
 }
 
 function createImportNo(timestamp, db) {
-  const datePart = timestamp.slice(0, 10).replace(/-/g, "");
+  const datePart = bangkokDate(timestamp).replace(/-/g, "");
   const count = db.prepare(`
     SELECT COUNT(*) AS count
     FROM platform_order_imports
@@ -138,7 +139,7 @@ function createImportNo(timestamp, db) {
 }
 
 function createMovementNo(movementDate, db) {
-  const compactDate = cleanText(movementDate).replace(/-/g, "") || new Date().toISOString().slice(0, 10).replace(/-/g, "");
+  const compactDate = cleanText(movementDate).replace(/-/g, "") || bangkokDate().replace(/-/g, "");
   const prefix = `MOV-${compactDate}-`;
   const latest = db.prepare(`
     SELECT movement_no
@@ -694,7 +695,7 @@ function postPlatformOrderImport(rootDir, importId, options = {}) {
       db.exec("BEGIN");
       transactionOpen = true;
       const timestamp = nowIso(options);
-      const movementDate = timestamp.slice(0, 10);
+      const movementDate = bangkokDate(timestamp);
       const postedMovements = [];
       const matchedLines = detail.lines.filter((item) => item.postable && item.matchStatus === "matched");
       const insufficientLineIds = findInsufficientLinesForPosting(db, matchedLines.filter((line) => !line.postedAt));

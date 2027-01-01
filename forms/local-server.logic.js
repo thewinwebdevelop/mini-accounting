@@ -37,6 +37,7 @@ const {
   validateStockCostCompletion,
 } = require("./workflow-document.logic.js");
 const { assertDocumentTransition } = require("./document-lifecycle.logic.js");
+const { bangkokDate } = require("./bangkok-date.logic.js");
 const { canonicalHash } = require("./data-backend.logic.js");
 const {
   DOCUMENT_TYPE_DEFINITIONS,
@@ -1605,6 +1606,7 @@ async function validateWorkflowRelation(rootDir, payload = {}, documentKind) {
   if (!step || step.documentKind !== documentKind) {
     throw new Error("ขั้นตอน Workflow ไม่ตรงกับชนิดเอกสาร");
   }
+  await assertWorkflowMutationAllowed(rootDir, transaction.transactionNo);
   return {
     transactionNo: transaction.transactionNo,
     workflowTemplateId: transaction.workflowTemplateId,
@@ -4023,6 +4025,7 @@ async function assertCancellationStockPreflight(rootDir, stockEffects, inventory
 function buildCancellationSummary(sidecar) {
   return {
     requestedAt: sidecar.requestedAt,
+    cancellationDate: sidecar.cancellationDate,
     cancelledAt: sidecar.cancelledAt || "",
     requestedBy: sidecar.requestedBy || "",
     pendingEffects: [
@@ -4246,10 +4249,15 @@ async function createCancellationSidecarIfAbsent(rootDir, transaction, actor, re
     ];
     const eventTime = resumed?.requestedAt || (typeof requestedAt === "function" ? requestedAt() : requestedAt);
     if (typeof eventTime !== "string" || !/^\d{4}-\d{2}-\d{2}T/.test(eventTime)) throw workflowCancellationError("INVALID_CANCELLATION_REQUEST", "วันที่ยกเลิกไม่ถูกต้อง", 400);
+    // The stock reversal refuses a second date, so a resumed cancellation keeps
+    // the first one. Cancellations without a stored date were planned in UTC.
+    const cancellationDate = resumed?.requestedAt
+      ? resumed.cancellationDate || eventTime.slice(0, 10)
+      : bangkokDate(eventTime);
     const plan = { transactionNo: latest.transactionNo, baseStatus: latest.completedAt ? "completed" : "in_progress", baseCompletedAt: latest.completedAt || "", children: childEffects.map(({ documentKind, documentNo, workflowStepId, originalStatus, target }) => ({ documentKind, documentNo, workflowStepId, originalStatus, target })), stockEffects: stockEffects.map(cancellationStockEffectPlan), sheetEffects: sheetEffects.map(({ sourceKey, knownLocations }) => ({ sourceKey, knownLocations })) };
     const sidecar = {
       schemaVersion: WORKFLOW_CANCELLATION_SCHEMA_VERSION, transactionNo: latest.transactionNo, accountingMonth: latest.accountingMonth,
-      status: "cancellation_pending", requestedAt: eventTime, requestedBy: resumed?.requestedAt ? resumed.requestedBy || "" : actor, cancellationDate: eventTime.slice(0, 10),
+      status: "cancellation_pending", requestedAt: eventTime, requestedBy: resumed?.requestedAt ? resumed.requestedBy || "" : actor, cancellationDate,
       baseStatus: plan.baseStatus, baseCompletedAt: plan.baseCompletedAt, planHash: cancellationPlanHash(plan),
       children: childEffects.map((effect) => ({ ...effect })), stockEffects, sheetEffects, attempts: [], cancelledAt: "",
     };
