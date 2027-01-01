@@ -4,6 +4,7 @@ import {join} from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {fixture,bill,pdfText,approval,approvalOfSet,today,transfer,draftSet,approvedSet,logic,python,sha} from "./expense-sets.fixture.mjs";
+import {fakeGoogle} from "./google.fixture.mjs";
 
 const payloadOf=async(root,kind,no)=>(await (kind==="expense_request"?logic.getSubmittedExpenseRequest(root,no):kind==="substitute_receipt"?logic.getSubmittedSubstituteReceipt(root,no):logic.getWorkflowDocument(root,kind,no))).payload;
 const payloads=(f,steps)=>Promise.all(steps.filter(s=>s.documentNo).map(s=>payloadOf(f.root,s.documentKind,s.documentNo)));
@@ -281,4 +282,68 @@ test("one slip closes one set: the same file or the same bank transfer is refuse
   assert.equal((await f.ok("set_close",{...transfer(files[3],d),bankReference:"D-1"})).closed,true);
   assert.equal((await f.ok("set_close",{...transfer(files[4],loser),bankReference:"E-1"})).closed,true);
   assert.equal((await f.ok("set_status",{batchId:loser.batchId})).workflowStatus,"completed");
+});
+
+const WARNING=/ยังไม่ได้ตั้งผู้อนุมัติ.*ช่องผู้อนุมัติใน PDF จะว่าง.*company-settings/;
+test("a set says before its approval that no approver is set and where to set one, until the owner does",{timeout:120000},async t=>{
+  const f=await fixture(t);
+  const a=await draftSet(f,"noapprover");
+  const A={batchId:a.batchId};
+  const prepared=await f.ok("prepare_step",A);
+  const told=r=>r.approval.warnings.filter(w=>WARNING.test(w));
+  // One for each kind: the request, the certificate and the voucher that follows. And the approval is still possible.
+  assert.deepEqual([told(prepared).length,prepared.nextAction],[3,"ask_owner_approval"],JSON.stringify(prepared.approval));
+  const detail=async no=>(await f.web(`/api/expense-requests/${no}`)).body;
+  const no=prepared.documents[0].documentNo;
+  assert.match((await detail(no)).approverWarnings.join(),WARNING);
+  const {revision}=(await f.web("/api/document-approvers")).body;
+  const saved=await post(f,"/api/document-approvers",{revision,approver:{userId:"fixture",name:"ผู้อนุมัติ ตัวอย่าง",position:"กรรมการ",documentKinds:["expense_request","substitute_receipt","payment_voucher"],startDate:"2026-01-01"}});
+  assert.equal(saved.status,200,JSON.stringify(saved.body));
+  assert.deepEqual(told(await f.ok("prepare_step",A)),[]);
+  assert.equal((await detail(no)).approverWarnings,undefined);
+  await f.ok("set_approve",approvalOfSet(a.batchId,await f.ok("prepare_step",A)));
+  assert.equal((await payloadOf(f.root,"expense_request",no)).approverSnapshot.name,"ผู้อนุมัติ ตัวอย่าง");
+});
+
+test("the slip of cancelled work stays used until the owner releases it with a reason",{timeout:240000},async t=>{
+  const google=await fakeGoogle(t);
+  const f=await fixture(t,{google});
+  const [waiting,closed,other,last]=[await approvedSet(f,"cancelA"),await approvedSet(f,"cancelB"),await approvedSet(f,"cancelC"),await approvedSet(f,"cancelD")];
+  const files=f.pictures(["ca","cb"]);
+  const cancel=async set=>{
+    const r=await post(f,`/api/workflow-transactions/${(await f.ok("set_status",{batchId:set.batchId})).transactionNo}/cancel`,{confirmed:true});
+    return r.status;
+  };
+  const release=(set,more={})=>({batchId:set.batchId,reason:"งานยกเลิก โอนของชุดใหม่",confirmOwnerDecision:true,...more});
+  assert.equal((await f.ok("set_close",{...transfer(files[0],waiting,{amount:"1.00"}),bankReference:"CA-1"})).closed,false);
+  assert.equal((await f.ok("set_close",{...transfer(files[1],closed),bankReference:"CB-1"})).closed,true);
+  // Work that is closed and not cancelled keeps its slip.
+  await f.refused(/ปิดแล้ว/,"set_discard_slip",release(closed));
+  for(const [i,[set,target]] of [[waiting,other],[closed,last]].entries()) {
+    if(i) {
+      // Google is away, so the work is only partly cancelled.
+      google.state.fail=()=>true;
+      assert.equal(await cancel(set),202);
+      await f.refused(/ยังยกเลิกไม่เสร็จ/,"set_discard_slip",release(set));
+      google.state.fail=null;
+    }
+    assert.equal(await cancel(set),200);
+    const reuse={...transfer(files[i],target),bankReference:i?"CB-1":"CA-1"};
+    await f.refused(/ไปแล้ว/,"set_close",reuse);
+    await f.refused(/reason/,"set_discard_slip",{...release(set),reason:undefined});
+    const refused=await f.post({action:"set_discard_slip",...release(set)},f.docsKey);
+    assert.deepEqual([refused.status,refused.body.code],[403,"DOCS_TEAM_DENIED"]);
+    const released=await f.ok("set_discard_slip",release(set));
+    assert.equal(released.releasedAfterCancellation,true);
+    const {slip,slipHistory,workflowStatus}=await f.ok("set_status",{batchId:set.batchId});
+    assert.deepEqual([slip,slipHistory?.length,workflowStatus],[undefined,1,"cancelled"]);
+    const [h]=slipHistory;
+    assert.deepEqual([h.reason,h.status,h.afterCancellation,h.reference],["งานยกเลิก โอนของชุดใหม่","discarded",true,reuse.bankReference]);
+    assert.ok(h.decidedBy&&h.decidedAt&&!h.keys);
+    await f.refused(/ปลดไปแล้ว/,"set_discard_slip",release(set));
+    assert.equal((await f.ok("set_close",reuse)).closed,true);
+  }
+  // The cancelled voucher still shows what was paid with it.
+  const no=(await f.ok("set_status",{batchId:closed.batchId})).steps.find(s=>s.documentKind==="payment_voucher").documentNo;
+  assert.equal((await payloadOf(f.root,"payment_voucher",no)).transferProof.reference,"CB-1");
 });

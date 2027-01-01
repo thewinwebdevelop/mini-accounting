@@ -16,7 +16,7 @@ export const python=process.env.SWEET_HOUSE_PYTHON||"python3";
 export const sha=b=>createHash("sha256").update(b).digest("hex");
 const COMPLETE={templateId:"complete_docs",name:"เอกสารครบ",active:true,documentSteps:[{documentKind:"expense_request"},{documentKind:"payment_voucher"}]};
 
-export async function fixture(t,{sets="1",approve="1",signing=true,env:more={}}={}) {
+export async function fixture(t,{sets="1",approve="1",signing=true,google,env:more={}}={}) {
   const root=await mkdtemp(join(tmpdir(),"expense-sets-"));
   const key=randomBytes(32).toString("hex");
   const secret=join(root,"key");
@@ -25,13 +25,14 @@ export async function fixture(t,{sets="1",approve="1",signing=true,env:more={}}=
   const docsSecret=join(root,"docs-key");
   await writeFile(docsSecret,docsKey,{mode:0o600});
   await logic.saveWorkflowTemplate({rootDir:root,template:COMPLETE});
+  await google?.connect(root);
   const app=spawn(process.execPath,["local-server.mjs"],{env:{
     PATH:process.env.PATH,HOME:process.env.HOME,SWEET_HOUSE_PYTHON:process.env.SWEET_HOUSE_PYTHON||"",
     GOOGLE_API_BASE_URL:"http://127.0.0.1:9",GOOGLE_SHEETS_API_BASE_URL:"http://127.0.0.1:9",GOOGLE_OAUTH_TOKEN_URL:"http://127.0.0.1:9/token",
     PORT:"0",SWEET_HOUSE_ROOT_DIR:root,LINE_WORKFLOW_ENABLED:"1",EXPENSE_SETS:sets,
     SWEET_HOUSE_SESSION_SECRET:randomBytes(32).toString("hex"),EXPENSE_MCP_OWNER:"fixture",
     EXPENSE_MCP_HASH:sha(key),EXPENSE_MCP_DOCS_HASH:sha(docsKey),EXPENSE_MCP_APPROVE:approve,
-    SWEET_HOUSE_AUTH_MODE:"mock",SWEET_HOUSE_MOCK_USER_ID:"fixture",SWEET_HOUSE_MOCK_ROLE:"owner",SWEET_HOUSE_MOCK_DISPLAY_NAME:"Fixture Owner",...more
+    SWEET_HOUSE_AUTH_MODE:"mock",SWEET_HOUSE_MOCK_USER_ID:"fixture",SWEET_HOUSE_MOCK_ROLE:"owner",SWEET_HOUSE_MOCK_DISPLAY_NAME:"Fixture Owner",...google?.env,...more
   },stdio:["ignore","pipe","inherit"]});
   t.after(async()=>{app.kill();await rm(root,{recursive:true,force:true})});
   let base;

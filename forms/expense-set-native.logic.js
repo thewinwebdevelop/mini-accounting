@@ -246,6 +246,8 @@ function createExpenseSetServices({ rootDir, store, actor, cloudRun, documentDat
       if (target.stored.signers?.reviewer && !target.stored.signers.reviewer.reviewedAt) warnings.push(`ผู้ตรวจยังไม่ได้กด "ตรวจแล้ว" ใน ${target.no} ช่องผู้ตรวจจะไม่มีวันที่`);
     }
     const waiting = targets.filter(t => t.status !== 'completed');
+    // The voucher follows from the same approval, and has its own approver box.
+    if (waiting.length && voucher.documentNo && !voucher.completed) warnings.push(...(await signing?.approverWarnings?.({ documentKind: VOUCHER, payload: { setRef: batch.refId } }) || []));
     const ready = waiting.length > 0 && targets.every(t => PENDING.includes(t.status) || DONE.includes(t.status)) && targets.every(t => hasFormPdf(t.pdfs));
     const view = target => {
       const { canApprove, ...rest } = reviewView(target, state);
@@ -401,12 +403,24 @@ function createExpenseSetServices({ rootDir, store, actor, cloudRun, documentDat
   // The owner decided that the recorded slip does not belong to this set.
   async function discardSlip({ batch: { id }, reason }) {
     return perBatch({ id }, async () => {
-      const { batch, state, voucher } = await openSet(id);
+      const found = await store.get(id);
+      if (!isSet(found)) reject(409, 'รายการนี้ไม่ใช่ชุดหลายบิล');
+      const flow = await progress(found);
+      // A slip stays with its set after the work is cancelled, until the owner lets it go.
+      const cancelled = Boolean(flow?.cancelled);
+      const { batch, state, voucher } = cancelled ? { batch: found, state: flow, voucher: voucherOf(flow.steps) } : await openSet(id);
       assertDocumentAccess(actor, state.tx, ACTIONS.DOCUMENT_COMPLETE);
-      if (voucher.completed) reject(409, 'ชุดนี้ปิดแล้ว ยกเลิกสลิปไม่ได้');
-      if (!batch.slip) reject(409, 'ชุดนี้ไม่มีสลิปที่รอเจ้าของตัดสิน');
-      await store.discardSlip({ id, actor, reason, at: new Date().toISOString(), by: auditName() });
-      return { refId: batch.refId, slipDiscarded: true };
+      if (cancelled && state.tx.status !== 'cancelled') reject(409, 'ชุดนี้ยังยกเลิกไม่เสร็จ ยกเลิกให้สำเร็จบนเว็บก่อนปลดสลิป');
+      if (!cancelled && voucher.completed) reject(409, 'ชุดนี้ปิดแล้ว ยกเลิกสลิปไม่ได้');
+      let slip = batch.slip;
+      // Attached on the web: only the cancelled voucher knows it.
+      if (cancelled && !slip && !batch.slipReleased && voucher?.documentNo) {
+        const proof = (await loadTarget(batch, VOUCHER, voucher.documentNo)).payload.transferProof;
+        if (proof) slip = { status: 'closed', keys: slipKeys(proof), sha256: proof.sha256, date: proof.date, amount: proof.amount, reference: proof.reference };
+      }
+      if (!slip) reject(409, cancelled ? 'ชุดที่ยกเลิกนี้ไม่มีสลิปที่ต้องปลด หรือปลดไปแล้ว' : 'ชุดนี้ไม่มีสลิปที่รอเจ้าของตัดสิน');
+      await store.discardSlip({ id, actor, reason, at: new Date().toISOString(), by: auditName(), ...(cancelled && { cancelled, slip }) });
+      return { refId: batch.refId, slipDiscarded: true, ...(cancelled && { releasedAfterCancellation: true }) };
     });
   }
   return { prepareSet, reviewSet, approveSet, pullBackSet, closeSet, discardSlip };

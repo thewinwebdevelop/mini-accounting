@@ -217,6 +217,7 @@ function billView(batch, bill, numbers = new Map(attachments(batch).map(a => [a.
       steps: batch.templateSnapshot.documentSteps.flatMap((s, i) => batch.evidenceSteps[id].includes(s.stepId) ? [i + 1] : []) })),
     ...(duplicates?.length && { duplicates, duplicatesWaiting: unresolvedDuplicates(bill).length }) };
 }
+const shownSlip = ({ keys, sha256, ...shown }) => shown;
 function setSummary(batch) {
   const numbers = new Map(attachments(batch).map(a => [a.id, a.attachmentNo]));
   const { errors, warnings } = checkSet(batch);
@@ -224,7 +225,7 @@ function setSummary(batch) {
     templateName: batch.templateSnapshot.name, ...batch.set, billCount: batch.bills.length, fileCount: batch.evidenceIds.length,
     netPayment: netPayment(batch.bills), categoryTotals: categoryTotals(batch.bills), submitErrors: errors, warnings,
     bills: batch.bills.map(b => billView(batch, b, numbers)), transactionNo: batch.transactionNo, steps: batch.steps, error: batch.error,
-    ...(batch.slip && { slip: (({ keys, sha256, ...shown }) => shown)(batch.slip) }) };
+    ...(batch.slip && { slip: shownSlip(batch.slip) }), ...(batch.slipHistory?.length && { slipHistory: batch.slipHistory.map(shownSlip) }) };
 }
 
 // ---- Changes. Each works on a copy and returns the fields to store. ----

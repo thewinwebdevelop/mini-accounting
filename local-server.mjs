@@ -102,7 +102,7 @@ const {
   stockReceivingStep,
 } = require("./forms/workflow.logic.js");
 const { validateExpenseRequest } = require("./forms/expense-request.logic.js");
-const { slipKeys } = require("./forms/expense-set.logic.js");
+const { slipKeys, isSet: isExpenseSet } = require("./forms/expense-set.logic.js");
 const { WEB_KINDS, documentRecord, findDuplicates, describe: describeDuplicate } = require("./forms/expense-duplicates.logic.js");
 const { bangkokDate } = require("./forms/bangkok-date.logic.js");
 const {
@@ -307,6 +307,7 @@ function paymentAccounts() {
 }
 const documentSigning = sessionAuthMode ? createDocumentSigning({
   signerFor: (role, documentKind) => documentApprovers().signerFor(role, documentKind),
+  hasApprover: documentKind => documentApprovers().hasApprover(documentKind),
   accountOf: userId => paymentAccounts().accountOf(userId),
   accountChange: async ({ userId, setId }) => {
     const sets = (await lineWorkflow.store.listExpenseBatches({})).filter(batch => batch.set && batch.ownerUserId === userId);
@@ -2478,7 +2479,7 @@ async function handleWorkflowDocumentGet(documentKind, documentNo, response) {
       ? await getWorkflowDocumentFiles(rootDir, documentKind, documentNo)
       : null;
     sendJson(response, 200, omitAbsoluteFolderPath({
-      ...record,
+      ...await withApproverWarnings(documentKind, record),
       ...(files ? {
         pdfFiles: files.pdfFiles.map(omitAbsolutePathFromFileEntry),
         rawFiles: files.rawFiles.map(omitAbsolutePathFromFileEntry),
@@ -3233,6 +3234,18 @@ async function handleSubstituteReceiptList(request, response) {
   }
 }
 
+// A monthly document that still waits says when nobody was named to approve it. Supabase
+// records are flat, local ones keep the document in `payload`.
+async function withApproverWarnings(documentKind, record) {
+  const payload = record?.payload || record;
+  if (!documentSigning || !payload || !["draft", "submitted", "pending_approval"].includes(record.status || payload.status || "draft")) return record;
+  // A draft gets its link to the set only when it is sent, so its workflow tells.
+  const batch = !payload.expenseSet && !payload.setRef && payload.transactionNo && lineWorkflow.enabled
+    ? await lineWorkflow.store.findByTransaction({ transactionNo: payload.transactionNo }) : null;
+  const approverWarnings = await documentSigning.approverWarnings({ documentKind, payload: batch && isExpenseSet(batch) ? { ...payload, setRef: { refId: batch.refId } } : payload });
+  return approverWarnings.length ? { ...record, approverWarnings } : record;
+}
+
 async function handleSubmittedExpenseRequestGet(requestNo, request, response) {
   try {
     const localResult = await ensureLocalCloudDocument({
@@ -3242,7 +3255,7 @@ async function handleSubmittedExpenseRequestGet(requestNo, request, response) {
     });
     const result = sessionAuthMode ? hideAccountNo(await documentDataAdapter.get({ localResult, documentKind: "expense_request", documentNo: requestNo }), request.auth)
       : await documentDataAdapter.get({ localResult, documentKind: "expense_request", documentNo: requestNo });
-    sendJson(response, 200, result && localResult?.pdfFiles?.length ? { ...result, pdfFiles: localResult.pdfFiles } : result);
+    sendJson(response, 200, await withApproverWarnings("expense_request", result && localResult?.pdfFiles?.length ? { ...result, pdfFiles: localResult.pdfFiles } : result));
   } catch (error) {
     sendJson(response, error.statusCode || (error.code === "INVALID_DOCUMENT_NUMBER" ? 400 : 404), { ...(error.code ? { code: error.code } : {}), error: error.message || "Cannot load expense request" });
   }
@@ -3256,7 +3269,7 @@ async function handleSubmittedSubstituteReceiptGet(receiptNo, response) {
       localLoad: () => getSubmittedSubstituteReceipt(rootDir, receiptNo),
     });
     const result = await documentDataAdapter.get({ localResult, documentKind: "substitute_receipt", documentNo: receiptNo });
-    sendJson(response, 200, result && localResult?.pdfFiles?.length ? { ...result, pdfFiles: localResult.pdfFiles } : result);
+    sendJson(response, 200, await withApproverWarnings("substitute_receipt", result && localResult?.pdfFiles?.length ? { ...result, pdfFiles: localResult.pdfFiles } : result));
   } catch (error) {
     sendJson(response, error.statusCode || (error.code === "INVALID_DOCUMENT_NUMBER" ? 400 : 404), { ...(error.code ? { code: error.code } : {}), error: error.message || "Cannot load substitute receipt" });
   }

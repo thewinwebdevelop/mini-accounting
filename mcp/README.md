@@ -94,7 +94,7 @@ One expense request that covers many bills. SETS needs `EXPENSE_SETS=1` on the b
 | expense_set_approve | SETS + APPROVE | Approves every document before the voucher at once, recorded on each one. Needs `setReviewToken` and `netPayment` from the prepared PDFs |
 | expense_set_pull_back | SETS + APPROVE | Takes a set that was not transferred back to drafts with a reason. Earlier versions are kept |
 | expense_set_close | SETS + APPROVE | Closes the voucher with the transfer slip, without a second approval when everything matches |
-| expense_set_discard_slip | SETS + APPROVE | Releases a slip that the owner decided does not belong to the set |
+| expense_set_discard_slip | SETS + APPROVE | Releases a slip that the owner decided does not belong to the set. Also releases the slip of a set whose workflow was cancelled: until then it counts as used. The reason, date and person stay in `slipHistory` |
 
 - Tools with SETS alone only prepare, submit and edit drafts. A client without APPROVE has no tool that approves, completes, revises or syncs.
 - Bills change only while the request is a draft. After that every change returns 409 and stores nothing. The web shows such a request read-only, with approval as usual.

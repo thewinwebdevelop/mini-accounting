@@ -249,14 +249,15 @@ function transition(state, method, a) {
     case 'discardSlip':
       {
         const b = owned(a.id, a.actor);
-        if (!b.slip || b.slip.status === 'closed') fail(409, 'ชุดนี้ไม่มีสลิปที่รอเจ้าของตัดสิน');
+        const slip = b.slip || a.cancelled && !b.slipReleased && a.slip;
+        if (!slip || slip.status === 'closed' && !a.cancelled) fail(409, 'ชุดนี้ไม่มีสลิปที่รอเจ้าของตัดสิน');
         for (const [k, s] of Object.entries(state.slips || {})) if (s.setId === b.id) delete state.slips[k];
-        return update(b, { slip: null, slipHistory: [...(b.slipHistory || []), { ...b.slip, status: 'discarded', reason: a.reason, decidedAt: a.at, decidedBy: a.by }] });
+        return update(b, { slip: null, ...(a.cancelled && { slipReleased: true }), slipHistory: [...(b.slipHistory || []), { ...slip, status: 'discarded', ...(a.cancelled && { afterCancellation: true }), reason: a.reason, decidedAt: a.at, decidedBy: a.by }] });
       }
     case 'listExpenseBatches':
       // Everyone's, as the same bill may have been claimed by someone else.
       return Object.values(state.batches).filter(b => b.state !== 'cancelled' && (b.bills || b.reviewedContext || b.extractedContext))
-        .map(({ id, bills, set, reviewedContext, extractedContext, transactionNo, createdAt, source, ownerUserId }) => ({ id, bills, set, reviewedContext, extractedContext, transactionNo, createdAt, source, ownerUserId }));
+        .map(({ id, bills, set, reviewedContext, extractedContext, transactionNo, createdAt, source, ownerUserId, refId, slipReleased }) => ({ id, bills, set, reviewedContext, extractedContext, transactionNo, createdAt, source, ownerUserId, refId, slipReleased }));
     case 'queueScan':
       {
         const b = get(a.id);

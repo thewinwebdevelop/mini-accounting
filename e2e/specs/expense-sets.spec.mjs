@@ -238,3 +238,61 @@ test("a set waits for the owner's decision after reload, and the web cannot clos
   expect((saved.payload || saved).transferProof).toBeUndefined();
   await expect(page.locator("#lateSlip")).toBeHidden();
 });
+
+test("the web warns before sending and before approving a set document while no approver is set", async ({ ownerPage: page, localApp }) => {
+  const ok = async (data) => {
+    const response = await page.request.post("/api/expense-assistant", { headers: { "x-expense-key": localApp.expenseKey }, data });
+    const body = await response.json();
+    expect(response.status(), JSON.stringify(body).slice(0, 500)).toBeLessThan(300);
+    return body;
+  };
+  await configureSigning(page, localApp.baseUrl);
+  const { batchId } = await ok({ action: "set_create", templateId: "director_expense_transfer", title: "ชุดไม่มีผู้อนุมัติ", accountingMonth: "2026-09", businessPurpose: "ค่าใช้จ่ายประจำเดือน", requesterName: "Owner" });
+  const set = await ok({ action: "set_save_bill", batchId, billId: "1", files: [{ name: "one.png", dataBase64: png.toString("base64"), evidenceType: "receipt" }],
+    bill: { documentNo: "WARN-1", vendorName: "ร้านเตือน", expenseDate: "2026-09-01", category: "ค่าส่ง/ขนส่ง", purpose: "ส่งของ", amountBeforeVat: "100.00", vatAmount: "7.00", paidAmount: "107.00" } });
+  await ok({ action: "set_create_draft", batchId, revision: set.revision, confirmManual: true });
+  const prepared = await ok({ action: "prepare", batchId });
+  const warning = page.locator("#workflowReviewDialog .workflow-review-warning");
+  const expectWarning = async () => {
+    await expect(warning).toContainText("ยังไม่ได้ตั้งผู้อนุมัติ");
+    await expect(warning).toContainText("ช่องผู้อนุมัติใน PDF จะว่าง");
+    await expect(warning.getByRole("link")).toHaveAttribute("href", "/company-settings");
+  };
+  const requestNo = prepared.documents[0].documentNo;
+  const request = new ExpenseRequestPage(page, requestNo);
+  const voucher = new WorkflowDocumentPage(page, "payment_voucher", prepared.voucherDraft.documentNo);
+
+  await request.open();
+  await page.locator("#approveRequest").click();
+  await expectWarning();
+  await page.keyboard.press("Escape");
+  // The same from a flattened cloud record.
+  const detailRoute = `**/api/expense-requests/${requestNo}`;
+  await page.route(detailRoute, async (route) => {
+    const response = await route.fetch();
+    const { payload, ...record } = await response.json();
+    await route.fulfill({ response, json: { ...record, ...payload } });
+  });
+  await request.reload();
+  await page.locator("#approveRequest").click();
+  await expectWarning();
+  await page.keyboard.press("Escape");
+  await page.unroute(detailRoute);
+
+  await voucher.open();
+  await page.locator("#submitWorkflowDocument").click();
+  await expectWarning();
+  await page.locator("#workflowReviewConfirm").click();
+  await expect.poll(async () => { const saved = await voucher.detail(); return (saved.payload || saved).status; }).toMatch(/submitted|pending_approval/);
+
+  // Once the owner sets an approver, the warning is gone.
+  const { revision } = await (await page.request.get("/api/document-approvers")).json();
+  const saved = await page.request.post("/api/document-approvers", { headers: { origin: localApp.baseUrl }, data: { revision, approver: { userId: "owner-1", name: "ผู้อนุมัติ ตัวอย่าง", position: "กรรมการ", documentKinds: ["expense_request", "substitute_receipt", "payment_voucher"], startDate: "2026-01-01" } } });
+  expect(saved.status(), await saved.text()).toBe(200);
+  await request.reload();
+  const checked = page.waitForResponse((response) => response.url().endsWith(`/api/expense-requests/${requestNo}`));
+  await page.locator("#approveRequest").click();
+  await checked;
+  await expect(page.locator("#workflowReviewDialog")).toBeVisible();
+  await expect(warning).toHaveCount(0);
+});

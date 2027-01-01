@@ -67,6 +67,40 @@
     let pending = null;
 
     let preview = null;
+    let checking = null;
+
+    // What the server wants read before this step, such as an approver nobody has set.
+    // It never blocks: the approval itself is checked on the server.
+    async function loadWarnings(model) {
+      checking?.abort();
+      if (!model.detailUrl || /\/$/.test(model.detailUrl)) return;
+      const controller = new AbortController();
+      checking = controller;
+      let warnings = [];
+      try {
+        const response = await fetch(model.detailUrl, { cache: "no-store", signal: controller.signal });
+        if (response.ok) warnings = (await response.json()).approverWarnings || [];
+        else if (model.mode === "approve") throw new Error();
+      } catch {
+        warnings = ["ตรวจคำเตือนของเอกสารนี้ไม่ได้ ตรวจว่าตั้งผู้อนุมัติแล้วก่อนยืนยัน"];
+      }
+      if (controller.signal.aborted || !warnings.length) return;
+      const box = document.createElement("div");
+      box.className = "workflow-review-warning";
+      box.setAttribute("role", "alert");
+      for (const warning of warnings) {
+        const line = document.createElement("p");
+        line.textContent = warning;
+        box.append(line);
+      }
+      const link = document.createElement("a");
+      link.href = "/company-settings";
+      link.target = "_blank";
+      link.rel = "noopener";
+      link.textContent = "เปิดหน้าตั้งผู้อนุมัติ";
+      box.append(link);
+      content.prepend(box);
+    }
 
     function clearPreview() {
       preview?.abort();
@@ -145,6 +179,7 @@
 
     function close() {
       clearPreview();
+      checking?.abort();
       if (dialog) dialog.hidden = true;
       if (reasonField) reasonField.hidden = true;
       if (reasonInput) reasonInput.value = "";
@@ -157,6 +192,7 @@
       pending = model;
       if (title) title.textContent = model.mode === "approve" ? "ตรวจสอบเอกสารก่อนอนุมัติ" : "ตรวจสอบเอกสารก่อนส่งตรวจอนุมัติ";
       renderReview(content, model);
+      loadWarnings(model);
       const approving = model.mode === "approve";
       if (reject) reject.hidden = !approving;
       if (confirm) confirm.textContent = approving ? "ยืนยันอนุมัติ" : "ยืนยันส่งตรวจอนุมัติ";

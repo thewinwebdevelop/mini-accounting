@@ -319,7 +319,7 @@ if (process.env.SWEET_HOUSE_MCP_APPROVE === "1") {
       refId:z.string().max(200).describe("The Ref ID in the slip's memo, or empty when it has none"),payeeName:z.string().min(1).max(200),amount:money,transferDate:z.string().date(),
       bankReference:z.string().min(1).max(80),ownerDecision:z.object({reason:z.string().min(1).max(500),confirmOwnerDecision:z.literal(true)}).optional()
     },false,true);
-    register("expense_set_discard_slip","set_discard_slip","Discard the recorded slip of a set that could not be closed, because the owner decided in the current chat that it does not belong to it. The slip can then be used for the right set.",{
+    register("expense_set_discard_slip","set_discard_slip","Discard the recorded slip of a set that could not be closed, because the owner decided in the current chat that it does not belong to it. The slip can then be used for the right set. Also releases the slip of a set whose workflow was cancelled, with the reason kept in slipHistory; until then that slip still counts as used.",{
       batchId:setId,reason,confirmOwnerDecision:z.literal(true)
     },false,true);
   }
