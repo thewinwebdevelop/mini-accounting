@@ -6,7 +6,7 @@ from copy import copy
 
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import mm
-from reportlab.platypus import Spacer
+from reportlab.platypus import CondPageBreak, KeepTogether, Spacer
 
 from pdf_common import (
     document_header, detail_grid, totals_table, signature_table, approver_role,
@@ -184,19 +184,23 @@ def build_document_story(payload):
     story = [
         document_header(header_payload, document_title(payload)),
         detail_grid(header_rows),
+        # Kept with a table longer than a page, the heading would leave the first page empty.
+        CondPageBreak(45 * mm),
         paragraph("รายการ", "DocHeading"),
     ]
+    story[-1].style = copy(story[-1].style)
+    story[-1].style.keepWithNext = 0
 
     if bills:
-        # Kept with a table longer than a page, the heading would leave the first page empty.
-        story[-1].style = copy(story[-1].style)
-        story[-1].style.keepWithNext = 0
         return story + [
             certified_bill_table(bills),
             Spacer(1, 4),
-            totals_table([("รวมทั้งสิ้น (บาท)", set_ref.get("amount"))]),
-            Spacer(1, 8),
-            _signature_table(payload, stock_cost_settlement),
+            # A signature on a page of its own would not say what was signed.
+            KeepTogether([
+                totals_table([("รวมทั้งสิ้น (บาท)", set_ref.get("amount"))]),
+                Spacer(1, 8),
+                _signature_table(payload, stock_cost_settlement),
+            ]),
         ]
 
     item_rows = [[
@@ -220,11 +224,11 @@ def build_document_story(payload):
         align_right_cols=[2, 3, 4], compact=bool(proof),
     ))
     story.append(Spacer(1, 2 if proof else 8))
-    story.append(_document_totals(payload))
-    story.append(Spacer(1, 3 if proof else 14))
+    ending = [_document_totals(payload), Spacer(1, 3 if proof else 14)]
     if stock_cost_settlement:
-        story.append(paragraph("ข้าพเจ้าได้รับเงินตามยอดจ่ายสุทธิข้างต้นแล้ว"))
-    story.append(_signature_table(payload, stock_cost_settlement))
+        ending.append(paragraph("ข้าพเจ้าได้รับเงินตามยอดจ่ายสุทธิข้างต้นแล้ว"))
+    ending.append(_signature_table(payload, stock_cost_settlement))
+    story.append(KeepTogether(ending))
     return story
 
 

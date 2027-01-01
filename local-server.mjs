@@ -504,6 +504,18 @@ async function resolveDocumentFileReference({ documentKind, documentNo, section,
 
 const cloudDocumentMutationContext = new AsyncLocalStorage();
 
+// Files of earlier documents leave the memory of a Cloud Run server while nobody else is using it.
+const CLOUD_FILES_KEPT = 450 * 1024 * 1024; // more than the largest monthly set
+let openRequests = 0;
+async function releaseCloudDocuments(options) {
+  if (!cloudRun || !documentFileSynchronizer || openRequests > 1) return;
+  try {
+    if ((await documentFileSynchronizer.release(options)).length) await rebuildDocumentIndex(rootDir);
+  } catch (error) {
+    console.error(`คืนหน่วยความจำของไฟล์เอกสารไม่สำเร็จ: ${error.message}`);
+  }
+}
+
 async function ensureLocalCloudDocument({ documentKind, documentNo, localLoad }) {
   const record = await cloudDocumentReader.ensure({ documentKind, documentNo, localLoad });
   if (cloudRun && record && documentNo) {
@@ -4771,8 +4783,11 @@ async function handleStaticFile(request, response) {
 }
 
 const server = createServer(async (request, response) => {
+  openRequests += 1;
+  response.once("close", () => { openRequests -= 1; });
   return cloudDocumentMutationContext.run(new Map(), async () => {
   const url = new URL(request.url, `http://${request.headers.host}`);
+  if (url.pathname.startsWith("/api/")) await releaseCloudDocuments({ above: CLOUD_FILES_KEPT });
 
   if (request.method === "GET" && url.pathname === "/__e2e__/health") {
     sendJson(response, 200, { ok: true, runId: e2eRunId });
@@ -4822,7 +4837,13 @@ const server = createServer(async (request, response) => {
       const actor = {userId,role:"employee",displayName:docsTeam ? "ทีมเอกสารรายจ่าย (MCP)" : "MCP รายจ่าย"};
       // Off by default. Approvals use the account's current role, never one granted by configuration.
       const approver = runtimeEnv.EXPENSE_MCP_APPROVE === "1" && !docsTeam ? account || actor : null;
-      const result = await expenseAssistant({actor,approver,body:await readJsonBody(request),workflow:lineWorkflow,signing:documentSigning,
+      const body = await readJsonBody(request);
+      // These steps draw every PDF of a set: no room for the files of other sets beside them.
+      if (cloudRun && ["set_create_draft","prepare","set_approve","set_close"].includes(body?.action)) {
+        const batch = body.batchId && await lineWorkflow.store.getForActor(body.batchId,actor).catch(()=>null);
+        await releaseCloudDocuments({keep:batch?.transactionNo || ""});
+      }
+      const result = await expenseAssistant({actor,approver,body,workflow:lineWorkflow,signing:documentSigning,
         sets:runtimeEnv.EXPENSE_SETS === "1",...(docsTeam && {team:"docs"}),
         templates:listRuntimeWorkflowTemplates,profile:()=>cloudRun ? getLineConfirmationProfile({auth:actor}) : null});
       sendJson(response,200,result);

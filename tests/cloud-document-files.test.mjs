@@ -223,3 +223,38 @@ test("restoring a document skips files it already has, keeps the rest and report
     await rm(rootDir, { recursive: true, force: true });
   }
 });
+
+test("released documents leave this server only when Storage has every file, and come back when read", async () => {
+  const rootDir = await mkdtemp(join(tmpdir(), "sweet-house-cloud-files-release-"));
+  const sha = (value) => crypto.createHash("sha256").update(value).digest("hex");
+  const folderOf = (no) => `documents/2027/01/requests/${no}_demo`;
+  const stored = {}; // by document: file name -> content
+  const client = { url: "https://project.supabase.co", serviceRoleKey: "server-secret", fetchImpl: async (url) => {
+    const no = Object.keys(stored).find((candidate) => decodeURIComponent(url).includes(candidate));
+    if (url.includes("/storage/v1/")) return new Response(Object.entries(stored[no]).find(([name]) => url.includes(`/${name}.`))[1], { status: 200 });
+    return new Response(JSON.stringify(Object.entries(stored[no] || {}).map(([name, body]) => ({
+      source_key: `document_file:${folderOf(no)}/raw/${name}`, object_path: `${folderOf(no)}/raw/${name}.${sha(body)}`, source_sha256: sha(body) }))), { status: 200 });
+  } };
+  const files = createDocumentFileSynchronizer({ rootDir, client, storageClient: { ...client, bucket: "sweet-house-files" } });
+  const record = (no, transactionNo) => ({ documentKind: "expense_request", documentNo: no, folderPath: folderOf(no), payload: { requestNo: no, transactionNo } });
+  const here = async () => (await readdir(join(rootDir, "documents/2027/01/requests")).catch(() => [])).map((name) => name.slice(0, 5)).sort();
+  try {
+    assert.deepEqual(await files.release(), [], "an empty server has nothing to release");
+    for (const no of ["REQ-1", "REQ-2", "REQ-3", "REQ-4"]) {
+      stored[no] = { "bill.png": `bill of ${no}`, "slip.png": `slip of ${no}` };
+      await files.materialize({ record: record(no, no.replace("REQ", "TXN")) });
+    }
+    assert.deepEqual(await files.release({ above: 1024 * 1024 }), [], "a small amount stays");
+    await writeFile(join(rootDir, folderOf("REQ-3"), "raw", "new.png"), "not in Storage yet");
+    await writeFile(join(rootDir, folderOf("REQ-4"), "raw", "slip.png"), "changed here");
+    assert.deepEqual(await files.release({ keep: "TXN-2", above: 1 }), ["expense_request:REQ-1"]);
+    assert.deepEqual(await here(), ["REQ-2", "REQ-3", "REQ-4"]);
+    assert.equal(await readFile(join(rootDir, folderOf("REQ-3"), "raw", "new.png"), "utf8"), "not in Storage yet");
+    await files.materialize({ record: record("REQ-1", "TXN-1") });
+    assert.equal(await readFile(join(rootDir, folderOf("REQ-1"), "raw", "slip.png"), "utf8"), "slip of REQ-1");
+    delete stored["REQ-1"];
+    assert.deepEqual(await files.release(), ["expense_request:REQ-2"], "a document that Storage does not know stays");
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
+});

@@ -35,6 +35,12 @@ function documentPayloadFileName(documentKind) {
   return "workflow-document.json";
 }
 
+// The kind of a lightweight document is inside its file.
+const PAYLOAD_FILES = new Map([
+  ...["expense_request", "substitute_receipt", "workflow_transaction"].map((kind) => [documentPayloadFileName(kind), kind]),
+  [documentPayloadFileName(), ""],
+]);
+
 function assertDocumentFolder(rootDir, folderPath) {
   const root = path.resolve(rootDir);
   const folder = path.resolve(root, folderPath);
@@ -43,6 +49,8 @@ function assertDocumentFolder(rootDir, folderPath) {
   }
   return { root, folder };
 }
+
+const isStored = (filePath) => path.basename(filePath) !== ".DS_Store" && path.extname(filePath).toLowerCase() !== ".html";
 
 async function collectFiles(rootDir, folderPath) {
   const { folder } = assertDocumentFolder(rootDir, folderPath);
@@ -58,7 +66,7 @@ async function collectFiles(rootDir, folderPath) {
     for (const entry of entries) {
       const absolutePath = path.join(directory, entry.name);
       if (entry.isDirectory()) await walk(absolutePath);
-      else if (entry.isFile() && entry.name !== ".DS_Store" && path.extname(entry.name).toLowerCase() !== ".html") files.push(absolutePath);
+      else if (entry.isFile() && isStored(entry.name)) files.push(absolutePath);
     }
   }
   await mkdir(folder, { recursive: true });
@@ -260,7 +268,45 @@ function createDocumentFileSynchronizer({
     return { folderPath, folder };
   }
 
-  return Object.freeze({ materialize, sync, upload });
+  // The disk of a Cloud Run server is its memory, and the files of a document stay there until
+  // the server restarts. Takes away what Storage has too, as a restart does; reading a document
+  // brings its files back. A document with a file that is not in Storage stays whole.
+  // `keep` is the transaction that is being worked on. `above` is how many bytes may stay.
+  async function release({ keep = "", above = 0 } = {}) {
+    const root = path.resolve(rootDir);
+    const files = (await readdir(path.join(root, "documents"), { recursive: true, withFileTypes: true }).catch((error) => {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    })).filter((entry) => entry.isFile()).map((entry) => path.join(entry.parentPath, entry.name));
+    if (above) {
+      const sizes = await Promise.all(files.map((file) => stat(file).then((info) => info.size, () => 0)));
+      if (sizes.reduce((sum, size) => sum + size, 0) <= above) return [];
+    }
+    const released = [];
+    for (const dataFile of files.filter((file) => path.basename(path.dirname(file)) === "data" && PAYLOAD_FILES.has(path.basename(file)))) {
+      const folder = path.dirname(path.dirname(dataFile));
+      const saved = JSON.parse(await readFile(dataFile, "utf8"));
+      const document = { ...saved, ...(saved.payload && typeof saved.payload === "object" ? saved.payload : {}) };
+      const transactionNo = String(document.transactionNo || "");
+      if (keep && transactionNo === keep) continue;
+      const documentKind = PAYLOAD_FILES.get(path.basename(dataFile)) || String(document.documentKind || "");
+      const documentNo = String(document.documentNo || document.requestNo || (documentKind === "workflow_transaction" ? transactionNo : ""));
+      if (!documentKind || !documentNo) continue;
+      const rows = await request(client, `/rest/v1/document_files?document_source_key=eq.${encodeURIComponent(`document:${documentKind}:${documentNo}`)}&order=object_path.asc`);
+      const stored = new Map((Array.isArray(rows) ? rows : []).map((row) => [String(row.source_key || ""), String(row.source_sha256 || "")]));
+      let complete = stored.size > 0;
+      for (const file of files.filter((item) => item !== dataFile && item.startsWith(`${folder}${path.sep}`) && isStored(item))) {
+        const sourceKey = `document_file:${path.relative(root, file).split(path.sep).join("/")}`;
+        complete = complete && await hasSameBytes(file, stored.get(sourceKey));
+      }
+      if (!complete) continue;
+      await rm(folder, { recursive: true, force: true });
+      released.push(`${documentKind}:${documentNo}`);
+    }
+    return released;
+  }
+
+  return Object.freeze({ materialize, release, sync, upload });
 }
 
 module.exports = { STORAGE_MIGRATION_NAME, collectFiles, createDocumentFileSynchronizer };

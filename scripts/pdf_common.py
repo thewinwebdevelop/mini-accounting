@@ -20,7 +20,7 @@ from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 import thai_lines
 
@@ -168,6 +168,8 @@ def _collect_story_text(value):
         for cell in getattr(value, "_cellvalues", []):
             result.extend(_collect_story_text(cell))
         return result
+    if isinstance(value, KeepTogether):
+        return _collect_story_text(value._content)
     if isinstance(value, (list, tuple)):
         result = []
         for item in value:
