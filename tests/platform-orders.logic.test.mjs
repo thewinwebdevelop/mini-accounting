@@ -507,6 +507,26 @@ test("importPlatformOrders matches lowercase Sale SKU imports to uppercase maste
   }
 });
 
+test("an import and its stock movements before 07:00 use the Bangkok date", async () => {
+  const rootDir = await mkdtemp(join(tmpdir(), "sweet-house-platform-date-"));
+  try {
+    const product = createProduct(rootDir, { productCode: "DATE", name: "เสื้อ", category: "เสื้อ" });
+    const sku = createStockSku(rootDir, { productId: product.id, sku: "DATE-M", color: "ขาว", size: "M", defaultUnitCost: "100" });
+    createPurchaseInMovement(rootDir, { stockSkuId: sku.id, quantity: "5", unitCost: "100", movementDate: "2026-09-05" });
+    createSaleSku(rootDir, { saleSku: "DATE-SET", displayName: "เสื้อ", platform: "tiktok", components: [{ stockSkuId: sku.id, quantity: "1" }] });
+    const now = () => "2026-12-31T18:00:00.000Z";
+    const detail = importPlatformOrders(rootDir, {
+      platform: "tiktok", fileName: "orders.tsv", fileBuffer: Buffer.from("order id\tseller sku\tqty\nTT-1\tDATE-SET\t1", "utf8"),
+    }, { now });
+    assert.match(detail.import.importNo, /-20270101-/);
+    const [movement] = postPlatformOrderImport(rootDir, detail.import.id, { now }).postedMovements;
+    assert.equal(movement.movementDate, "2027-01-01");
+    assert.equal(movement.movementNo, "MOV-20270101-00001");
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
+});
+
 test("postPlatformOrderImport creates sale_out movements for bundle components", async () => {
   const rootDir = await mkdtemp(join(tmpdir(), "sweet-house-platform-post-"));
 

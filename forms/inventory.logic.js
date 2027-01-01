@@ -1,6 +1,7 @@
 const { mkdir, writeFile } = require("node:fs/promises");
 const path = require("node:path");
 const { withInventoryDatabase } = require("./inventory-db.logic.js");
+const { bangkokDate } = require("./bangkok-date.logic.js");
 
 const IN_TYPES = new Set(["purchase_in", "return_in", "adjustment_in"]);
 const OUT_TYPES = new Set(["sale_out", "adjustment_out"]);
@@ -646,7 +647,7 @@ function movementDirection(type) {
 }
 
 function createMovementNo(dateText, db) {
-  const compactDate = cleanText(dateText).replace(/-/g, "") || new Date().toISOString().slice(0, 10).replace(/-/g, "");
+  const compactDate = cleanText(dateText).replace(/-/g, "") || bangkokDate().replace(/-/g, "");
   const prefix = `MOV-${compactDate}-`;
   const latest = db.prepare(`
     SELECT movement_no
@@ -775,7 +776,7 @@ function insertPurchaseInMovement(db, data, options) {
   if (unitCost <= 0) throw new Error("purchase-in ต้องมีต้นทุนต่อหน่วย");
 
   const totalCost = Math.round(quantity * unitCost * 100) / 100;
-  const movementDate = cleanText(data.movementDate) || nowIso(options).slice(0, 10);
+  const movementDate = cleanText(data.movementDate) || bangkokDate(nowIso(options));
   const timestamp = nowIso(options);
   const movementNo = createMovementNo(movementDate, db);
 
@@ -1291,7 +1292,7 @@ function getInventoryDashboardSummary(rootDir, options = {}) {
   const totalReservedQuantity = balances.reduce((sum, sku) => sum + Number(sku.reservedQuantity || 0), 0);
 
   return {
-    asOfDate: cleanText(options.asOfDate) || nowIso(options).slice(0, 10),
+    asOfDate: cleanText(options.asOfDate) || bangkokDate(nowIso(options)),
     stockSkuCount: balances.length,
     totalQuantityOnHand,
     totalReservedQuantity,

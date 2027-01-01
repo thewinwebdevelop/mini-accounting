@@ -97,10 +97,10 @@ export async function createSupabaseRuntime({ configPath = process.env.E2E_SUPAB
   }
   const secret = `e2e-secret-${randomUUID()}`;
   const token = createTestSession({ userId, lineUserId: runId, role: 'admin', secret });
-  async function startApp({ movementDate } = {}) {
+  async function startApp({ movementDate, now } = {}) {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), 'sweet-house-real-supabase-'));
     roots.push(rootDir);
-    const env = { PATH: process.env.PATH, NODE_ENV: 'test', CLOUD_RUN: '1', DATA_BACKEND_DOCUMENTS: 'supabase-read', SWEET_HOUSE_AUTH_MODE: 'line', SWEET_HOUSE_SESSION_SECRET: secret,
+    const env = { ...(now && { E2E_NOW: now, NODE_OPTIONS: `--import=${new URL('./app-clock.mjs', import.meta.url)}` }), PATH: process.env.PATH, NODE_ENV: 'test', CLOUD_RUN: '1', DATA_BACKEND_DOCUMENTS: 'supabase-read', SWEET_HOUSE_AUTH_MODE: 'line', SWEET_HOUSE_SESSION_SECRET: secret,
       SWEET_HOUSE_PYTHON_BIN: process.env.SWEET_HOUSE_PYTHON_BIN || '',
       LINE_CHANNEL_SECRET: 'e2e-line-channel-secret', LINE_CHANNEL_ACCESS_TOKEN: 'e2e-line-token', LINE_CHANNEL_ID: 'e2e-line',
       SHOPEE_PARTNER_ID: '1', SHOPEE_PARTNER_KEY: 'e2e-shopee-key', SHOPEE_API_BASE_URL: mock.baseUrls.shopee,

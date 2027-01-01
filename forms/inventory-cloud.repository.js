@@ -1,4 +1,5 @@
 const { supabaseRequest } = require("./supabase.logic.js");
+const { bangkokDate } = require("./bangkok-date.logic.js");
 const { uploadStorageObject, downloadStorageObject, storageRequest } = require("./supabase-storage.logic.js");
 const { randomUUID } = require("node:crypto");
 const { canonicalHash, stableSourceKey } = require("./data-backend.logic.js");
@@ -328,7 +329,7 @@ function createInventoryCloudRepository({ client, storageClient, now = () => new
     const stockSkuId = apiId(payload.stockSkuId, "stock SKU ID");
     const quantity = Number(payload.quantity);
     const unitCost = Number(payload.unitCost);
-    const movementDate = String(payload.movementDate || now().slice(0, 10));
+    const movementDate = String(payload.movementDate || bangkokDate(now()));
     if (!Number.isSafeInteger(quantity) || quantity <= 0 || !Number.isFinite(unitCost) || unitCost <= 0 || !isCanonicalDate(movementDate)) throw inventoryError("INVALID_PURCHASE_IN");
     const sourceId = payload.id ? apiId(payload.id, "movement ID") : await allocateSourceId();
     const sourcePayload = { ...payload, id: sourceId };
@@ -373,7 +374,7 @@ function createInventoryCloudRepository({ client, storageClient, now = () => new
       const quantity = Number(input.quantity);
       const unitCost = Number(input.unitCost || 0);
       const type = String(input.movementType || "");
-      const date = String(input.movementDate || now().slice(0, 10));
+      const date = String(input.movementDate || bangkokDate(now()));
       if (!Number.isSafeInteger(quantity) || quantity <= 0 || !Number.isFinite(unitCost) || unitCost < 0
         || !["purchase_in", "sale_out", "return_in", "adjustment_in", "adjustment_out"].includes(type)
         || !isCanonicalDate(date)) throw inventoryError("INVALID_STOCK_MOVEMENTS");
