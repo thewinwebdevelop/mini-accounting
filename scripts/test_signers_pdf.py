@@ -158,6 +158,8 @@ class SignerPdfTests(unittest.TestCase):
                 ("substitute", lambda path: build_doc(path, "ใบรับรอง", common, build_substitute_receipt_story(common)), "ขอรับรองว่า"),
                 ("cash", lambda path: build_document_pdf({**common, "documentKind": "cash_spend_declaration"}, path), "รวมทั้งสิ้น"),
                 ("voucher", lambda path: build_document_pdf(self.voucher(setRef=ref, lines=lines), path), "ยอดสุทธิ"),
+                ("request", lambda path: build_doc(path, "ใบเบิกจ่าย", common, build_reimbursement_story({**common, "expenseSet": {"refId": "EXP20270101"}, "expenseLines": [
+                    {"date": "2027-01-01", "billNo": f"BILL-{n + 1:02d}", "paidAmount": "100", "attachmentNos": ["A1-001"]} for n in range(count)]})), "ยอดจ่ายสุทธิ"),
             ]:
                 with self.subTest(name, bills=count):
                     shown = visible_pages(build)

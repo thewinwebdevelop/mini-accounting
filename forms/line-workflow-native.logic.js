@@ -31,6 +31,7 @@ const {
   allocateDocumentNumber
 } = require('./document-index.logic.js');
 const { hideAccountNo } = require('./payment-account.logic.js');
+const { SET_DATE_FIELDS, setDocumentDate } = require('./document-signing.logic.js');
 const {
   canonicalHash
 } = require('./data-backend.logic.js');
@@ -323,10 +324,14 @@ function createLineWorkflowNativeServices(options) {
     read: async () => (await intakeStore.readOriginal(await intakeStore.getForUser(id, batch.lineUserId))).bytes
   }));
   const CERTIFICATES = ['substitute_receipt', 'cash_spend_declaration'];
-  // A certificate of a set lists its bills and covers the first to the last of them.
-  const stepData = (batch, context, step) => isSet(batch) && CERTIFICATES.includes(step.documentKind)
-    ? { ...payloadForStep({ ...context, lines: certificateLines(batch.bills) }, step), ...billPeriod(batch.bills) }
-    : payloadForStep(context, step);
+  // A certificate of a set lists its bills and covers the first to the last of them. Its own
+  // date is the day it is sent, and the one of the voucher the day of the transfer.
+  const stepData = (batch, context, step) => {
+    if (!isSet(batch) || !SET_DATE_FIELDS[step.documentKind]) return payloadForStep(context, step);
+    const certificate = CERTIFICATES.includes(step.documentKind);
+    return { ...payloadForStep(certificate ? { ...context, lines: certificateLines(batch.bills) } : context, step), ...(certificate && billPeriod(batch.bills)),
+      [SET_DATE_FIELDS[step.documentKind]]: setDocumentDate(step.documentKind, { submittedAt: new Date().toISOString() }) };
+  };
   async function syncSetRequest(batch, no) {
     await get('expense_request', no);
     await change('expense_request', no, () => logic.saveExpenseDraft({ rootDir, vendorResolver, companySettingsResolver, fromSet: true,
@@ -695,6 +700,7 @@ function createLineWorkflowNativeServices(options) {
         const fromSet = isSetRequest(batch, kind);
         if (fromSet && ['lines', 'documentDate', 'payeeName', 'payeeTaxId'].some(k => changes?.[k] !== undefined))
           reject(400, 'รายการ วันที่ และผู้ขายของชุดหลายบิลมาจากบิล ให้ดึงกลับด้วย expense_set_pull_back แล้วแก้ที่บิลด้วย expense_set_save_bill');
+        if (isSet(batch) && !fromSet && changes?.documentDate !== undefined) reject(400, 'วันที่เอกสารของชุดหลายบิลระบบลงให้เอง ใบรับรองใช้วันที่ส่งขออนุมัติ ใบสำคัญจ่ายใช้วันที่โอนตามสลิป');
         if (isSet(batch) && !fromSet && changes?.lines !== undefined) reject(400, 'รายการของชุดหลายบิลมาจากบิล ให้ดึงกลับด้วย expense_set_pull_back แล้วแก้ที่บิลด้วย expense_set_save_bill');
         // The voucher of a set stays a draft until the slip closes it.
         const keepDraft = isSet(batch) && kind === 'payment_voucher' && target.status === 'draft';

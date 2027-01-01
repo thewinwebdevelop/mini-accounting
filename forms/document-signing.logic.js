@@ -104,6 +104,15 @@ function createDocumentSigning({ signerFor, accountOf, accountChange = async () 
   return Object.assign(sign, { approverWarnings, accountOf, accountChange });
 }
 
+const thaiDate = at => new Date(Date.parse(at) + 7 * 3600000).toISOString().slice(0, 10);
+// The date a document of a monthly set is given by the server: a certificate has the day it
+// was sent, never an earlier one, and the voucher the day of its slip. Nothing on a voucher
+// that is not paid yet. The dates of the bills stay on their lines, and the accounting month,
+// the number and the folders never follow this date.
+const SET_DATE_FIELDS = { substitute_receipt: "receiptDate", cash_spend_declaration: "documentDate", payment_voucher: "documentDate" };
+const setDocumentDate = (documentKind, { submittedAt, transferProof }) =>
+  documentKind === "payment_voucher" ? transferProof?.date || "" : thaiDate(submittedAt);
+
 const cents = value => Math.round(Number(String(value ?? "").replace(/,/g, "")) * 100) || 0;
 // A later document of a monthly set repeats its request. It must claim the same amount,
 // pay the same person, and a certificate must say for every bill who was paid and when.
@@ -126,4 +135,4 @@ function assertPayerNamed({ documentKind, setRef, signers }) {
     throw Object.assign(new Error(`ยังไม่ได้ตั้ง${SIGNER_ROLES.payer.label} ให้เจ้าของตั้งในหน้าข้อมูลบริษัทก่อน`), { statusCode: 409, code: "SIGNING_SETTINGS_MISSING" });
 }
 
-module.exports = { SERVER_FIELDS, assertMatchesSet, assertPayerNamed, cleanSignerNames, contentHash, createDocumentSigning, lastSubmittedAt, pickServerFields, roleFor };
+module.exports = { SERVER_FIELDS, SET_DATE_FIELDS, assertMatchesSet, assertPayerNamed, cleanSignerNames, contentHash, createDocumentSigning, lastSubmittedAt, pickServerFields, roleFor, setDocumentDate, thaiDate };

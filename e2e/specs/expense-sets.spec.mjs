@@ -227,7 +227,31 @@ test("a set waits for the owner's decision after reload, and the web cannot clos
   await request.reload();
   expect((await request.detail()).status).toBe("pending_approval");
 
+  // The server dates the certificate and the voucher: read-only on the web in both API shapes.
+  const today = new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10);
   const voucher = new WorkflowDocumentPage(page, "payment_voucher", prepared.voucherDraft.documentNo);
+  const certificateNo = prepared.documents.find(d => d.documentKind === "substitute_receipt").documentNo;
+  for (const [address, api, field, date] of [
+    [`/substitute-receipt?receiptNo=${certificateNo}`, `/api/substitute-receipts/${certificateNo}`, "#receiptDate", today],
+    [`/workflow-document?documentKind=payment_voucher&documentNo=${voucher.documentNo}`, `/api/workflow-documents/payment_voucher/${voucher.documentNo}`, "#documentDate", ""],
+  ]) for (const flat of [false, true]) {
+    if (flat) await page.route(`**${api}`, async route => {
+      const response = await route.fetch(), { payload, ...record } = await response.json();
+      await route.fulfill({ response, json: { ...payload, ...record } });
+    });
+    await page.goto(address);
+    await page.reload();
+    await expect(page.locator("#setDateHint")).toBeVisible();
+    await expect(page.locator(field)).toHaveValue(date);
+    await expect(page.locator(field)).not.toBeEditable();
+    if (flat) await page.unroute(`**${api}`);
+  }
+  // Saving the draft leaves the date to the slip.
+  await voucher.open();
+  await expect(page.locator("#setDateHint")).toBeVisible();
+  await voucher.save();
+  await voucher.reload();
+  await expect(page.locator("#documentDate")).toHaveValue("");
   await voucher.submit();
   await voucher.approve();
   const byHand = await page.request.post(`/api/workflow-documents/payment_voucher/${voucher.documentNo}/complete`, { data: {} });

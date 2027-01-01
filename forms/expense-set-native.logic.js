@@ -10,7 +10,7 @@ const { cp, copyFile, link, mkdir, mkdtemp, readdir, rm } = require('node:fs/pro
 const logic = require('./local-server.logic.js');
 const { buildWorkflowDocumentPayload } = require('./workflow-document.logic.js');
 const { rebuildDocumentIndex } = require('./document-index.logic.js');
-const { contentHash } = require('./document-signing.logic.js');
+const { contentHash, thaiDate } = require('./document-signing.logic.js');
 const { canonicalHash } = require('./data-backend.logic.js');
 const { isSet, setDigest, checkSet, compareSlip, slipKeys } = require('./expense-set.logic.js');
 const { ACTIONS, assertDocumentAccess, actorLabel } = require('./authorization.logic.js');
@@ -24,7 +24,6 @@ const VOUCHER_FROM_BILLS = [...FROM_BILLS, 'payeeName', 'vendorId', 'vendorSnaps
 const reject = (statusCode, message, code) => {
   throw Object.assign(new Error(message), { statusCode, ...(code && { code }) });
 };
-const thaiDate = at => new Date(Date.parse(at) + 7 * 3600000).toISOString().slice(0, 10);
 const plainHash = value => canonicalHash(JSON.parse(JSON.stringify(value ?? null)));
 const pick = (source, names) => Object.fromEntries(names.filter(n => source[n] !== undefined).map(n => [n, source[n]]));
 const beforeVoucher = steps => steps.slice(0, Math.max(0, steps.findIndex(s => s.documentKind === VOUCHER)));

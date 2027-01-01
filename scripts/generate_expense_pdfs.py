@@ -5,7 +5,7 @@ import os
 from copy import copy
 
 from reportlab.lib.units import mm
-from reportlab.platypus import Paragraph, Spacer, TableStyle
+from reportlab.platypus import KeepTogether, Paragraph, Spacer, TableStyle
 
 from pdf_common import (
     document_header, detail_grid, totals_table, signature_table as shared_signatures, approver_role,
@@ -58,7 +58,8 @@ def build_reimbursement_story(payload):
         # Kept with a table longer than a page, the heading would leave the first page empty.
         story[-1].style = copy(story[-1].style)
         story[-1].style.keepWithNext = 0
-        return story + bill_tables(payload) + [reimbursement_summary(payload), signature_table(payload)]
+        # A signature on a page of its own would not say what was signed.
+        return story + bill_tables(payload) + [KeepTogether([reimbursement_summary(payload), signature_table(payload)])]
 
     # Not every entry channel asks for a category. Show the column only when there is one.
     has_category = any(str(line.get("category") or "").strip() for line in lines)

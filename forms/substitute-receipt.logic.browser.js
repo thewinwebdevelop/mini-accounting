@@ -793,6 +793,9 @@ window.addEventListener("DOMContentLoaded", async () => {
       evidenceFiles: payload.evidenceFiles || receipt.evidenceFiles || {},
     };
     state.setRef = payload.setRef;
+    // The server dates the documents of a monthly set.
+    receiptDateField.readOnly = Boolean(receipt.inExpenseSet || payload.setRef);
+    document.querySelector("#setDateHint").hidden = !receiptDateField.readOnly;
     await companyPositionLoader?.loadInto(form.elements.requesterRole, { selectedValue: payloadWithState.requesterRole || payloadWithState.preparedByRole });
     fillForm(payloadWithState);
     renderLegacyEvidence(payload.evidenceFiles || receipt.evidenceFiles || {}, receipt.rawFiles || []);

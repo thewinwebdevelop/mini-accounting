@@ -97,7 +97,10 @@ test('a monthly set is approved, pulled back and closed on fresh instances with 
     app = await start();
     assert.equal((await close()).alreadyClosed, true);
     const voucher = (await documents()).find(d => d.document_kind === 'payment_voucher');
-    assert.deepEqual([voucher.status, voucher.payload.transferProof.reference, voucher.payload.paymentDate], ['completed', runtime.runId, today]);
+    assert.deepEqual([voucher.status, voucher.payload.transferProof.reference, voucher.payload.paymentDate, voucher.payload.documentDate], ['completed', runtime.runId, today, today]);
+    const certificate = (await documents()).find(d => d.document_kind === 'substitute_receipt');
+    assert.equal(certificate.payload.receiptDate, today, 'dated by its last submit, not by its bill');
+    for (const d of [voucher, certificate]) assert.match(d.document_no, /-2026-09-/, 'the month of the bills');
   } finally {
     try {
       for (const [role, id] of signers) {

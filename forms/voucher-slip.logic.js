@@ -26,7 +26,8 @@ function slipFields(payload, {date, reference, amount, bytes, name, sha256, type
   const file = {storedName, originalName: path.basename(name || storedName).slice(0,200),
     type, size: bytes.length, evidenceKey:"transferSlip"};
   const now = new Date().toISOString();
-  return {updatedAt:now, paymentDate:date, paymentReference:reference.trim(),
+  // The voucher of a monthly set is dated by its transfer. Any other keeps its own date.
+  return {updatedAt:now, ...(payload.setRef && {documentDate:date}), paymentDate:date, paymentReference:reference.trim(),
     transferProof:{date, reference:reference.trim(), amount:Number(amount).toFixed(2), sha256,
       storedName, addedAt:now, addedBy:actor},
     evidenceFiles:{...payload.evidenceFiles,transferSlip:[file]},

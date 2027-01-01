@@ -2218,7 +2218,8 @@ async function handleWorkflowDocumentSubmission(request, response) {
     const data = JSON.parse(fields.payload || "{}");
     const removedEvidenceFiles = takeRemovedEvidenceFiles(data);
     await assertKnownStockSkuReferences(data.lines);
-    const errors = validateWorkflowDocumentPayload(data);
+    // Whether a saved document gets its date from the server is known once it is loaded.
+    const errors = validateWorkflowDocumentPayload({ ...data, setRef: data.documentNo ? {} : undefined });
     if (errors.length) throw new Error(errors.join(", "));
 
     // documentNo, folderPath, status, statusHistory, completedAt, completedBy,
@@ -2260,6 +2261,10 @@ async function handleWorkflowDocumentSubmission(request, response) {
     if (existingDocument?.status === "completed") {
       throw new Error("ไม่สามารถแก้ไขเอกสารที่เสร็จสิ้นแล้วได้");
     }
+    const inSet = await inExpenseSet(existingDocument?.payload);
+    if (inSet) data.documentDate = existingDocument.payload.documentDate || "";
+    const dateErrors = validateWorkflowDocumentPayload({ ...data, setRef: inSet ? {} : undefined });
+    if (dateErrors.length) throw new Error(dateErrors.join(", "));
 
     let serverOwnedFields;
     if (existingDocument) {
@@ -3261,16 +3266,21 @@ async function handleSubstituteReceiptList(request, response) {
   }
 }
 
-// A monthly document that still waits says when nobody was named to approve it. Supabase
-// records are flat, local ones keep the document in `payload`.
+// A draft gets its link to the set only when it is sent, so its workflow tells.
+async function inExpenseSet(payload) {
+  if (payload?.expenseSet || payload?.setRef) return true;
+  const batch = payload?.transactionNo && lineWorkflow.enabled ? await lineWorkflow.store.findByTransaction({ transactionNo: payload.transactionNo }) : null;
+  return Boolean(batch && isExpenseSet(batch));
+}
+
+// A monthly document that still waits says when nobody was named to approve it, and that it
+// belongs to a set. Supabase records are flat, local ones keep the document in `payload`.
 async function withApproverWarnings(documentKind, record) {
   const payload = record?.payload || record;
   if (!documentSigning || !payload || !["draft", "submitted", "pending_approval"].includes(record.status || payload.status || "draft")) return record;
-  // A draft gets its link to the set only when it is sent, so its workflow tells.
-  const batch = !payload.expenseSet && !payload.setRef && payload.transactionNo && lineWorkflow.enabled
-    ? await lineWorkflow.store.findByTransaction({ transactionNo: payload.transactionNo }) : null;
-  const approverWarnings = await documentSigning.approverWarnings({ documentKind, payload: batch && isExpenseSet(batch) ? { ...payload, setRef: { refId: batch.refId } } : payload });
-  return approverWarnings.length ? { ...record, approverWarnings } : record;
+  const inSet = await inExpenseSet(payload);
+  const approverWarnings = await documentSigning.approverWarnings({ documentKind, payload: inSet && !payload.expenseSet ? { ...payload, setRef: payload.setRef || {} } : payload });
+  return { ...record, ...(inSet && { inExpenseSet: true }), ...(approverWarnings.length && { approverWarnings }) };
 }
 
 async function handleSubmittedExpenseRequestGet(requestNo, request, response) {

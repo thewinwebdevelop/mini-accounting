@@ -526,6 +526,9 @@ test("completed payment voucher keeps late slip and fresh PDF across restart",as
     await expect(next.locator("#slipInfo")).toContainText("bank-42");
     await expect(next.locator("#existingEvidenceFiles a")).toHaveText("transferSlip_001.png");
     await expect(next.locator("#title")).toHaveValue("Reimbursement");
+    // Only the voucher of a monthly set is dated by its slip.
+    await expect(next.locator("#documentDate")).toHaveValue("2026-10-09");
+    await expect(next.locator("#setDateHint")).toBeHidden();
     await expect(next.locator("#documentStatusPreview")).toHaveText("เสร็จสิ้น");
     const detail=await saved.detail();
     expect(detail.pdfFiles).toHaveLength(2);
@@ -985,13 +988,16 @@ test("a monthly set is approved, pulled back and closed as a whole in Supabase, 
   expect(payload(voucherKey).transferProof).toBeUndefined();
   expect(await ok(slip())).toMatchObject({ closed: true, workflowStatus: "completed" });
   expect(await ok(slip())).toMatchObject({ closed: true, alreadyClosed: true });
-  expect(payload(voucherKey)).toMatchObject({ status: "completed", paymentDate: today, transferProof: { reference: "CLOUD-BANK-1", amount: prepared.approval.netPayment } });
+  expect(payload(voucherKey)).toMatchObject({ status: "completed", documentDate: today, paymentDate: today, transferProof: { reference: "CLOUD-BANK-1", amount: prepared.approval.netPayment } });
 
   const voucherPage = new WorkflowDocumentPage(page, "payment_voucher", prepared.voucherDraft.documentNo);
   await voucherPage.open();
   await voucherPage.reload();
   await expect(page.locator("#slipInfo")).toContainText("CLOUD-BANK-1");
   await expect(page.locator("#slipFields")).toBeHidden();
+  await expect(page.locator("#documentDate")).toHaveValue(today);
+  await expect(page.locator("#documentDate")).not.toBeEditable();
+  expect(payload(certificateKey).receiptDate).toBe(today);
   expect(pdfText(await voucherPage.pdfBody())).toContain(refId);
   const request = new ExpenseRequestPage(page, prepared.documents[0].documentNo);
   await request.open();

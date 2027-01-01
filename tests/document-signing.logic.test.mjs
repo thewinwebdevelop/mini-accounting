@@ -7,7 +7,9 @@ import test from "node:test";
 
 const require = createRequire(import.meta.url);
 const { createPaymentAccounts, hideAccountNo } = require("../forms/payment-account.logic.js");
-const { assertMatchesSet, cleanSignerNames, createDocumentSigning, lastSubmittedAt } = require("../forms/document-signing.logic.js");
+const { assertMatchesSet, cleanSignerNames, createDocumentSigning, lastSubmittedAt, setDocumentDate, SET_DATE_FIELDS } = require("../forms/document-signing.logic.js");
+const { slipFields } = require("../forms/voucher-slip.logic.js");
+const { validateWorkflowDocumentPayload } = require("../forms/workflow-document.logic.js");
 const { createDocumentApprovers } = require("../forms/document-approver.logic.js");
 const { nextRefId, REF_ID, certificateLines, billPeriod } = require("../forms/expense-set.logic.js");
 
@@ -102,6 +104,27 @@ test("a document of a monthly set says when nobody is set to approve it, and nev
   assert.deepEqual(await warnings(none, {}), []);
   assert.deepEqual(await warnings(async kind => kind === "payment_voucher", { setRef: {} }, "payment_voucher"), []);
   assert.match((await warnings(async () => { throw new Error("offline"); }, { setRef: {} })).join(), /ตรวจไม่ได้/);
+});
+
+test("the server dates a certificate of a set by its last submit in Thai time and the voucher by its slip", () => {
+  const sent = submittedAt => setDocumentDate("substitute_receipt", { submittedAt });
+  assert.equal(sent("2027-01-31T16:59:59.999Z"), "2027-01-31");
+  assert.equal(sent("2027-01-31T17:00:00.000Z"), "2027-02-01");
+  assert.equal(setDocumentDate("cash_spend_declaration", { submittedAt: "2027-02-03T01:00:00Z" }), "2027-02-03");
+  assert.equal(setDocumentDate("payment_voucher", { submittedAt: "2027-02-01T01:00:00Z", transferProof: { date: "2027-02-04" } }), "2027-02-04");
+  assert.equal(setDocumentDate("payment_voucher", { submittedAt: "2027-02-01T01:00:00Z" }), "", "nothing before the transfer");
+  assert.equal(SET_DATE_FIELDS.expense_request, undefined, "a request keeps its own date");
+});
+
+test("only the voucher of a set may have no date, and only its slip changes the date", () => {
+  const voucher = { documentKind: "payment_voucher", accountingMonth: "2027-01", title: "x", businessPurpose: "x" };
+  const dateError = data => validateWorkflowDocumentPayload(data).includes("ระบุวันที่เอกสาร");
+  assert.equal(dateError({ ...voucher, setRef: { refId: "EXP20270101" } }), false);
+  assert.equal(dateError(voucher), true);
+  assert.equal(dateError({ ...voucher, documentKind: "cash_spend_declaration", setRef: { refId: "EXP20270101" } }), true);
+  const slip = { date: "2027-02-04", reference: "B1", amount: "1", bytes: Buffer.from("x"), name: "s.png", sha256: "h", type: "image/png" };
+  assert.equal(slipFields({ ...voucher, documentDate: "2027-01-30" }, slip, "a").documentDate, undefined);
+  assert.equal(slipFields({ ...voucher, setRef: { refId: "EXP20270101" } }, slip, "a").documentDate, "2027-02-04");
 });
 
 test("the date of an older document comes from its history", () => {

@@ -36,7 +36,7 @@ const {
   validateGoodsReceiptStock,
   validateStockCostCompletion,
 } = require("./workflow-document.logic.js");
-const { SERVER_FIELDS, assertMatchesSet, assertPayerNamed, cleanSignerNames, contentHash, lastSubmittedAt, pickServerFields } = require("./document-signing.logic.js");
+const { SERVER_FIELDS, SET_DATE_FIELDS, assertMatchesSet, assertPayerNamed, cleanSignerNames, contentHash, lastSubmittedAt, pickServerFields, setDocumentDate } = require("./document-signing.logic.js");
 const { assertDocumentTransition } = require("./document-lifecycle.logic.js");
 const { bangkokDate } = require("./bangkok-date.logic.js");
 const { canonicalHash } = require("./data-backend.logic.js");
@@ -1662,9 +1662,13 @@ async function stampSubmission({ rootDir, payload, before, documentKind, now, si
   const { signers = {}, requesterAccount, warnings = [] } = await signing?.({ documentKind, payload, inSet: Boolean(payload.expenseSet || setRef) }) || {};
   if (requesterAccount) payload.requesterAccount = requesterAccount;
   else delete payload.requesterAccount;
+  // The server writes this date, so a form that sends another one is not an edit.
+  const dateField = setRef && SET_DATE_FIELDS[documentKind];
+  if (dateField) payload[dateField] = before?.[dateField] || "";
   const edited = before && contentHash(before) !== contentHash(payload);
   const sentAt = before && lastSubmittedAt(before);
   payload.submittedAt = edited || !sentAt ? now : sentAt;
+  if (dateField) payload[dateField] = setDocumentDate(documentKind, payload);
   if (edited) payload.statusHistory = [...(payload.statusHistory || []), { fromStatus: "pending_approval", toStatus: "pending_approval", changedAt: now, note: "resubmitted", previousSubmittedAt: sentAt }];
   for (const [role, signer] of Object.entries(signers)) {
     const { reviewedAt, reviewedBy, ...printed } = before?.signers[role] || {};
