@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import test from "node:test";
@@ -271,11 +273,17 @@ test("a workflow started before the rule still receives on its substitute receip
 test("HTTP: a client cannot fake the stock receipt, and an employee cannot add stock", async () => {
   const rootDir = await mkdtemp(join(tmpdir(), "sweet-house-goods-receipt-api-"));
   const secret = "x".repeat(32);
+  // Nobody is named as an approver, so the role decides. Everything else stays unreachable.
+  const supabase = createServer((request, response) => {
+    if (!request.url.startsWith("/rest/v1/document_approver_revisions?")) return request.socket.destroy();
+    response.writeHead(200, { "content-type": "application/json" }).end("[]");
+  }).listen(0, "127.0.0.1");
+  await once(supabase, "listening");
   const child = spawn(process.execPath, ["local-server.mjs"], {
     cwd: new URL("..", import.meta.url),
     env: {
       ...process.env, PORT: "0", SWEET_HOUSE_ROOT_DIR: rootDir, SWEET_HOUSE_AUTH_MODE: "line", SWEET_HOUSE_SESSION_SECRET: secret,
-      LINE_CHANNEL_ID: "channel-1", SUPABASE_URL: "http://127.0.0.1:9", SUPABASE_SERVICE_ROLE_KEY: "server-key",
+      LINE_CHANNEL_ID: "channel-1", SUPABASE_URL: `http://127.0.0.1:${supabase.address().port}`, SUPABASE_SERVICE_ROLE_KEY: "server-key",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -339,6 +347,7 @@ test("HTTP: a client cannot fake the stock receipt, and an employee cannot add s
   } finally {
     child.kill();
     await new Promise((resolve) => child.once("exit", resolve));
+    supabase.close();
     await rm(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 25 });
   }
 });

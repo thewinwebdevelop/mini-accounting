@@ -8,6 +8,7 @@ import test from "node:test";
 const require = createRequire(import.meta.url);
 const { createDocumentApprovers, createSupabaseDirectory } = require("../forms/document-approver.logic.js");
 const { buildMockProfileStore } = require("../forms/mock-auth.logic.js");
+const { DOCUMENT_TYPE_DEFINITIONS } = require("../forms/workflow.logic.js");
 const { buildWorkflowDocumentPayload } = require("../forms/workflow-document.logic.js");
 
 const owner = { userId: "boss", role: "owner" };
@@ -47,7 +48,7 @@ test("only the owner reads or changes approvers, and every change is kept", asyn
 
 test("an approver needs a name, a position, one account, known kinds and a valid period", async t => {
   const { approvers } = await setup(t);
-  const cases = [[{ name: " " }, 400], [{ position: "" }, 400], [{ userId: "" }, 400], [{ documentKinds: [] }, 400], [{ documentKinds: ["goods_receipt"] }, 400],
+  const cases = [[{ name: " " }, 400], [{ position: "" }, 400], [{ userId: "" }, 400], [{ documentKinds: [] }, 400], [{ documentKinds: ["workflow_transaction"] }, 400],
     [{ startDate: "2027-02-30" }, 400], [{ endDate: "2027-01-09" }, 400], [{ userId: "nobody" }, 409]];
   for (const [changes, status] of cases) await rejects(approvers.saveApprover(owner, { revision: 0, approver: input(changes) }), status, /./);
   await rejects(approvers.saveApprover(owner, { revision: 0, id: "missing", approver: input() }), 404, /ไม่พบ/);
@@ -71,6 +72,28 @@ test("the right follows the account, the document kind and the dates", async t =
   assert.equal(await approvers.authorize(other, "purchase_order"), null);
   on("2027-01-21");
   await rejects(approvers.authorize(owner, "expense_request"), 403, /หมดอายุ/);
+});
+
+test("every document kind in the system can be given an approver", async t => {
+  const { approvers } = await setup(t);
+  const { documentKinds } = await approvers.read(owner);
+  // A new kind fails here until its approval step is decided.
+  assert.deepEqual(documentKinds.map(item => item.kind).sort(), Object.keys(DOCUMENT_TYPE_DEFINITIONS).sort());
+  for (const { kind, label } of documentKinds) assert.equal(label, DOCUMENT_TYPE_DEFINITIONS[kind].label);
+});
+
+for (const kind of Object.keys(DOCUMENT_TYPE_DEFINITIONS)) test(`${kind}: not set, named, not named and expired`, async t => {
+  const { approvers, on } = await setup(t);
+  // An approver saved before this kind was chosen keeps exactly the kinds the owner picked.
+  const others = Object.keys(DOCUMENT_TYPE_DEFINITIONS).filter(item => item !== kind);
+  await approvers.saveApprover(owner, { revision: 0, approver: input({ documentKinds: others }) });
+  assert.equal(await approvers.authorize(other, kind), null, "the role decides while nobody is named");
+  const state = await approvers.saveApprover(owner, { revision: 1, approver: input({ userId: other.userId, name: "คนที่สอง ทดสอบ", documentKinds: [kind], endDate: "2027-01-20" }) });
+  assert.deepEqual(state.approvers.map(item => [...item.documentKinds].sort()), [others.sort(), [kind]]);
+  assert.deepEqual(await approvers.authorize(other, kind), { userId: other.userId, name: "คนที่สอง ทดสอบ", position: "ผู้จัดการทดสอบ" });
+  await rejects(approvers.authorize(owner, kind), 403, /ไม่ใช่ผู้มีสิทธิ์อนุมัติ/);
+  on("2027-01-21");
+  await rejects(approvers.authorize(other, kind), 403, /หมดอายุ/);
 });
 
 test("the printed name never follows the user profile", async t => {

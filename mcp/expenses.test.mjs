@@ -428,6 +428,41 @@ test("MCP approves only for a named approver and stores the real name",{timeout:
   assert.deepEqual([saved.approvedBy,saved.approverSnapshot],["Fixture Owner (ผ่าน AI/MCP)",{userId:"fixture",name:"Real Name",position:"Test position"}]);
 });
 
+test("MCP asks the named approver of every step, including the cash and payee documents",{timeout:120000},async t=>{
+  const {createDocumentApprovers}=require("../forms/document-approver.logic.js");
+  const f=await approvalFixture(t,{role:"owner"});
+  const d=await f.draft("NAMED-ALL",{templateId:"outsource_expense_cash"});
+  const user=userId=>({userId,displayName:userId,status:"active",role:"owner"});
+  const approvers=createDocumentApprovers({rootDir:f.root,directory:{listUsers:()=>[],listPositions:()=>[],getUser:user}});
+  // One entry per account, moved to the kind of the current step.
+  const save=async approver=>{
+    const state=await approvers.read(user("fixture"));
+    return approvers.saveApprover(user("fixture"),{revision:state.revision,id:state.approvers.find(x=>x.userId===approver.userId)?.id,approver});
+  };
+  const ok=async body=>{const r=await f.post({batchId:d.batchId,...body});assert.equal(r.status,200,JSON.stringify(r.body));return r.body};
+  const kinds=[];
+  let prepared=await ok({action:"prepare"});
+  for(let step=0;step<5;step++){
+    const r=prepared.document;
+    const {documentKind}=r;
+    const named=(userId,name)=>({userId,name,position:"Test position",documentKinds:[documentKind],startDate:"2026-01-01",endDate:""});
+    const approval={action:"approve",batchId:d.batchId,documentNo:r.documentNo,reviewToken:r.reviewToken,netPayment:r.netPayment,confirmApproval:true};
+    assert.equal(r.canApprove,true,`${documentKind}: the role decides while nobody is named`);
+    await save(named("mock-other-approver","Other Person"));
+    assert.equal((await ok({action:"review"})).document.canApprove,false,documentKind);
+    assert.equal((await f.post(approval)).status,403,documentKind);
+    await save(named("fixture","Real Name"));
+    await ok(approval);
+    const saved=documentKind==="expense_request" ? await f.stored(r.documentNo)
+      : documentKind==="substitute_receipt" ? (await logic.getSubmittedSubstituteReceipt(f.root,r.documentNo)).payload
+      : (await logic.getWorkflowDocument(f.root,documentKind,r.documentNo)).payload;
+    assert.deepEqual([saved.status,saved.approverSnapshot?.name],["completed","Real Name"],documentKind);
+    kinds.push(documentKind);
+    if(step<4) prepared=await ok({action:"prepare"});
+  }
+  assert.deepEqual(kinds,["expense_request","cash_spend_declaration","substitute_receipt","payment_voucher","payee_acknowledgement"]);
+});
+
 test("approval binds to the reviewed version, runs once and records MCP audit",{timeout:60000},async t=>{
   const f=await approvalFixture(t,{role:"owner"});
   const d=await f.draft("APP-1");

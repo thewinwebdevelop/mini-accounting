@@ -119,8 +119,12 @@
     .hint { margin: 0 0 12px; color: var(--muted); font-size: 12px; }
     fieldset { margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; }
     legend { padding: 0 4px; color: var(--brand); font-size: 12px; font-weight: 800; }
-    .check { display: flex; align-items: center; gap: 8px; padding: 4px 0; color: var(--ink); font-size: 14px; font-weight: 400; }
-    .check input { width: auto; min-height: 0; }
+    .check { display: flex; align-items: center; gap: 10px; min-height: 44px; color: var(--ink); font-size: 14px; font-weight: 400; }
+    .check input { flex: none; width: 20px; height: 20px; min-height: 0; }
+    .check + .check { border-top: 1px solid var(--line); }
+    .kind-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .kind-tools span { flex: 1 0 100%; color: var(--muted); font-size: 12px; }
+    .kind-tools .button { flex: 1 0 auto; width: auto; min-height: 44px; }
     .panel h3 { margin: 0 0 8px; color: var(--brand); font-size: 14px; }
     .position-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; margin-top: 12px; }
     .approver { margin-bottom: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 6px; overflow-wrap: anywhere; }
@@ -251,7 +255,14 @@
           <label>ตำแหน่งที่พิมพ์ในเอกสาร<input name="position" maxlength="100" required autocomplete="off" list="positionOptions"></label>
           <datalist id="positionOptions"></datalist>
           <label class="span-2">บัญชีที่กดอนุมัติได้<select name="userId" required></select></label>
-          <fieldset class="span-2"><legend>ประเภทเอกสาร</legend><div id="approverKinds"></div></fieldset>
+          <fieldset class="span-2"><legend>ประเภทเอกสาร</legend>
+            <div class="kind-tools">
+              <span id="approverKindCount" role="status"></span>
+              <button class="button secondary" type="button" id="checkAllKinds">เลือกทั้งหมด</button>
+              <button class="button secondary" type="button" id="clearKinds">ล้าง</button>
+            </div>
+            <div id="approverKinds"></div>
+          </fieldset>
           <label>วันที่เริ่มสิทธิ์<input name="startDate" type="date" required></label>
           <label>วันที่สิ้นสุดสิทธิ์ (เว้นว่างได้)<input name="endDate" type="date"></label>
         </div>

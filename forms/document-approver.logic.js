@@ -11,9 +11,12 @@ const { supabaseRequest } = require("./supabase.logic.js");
 const { bangkokDate } = require("./bangkok-date.logic.js");
 const { ACTIONS, assertPermission } = require("./authorization.logic.js");
 const { getDocumentTypeDefinition } = require("./workflow.logic.js");
+const { DOCUMENT_KINDS: ALL_KINDS, availableDocumentActions } = require("./document-lifecycle.logic.js");
 const { mapCompanyPositionRow } = require("./company-position.logic.js");
 
-const DOCUMENT_KINDS = ["expense_request", "substitute_receipt", "payment_voucher"];
+// Every kind that waits for an approval. Read from the lifecycle rules, so a new
+// kind with an approval step can be given an approver without a change here.
+const DOCUMENT_KINDS = ALL_KINDS.filter(kind => availableDocumentActions(kind, "pending_approval").includes("approve"));
 const TABLE = "/rest/v1/document_approver_revisions";
 const USER_SELECT = "id,display_name,status,app_user_roles(role_code)";
 const CHANGED = "ข้อมูลเปลี่ยนแล้ว กรุณาโหลดหน้าใหม่";
@@ -184,7 +187,6 @@ function createDocumentApprovers({ rootDir, client = null, directory, now = () =
   // Called for every approval, in addition to the role check. Returns what the
   // document must keep, or null while no approver has started for this kind.
   async function authorize(actor, documentKind) {
-    if (!DOCUMENT_KINDS.includes(documentKind)) return null;
     const date = today();
     const started = currentApprovers(await store.list()).filter(item => item.documentKinds.includes(documentKind) && item.startDate <= date);
     if (!started.length) return null;

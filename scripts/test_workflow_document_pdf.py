@@ -132,6 +132,21 @@ class WorkflowDocumentPdfTests(unittest.TestCase):
                 self.assertIn("(สมชาย ทดสอบ)", text)
                 self.assertIn("ตำแหน่ง: ผู้จัดการทดสอบ", text)
                 self.assertNotIn("account-7", text)
+        date_line = "วันที่ ........../........../.........."
+        for kind in DOCUMENT_KIND_LABELS:
+            with self.subTest(kind):
+                document = {**payload, "documentKind": kind, "payeeName": "ผู้รับเงินทดสอบ"}
+                text = self.pdf_text(document)
+                blank = self.pdf_text({**document, "approverSnapshot": None})
+                # In the approver's cell only, with the date left to write by hand.
+                self.assertRegex(text, r"\(สมชาย ทดสอบ\)\s*ลงชื่อผู้อนุมัติ")
+                self.assertRegex(text, r"\(ผู้ขอทดสอบ\)\s*ลงชื่อผู้จัดทำ")
+                self.assertNotRegex(text, r"\(สมชาย ทดสอบ\)\s*ลงชื่อผู้(?!อนุมัติ)")
+                self.assertIn("ตำแหน่ง: ผู้จัดการทดสอบ", text)
+                self.assertIn(date_line, blank)
+                self.assertEqual(text.count(date_line), blank.count(date_line))
+                self.assertNotIn("account-7", text)
+                self.assertNotIn("ตำแหน่ง:", blank)
 
     def test_preparer_signature_prints_the_requester_name(self):
         for kind in DOCUMENT_KIND_LABELS:
