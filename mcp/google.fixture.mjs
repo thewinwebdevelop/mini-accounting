@@ -93,7 +93,7 @@ export async function fakeGoogle(t,saved) {
   };
   const server=createServer(async(request,response)=>{
     const chunks=[];
-    for await(const c of request) chunks.push(c);
+    try{for await(const c of request) chunks.push(c)}catch{return} // an upload that breaks off stores nothing
     const buffer=Buffer.concat(chunks);
     const url=new URL(request.url,base);
     let body=buffer;

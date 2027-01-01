@@ -16,6 +16,7 @@ from pdf_common import (
     build_doc,
     detail_grid,
     document_header,
+    opened_pdf,
     paragraph,
     styled_table,
     replacing,
@@ -155,13 +156,13 @@ def append_child(writer, child, temp_dir):
     for entry in forms:
         path = entry.get("absolutePath") or ""
         try:
-            reader = PdfReader(path)
-            form_pages = int((reader.metadata or {}).get(FORM_PAGES_KEY) or 0)
-            pages = list(reader.pages)
-            if not pages:
-                raise ValueError("no pages")
-            for page in pages[:form_pages or len(pages)]:
-                writer.add_page(page)
+            with opened_pdf(path) as reader:
+                form_pages = int((reader.metadata or {}).get(FORM_PAGES_KEY) or 0)
+                pages = list(reader.pages)
+                if not pages:
+                    raise ValueError("no pages")
+                for page in pages[:form_pages or len(pages)]:
+                    writer.add_page(page)
             # A certificate made before the page count was stored already carries its evidence.
             evidence_included = evidence_included or (child.get("documentKind") == "substitute_receipt" and not form_pages)
         except Exception:

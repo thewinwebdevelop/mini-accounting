@@ -296,10 +296,18 @@ def replacing(path):
             os.remove(part)
 
 
-def append_pdf(writer, path):
-    reader = PdfReader(path)
-    for page in reader.pages:
-        writer.add_page(page)
+@contextmanager
+def opened_pdf(source):
+    """A reader of a file or of bytes in memory. pypdf keeps the reader of every page it took, and
+    with it a second copy of each photo, so the source is closed once its pages are added."""
+    with (open(source, "rb") if isinstance(source, (str, os.PathLike)) else source) as stream:
+        yield PdfReader(stream)
+
+
+def append_pdf(writer, source):
+    with opened_pdf(source) as reader:
+        for page in reader.pages:
+            writer.add_page(page)
 
 
 def styled_table(rows, col_widths=None, header=True, align_right_cols=None, header_shade=True, compact=False):

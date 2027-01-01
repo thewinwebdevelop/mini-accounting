@@ -5,6 +5,8 @@ import { mkdtemp, mkdir, readFile, readdir, rename, rm, stat, truncate, writeFil
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import test from "node:test";
+import { fakeGoogle } from "../mcp/google.fixture.mjs";
+import drive from "../forms/google-drive.logic.js";
 import stored from "../forms/stored-files.logic.js";
 import { createDocumentFileSynchronizer } from "../forms/supabase-document-files.logic.js";
 
@@ -185,4 +187,42 @@ test("files too large for one packet or for Storage are refused with what to do,
   // Without Storage there is no such limit.
   stored.useStorage(null);
   await stored.assertPacketFits(s.raw, names);
+});
+
+test("memory of files that were read is free before a PDF is drawn", async () => {
+  const before = process.memoryUsage().arrayBuffers;
+  (() => { for (let n = 0; n < 8; n++) new Uint8Array(4 * 1024 * 1024).fill(1); })();
+  stored.returnMemory();
+  // Another thread gives the memory back, which takes a moment.
+  const kept = () => process.memoryUsage().arrayBuffers - before;
+  for (let n = 0; n < 100 && kept() >= 4 * 1024 * 1024; n++) await new Promise((done) => setTimeout(done, 20));
+  assert.ok(kept() < 4 * 1024 * 1024);
+});
+
+test("a large file reaches Drive byte for byte without being read whole, and a wrong one never does", async (t) => {
+  const s = await server(t);
+  const google = await fakeGoogle(t);
+  await google.connect(s.rootDir);
+  const before = Object.fromEntries(Object.keys(google.env).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, google.env);
+  t.after(() => { for (const [key, value] of Object.entries(before)) if (value === undefined) delete process.env[key]; else process.env[key] = value; });
+  photos(s.raw, ["A1_receipt_001.jpg"], 3600);
+  const photo = join(s.raw, "A1_receipt_001.jpg");
+  const packet = join(s.rootDir, folderPath, "packet.pdf");
+  await writeFile(packet, crypto.randomBytes(9 * 1024 * 1024));
+  const originals = [await readFile(photo), await readFile(packet)].map(sha).sort();
+  await settle(s, photo);
+  assert.ok(await stored.storedAt(photo));
+  const bodies = [];
+  const send = (drivePath) => drive.uploadFilesToGoogleDrive({ rootDir: s.rootDir, drivePath,
+    files: [photo, packet].map((absolutePath) => ({ absolutePath, relativePath: absolutePath.split("/").at(-1) })),
+    fetchImpl: (url, options) => { if (options?.method === "PUT") bodies.push(Buffer.isBuffer(options.body)); return fetch(url, options); } });
+  await send("2027/01/test");
+  assert.deepEqual(bodies, [false, false]);
+  assert.deepEqual(google.files().map((file) => sha(file.content)).sort(), originals);
+
+  const [[name, content]] = [...s.objects];
+  s.objects.set(name, Buffer.concat([content.subarray(0, -1), Buffer.from([content.at(-1) ^ 1])]));
+  await assert.rejects(send("2027/01/other"));
+  assert.equal(google.files().filter((file) => file.path.endsWith(".jpg")).length, 1);
 });

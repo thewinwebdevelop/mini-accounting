@@ -14,6 +14,8 @@ const { createReadStream } = require("node:fs");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { createInterface } = require("node:readline");
+const v8 = require("node:v8");
+const { runInNewContext } = require("node:vm");
 
 const SMALLEST = 256 * 1024; // smaller files are not worth a download later
 const CHUNK = 4 * 1024 * 1024;
@@ -33,6 +35,17 @@ const unlessMissing = (error) => { if (error.code !== "ENOENT") throw error; };
 // `download(objectPath, range?)` reads it back.
 function useStorage(value) { storage = value; }
 const active = () => Boolean(storage);
+
+// Files that were read stay in Node's memory until it cleans up, and it does not know that a
+// Python process is about to need that memory.
+let collect;
+function returnMemory() {
+  if (!collect) {
+    v8.setFlagsFromString("--expose-gc");
+    collect = runInNewContext("gc");
+  }
+  collect();
+}
 
 async function storedAt(file) {
   const info = await fs.stat(file).catch(unlessMissing);
@@ -74,9 +87,10 @@ async function* chunks(file) {
   for (let start = 0; start < known.size; start += CHUNK) {
     const part = await fromStorage(file, known, { start, end: Math.min(start + CHUNK, known.size) });
     hash.update(part);
+    // Checked before the last part goes out, so nobody ever gets the whole of a wrong file.
+    if (start + CHUNK >= known.size && hash.digest("hex") !== known.sha256) throw wrongContent(file);
     yield part;
   }
-  if (hash.digest("hex") !== known.sha256) throw wrongContent(file);
 }
 
 const wrongContent = (file) => Object.assign(new Error(`ไฟล์ ${path.basename(file)} จากที่เก็บไฟล์ไม่ตรงกับต้นฉบับ`), { code: "STORAGE_VERIFY_FAILED", statusCode: 503 });
@@ -209,4 +223,4 @@ async function assertPacketFits(rawDir, names) {
   throw Object.assign(new Error(`หลักฐานของชุดนี้รวมกันประมาณ ${mb(size)} MB ใน PDF เกิน ${mb(STORAGE_MAX - PACKET_ROOM)} MB ที่ PDF ชุดรวมหนึ่งไฟล์เก็บได้ ยังไม่ได้ส่งขออนุมัติ ให้นำบางบิลออกจากชุดด้วย expense_set_remove แล้วใส่ในอีกชุด`), { statusCode: 413 });
 }
 
-module.exports = { PAGE_COPIES, PHOTO, SMALLEST, STORAGE_MAX, active, assertPacketFits, chunks, fetchBack, fileDigest, originalBytes, originalPart, pageCopyOf, readyForPdf, settlePhoto, shareFile, standIn, storedAt, useStorage, withPageCopies };
+module.exports = { PAGE_COPIES, PHOTO, SMALLEST, STORAGE_MAX, active, assertPacketFits, chunks, fetchBack, fileDigest, originalBytes, originalPart, pageCopyOf, readyForPdf, returnMemory, settlePhoto, shareFile, standIn, storedAt, useStorage, withPageCopies };

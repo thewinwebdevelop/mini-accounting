@@ -1,6 +1,6 @@
-const { mkdir, readdir, readFile, writeFile } = require("node:fs/promises");
+const { mkdir, readdir, readFile, stat, writeFile } = require("node:fs/promises");
 const path = require("node:path");
-const { originalBytes } = require("./stored-files.logic.js");
+const { chunks, originalBytes } = require("./stored-files.logic.js");
 const { isCloudRunEnvironment } = require("./cloud-run.logic.js");
 const { createSupabaseAdminClient, supabaseRequest } = require("./supabase.logic.js");
 
@@ -353,16 +353,28 @@ function assertManifestFileInsideRoot(rootDir, absolutePath) {
 }
 
 // The full number of a requester's account stays in the system. Drive gets the last 4 digits.
-async function driveContent(file) {
-  const content = await originalBytes(file.absolutePath);
-  if (!file.name?.endsWith(".json") || !content.includes('"requesterAccount"')) return content;
+async function withoutAccountNo(file) {
+  const content = await originalBytes(file);
+  if (!content.includes('"requesterAccount"')) return content;
   const record = JSON.parse(content);
   if (record.requesterAccount) delete record.requesterAccount.accountNo;
   return Buffer.from(`${JSON.stringify(record, null, 2)}\n`);
 }
 
+// Four packets of 45 MB at the same time do not fit in the memory of a Cloud Run server, so a
+// large file is read while it is sent. A file that turns out wrong breaks off its own upload.
+const READ_WHILE_SENT = 2 * 1024 * 1024;
+async function driveContent(file) {
+  const body = file.name?.endsWith(".json") ? await withoutAccountNo(file.absolutePath) : null;
+  if (body) return { size: body.length, request: { body } };
+  const { size } = await stat(file.absolutePath);
+  if (size > READ_WHILE_SENT) return { size, request: { body: chunks(file.absolutePath), duplex: "half" } };
+  const bytes = await originalBytes(file.absolutePath);
+  return { size: bytes.length, request: { body: bytes } };
+}
+
 async function uploadFileToDrive({ accessToken, fetchImpl = fetch, file, parentId, fileId = "" }) {
-  const fileBuffer = await driveContent(file);
+  const { size, request } = await driveContent(file);
   const mimeType = getMimeType(file.absolutePath);
   const endpoint = fileId
     ? `${googleApiBaseUrl()}/upload/drive/v3/files/${encodeURIComponent(fileId)}?uploadType=resumable&fields=id,name,webViewLink`
@@ -373,7 +385,7 @@ async function uploadFileToDrive({ accessToken, fetchImpl = fetch, file, parentI
       authorization: `Bearer ${accessToken}`,
       "content-type": "application/json; charset=UTF-8",
       "x-upload-content-type": mimeType,
-      "x-upload-content-length": String(fileBuffer.length),
+      "x-upload-content-length": String(size),
     },
     body: JSON.stringify({
       name: file.name,
@@ -391,9 +403,9 @@ async function uploadFileToDrive({ accessToken, fetchImpl = fetch, file, parentI
     method: "PUT",
     headers: {
       "content-type": mimeType,
-      "content-length": String(fileBuffer.length),
+      "content-length": String(size),
     },
-    body: fileBuffer,
+    ...request,
   });
   const data = await upload.json().catch(() => ({}));
   if (!upload.ok) {

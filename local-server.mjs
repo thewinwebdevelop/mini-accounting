@@ -4884,6 +4884,7 @@ const server = createServer(async (request, response) => {
       const result = await (cloudRun && SET_ACTIONS.includes(body?.action) ? oneSetAtATime(act) : act());
       sendJson(response,200,result);
     } catch (error) {
+      if (!error.statusCode) console.error("Expense assistant request failed", error.code || error.cause?.code || error.name);
       sendJson(response,error.statusCode || 500,{error:error.statusCode ? error.message : "ไม่สามารถดำเนินการรายจ่ายได้ ตรวจสถานะก่อนลองอีกครั้ง",
         ...(error.statusCode && error.code && {code:error.code})});
     }

@@ -612,7 +612,10 @@ function getPythonExecutable() {
 // On Cloud Run one PDF is drawn at a time: two large ones together do not fit in its memory.
 let lastPdf = Promise.resolve();
 async function runPdfGenerator(args) {
-  const draw = () => execFileAsync(getPythonExecutable(), args, { maxBuffer: 1024 * 1024 });
+  const draw = () => {
+    if (storedFiles.active()) storedFiles.returnMemory();
+    return execFileAsync(getPythonExecutable(), args, { maxBuffer: 1024 * 1024 });
+  };
   const drawing = storedFiles.active() ? lastPdf.then(draw) : draw();
   lastPdf = drawing.catch(() => {});
   const { stdout, stderr } = await drawing;
