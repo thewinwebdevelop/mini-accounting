@@ -5,6 +5,7 @@
 - [x] Inventory foundation: product master, Stock SKU, color, size, default cost, purchase-in movement, stock card, and inventory balances.
   - Next suggested task: add configurable inventory categories.
 - [x] Configurable inventory categories: product category master, dropdown on inventory product form, and inventory category settings page.
+- [x] Shop of each child SKU (Khamika, Momay, Mint, and shops added on the settings page): chosen on create and edit, shown and filtered on List Stock, and set on many SKUs at once. Filling the existing SKUs is a separate step in `scripts/stock/README.md`.
   - Next suggested task: build substitute receipt documents with evidence packet and stock purchase-in automation.
 - [x] Substitute receipt documents: create a form, save submitted documents, generate a standard-format substitute receipt PDF with raw evidence files annexed directly after it, and store the raw evidence files.
   - Next suggested task after completion: add submitted substitute receipt list/search and Google Drive sync.

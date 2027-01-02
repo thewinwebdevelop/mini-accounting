@@ -411,9 +411,9 @@ async function expenseAssistant({actor,body,workflow,templates,profile,approver,
     if(purchases.actions.includes(action)) return purchases.scope.run(true,()=>purchases.purchase({actor,approver,body,workflow,stock,templates}));
     if (["stock_propose","stock_register"].includes(action)) return require("./stock-register.logic.js").registerStock({body,stock,approver});
     if (action === "stock_vendors") return findStockVendors({...body,vendors:await stock.vendors()});
-    const [products,stockSkus,categories] = await Promise.all([stock.products(),stock.stockSkus(),stock.categories()]);
+    const [products,stockSkus,categories,shops] = await Promise.all([stock.products(),stock.stockSkus(),stock.categories(),stock.shops()]);
     if(action==="stock_lines") return require("./stock-lines.logic.js").stockLines({products,stockSkus,items:body.items});
-    return findStock({items:body.items,limit:body.limit,products,stockSkus,categories});
+    return findStock({items:body.items,limit:body.limit,products,stockSkus,categories,shops});
   }
   const lookup = id => workflow.api({actor,id,method:"GET"});
   if (SET_ACTIONS.includes(action)) {

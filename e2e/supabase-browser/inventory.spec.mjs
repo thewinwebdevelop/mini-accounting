@@ -12,6 +12,8 @@ test('create parent product and stock SKU through the browser and read from a fr
     const categoryName = `Category ${runtime.runId}`;
     runtime.track('inventory_product_categories', 'name', categoryName);
     runtime.track('inventory_products', 'product_code', code);
+    const shopName = `Shop ${runtime.runId}`;
+    runtime.track('inventory_shops', 'name', shopName);
     runtime.track('inventory_stock_skus', 'sku', code);
     context = await browser.newContext({ baseURL: first.baseUrl });
     const equals = first.cookie.indexOf('=');
@@ -21,14 +23,15 @@ test('create parent product and stock SKU through the browser and read from a fr
     const page = await context.newPage();
     const inventory = new InventoryPage(page, first);
     await inventory.createCategory(categoryName);
+    await inventory.createShop(shopName);
     const product = await inventory.createProduct({ productCode: code, name: runtime.runId, category: categoryName });
     expect(product.id).toBeTruthy();
-    const sku = await inventory.createSku({ productId: product.id, sku: code });
+    const sku = await inventory.createSku({ productId: product.id, sku: code, shop: shopName });
     expect(sku.id).toBeTruthy();
     const second = await runtime.startApp();
     const detail = await second.request(`/api/inventory/products/${product.id}/detail`);
     expect(detail.product.productCode).toBe(code);
-    expect(detail.children.some(item => item.id === sku.id)).toBe(true);
+    expect(detail.children.find(item => item.id === sku.id)?.shopName).toBe(shopName);
   } finally {
     await context?.close();
     await runtime.stop();

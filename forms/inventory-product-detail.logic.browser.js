@@ -1,6 +1,7 @@
 window.addEventListener("DOMContentLoaded", () => {
   const state = {
     categories: [],
+    shops: [],
     detail: null,
     productId: new URLSearchParams(window.location.search).get("productId"),
   };
@@ -104,6 +105,13 @@ window.addEventListener("DOMContentLoaded", () => {
     productImagePreview = renderImagePreview(productImagePreview, detail.product.imageUrl, detail.product.productCode, "product-image-preview");
   }
 
+  // A closed shop stays in the list of the SKU that has it, so saving another field does not drop it.
+  function shopOptions(sku) {
+    return [`<option value="">ยังไม่ระบุร้าน</option>`, ...state.shops
+      .filter((shop) => shop.status !== "inactive" || shop.id === sku.shopId)
+      .map((shop) => `<option value="${shop.id}"${shop.id === sku.shopId ? " selected" : ""}>${escapeHtml(shop.name)}${shop.status === "inactive" ? " (ปิดใช้)" : ""}</option>`)].join("");
+  }
+
   function renderSkuEditors(detail) {
     skuRows.innerHTML = detail.children.map((sku) => `
       <form class="sku-editor" data-sku-form="${sku.id}">
@@ -111,7 +119,7 @@ window.addEventListener("DOMContentLoaded", () => {
         <input name="productId" type="hidden" value="${escapeHtml(detail.product.id)}">
         <div class="sku-editor-header">
           <span>${escapeHtml(sku.sku)}</span>
-          <span class="muted">คงเหลือจริง ${sku.quantityOnHand} | จองแล้ว ${sku.reservedQuantity || 0} | พร้อมขาย ${sku.availableQuantity || 0} | มูลค่า ${money(sku.inventoryValue)} บาท</span>
+          <span class="muted">ร้าน ${escapeHtml(sku.shopName || "ยังไม่ระบุร้าน")} | คงเหลือจริง ${sku.quantityOnHand} | จองแล้ว ${sku.reservedQuantity || 0} | พร้อมขาย ${sku.availableQuantity || 0} | มูลค่า ${money(sku.inventoryValue)} บาท</span>
         </div>
         <div class="image-editor">
           ${sku.imageUrl
@@ -145,6 +153,10 @@ window.addEventListener("DOMContentLoaded", () => {
           <div class="field span-4">
             <label for="skuSize${sku.id}">ไซซ์</label>
             <input id="skuSize${sku.id}" name="size" value="${escapeHtml(sku.size)}">
+          </div>
+          <div class="field span-4">
+            <label for="skuShop${sku.id}">ร้านค้า</label>
+            <select id="skuShop${sku.id}" name="shopId">${shopOptions(sku)}</select>
           </div>
           <div class="field span-4">
             <label for="skuStatus${sku.id}">สถานะ</label>
@@ -196,6 +208,11 @@ window.addEventListener("DOMContentLoaded", () => {
   async function loadCategories() {
     const { categories } = await api("/api/inventory/categories?includeInactive=1");
     state.categories = categories;
+  }
+
+  async function loadShops() {
+    const { shops } = await api("/api/inventory/shops?includeInactive=1");
+    state.shops = shops;
   }
 
   async function loadDetail() {
@@ -287,7 +304,7 @@ window.addEventListener("DOMContentLoaded", () => {
     loadDetail().catch((error) => setStatus(error.message, "error"));
   });
 
-  loadCategories()
+  Promise.all([loadCategories(), loadShops()])
     .then(loadDetail)
     .catch((error) => setStatus(error.message, "error"));
 });

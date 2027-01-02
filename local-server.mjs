@@ -441,6 +441,7 @@ const assistantStock = {
       require("./forms/vendor.logic.js").registerStockVendor(rootDir,plan,actor),
   products:()=>inventoryDataAdapter.read("listProducts",{search:""}),
   stockSkus:()=>inventoryDataAdapter.read("listStockSkus",{search:""}),
+  shops:()=>inventoryDataAdapter.read("listShops",{}),
   categories:async()=>inventoryCloudRepository ? inventoryCloudRepository.listProductCategories() : listProductCategories(rootDir),
   vendors:async()=>{
     if (!cloudVendorRepository) return listVendors(rootDir,{includeInactive:true});
@@ -3469,6 +3470,31 @@ async function handleInventoryCategoryUpdate(categoryId, request, response) {
   }
 }
 
+async function handleInventoryShopList(url, response) {
+  try {
+    sendJson(response, 200, { shops: await inventoryDataAdapter.read("listShops", { includeInactive: url.searchParams.get("includeInactive") === "1" }) });
+  } catch (error) {
+    sendJson(response, 400, { error: error.message || "Cannot list shops" });
+  }
+}
+
+async function handleInventoryShopSave(shopId, request, response) {
+  try {
+    const payload = await readJsonBody(request);
+    sendJson(response, 200, { shop: await inventoryDataAdapter.write("saveShop", { ...payload, id: shopId }) });
+  } catch (error) {
+    sendJson(response, 400, { error: error.message || "Cannot save shop" });
+  }
+}
+
+async function handleInventoryStockSkuShopSet(request, response) {
+  try {
+    sendJson(response, 200, await inventoryDataAdapter.write("setStockSkuShop", await readJsonBody(request)));
+  } catch (error) {
+    sendJson(response, 400, { error: error.message || "Cannot set the shop" });
+  }
+}
+
 async function handleInventoryProductCreate(request, response) {
   try {
     const payload = await readJsonBody(request);
@@ -4738,6 +4764,7 @@ async function handleInventoryStockList(url, response) {
         search: url.searchParams.get("search") || "",
         category: url.searchParams.get("category") || "",
         stockStatus: url.searchParams.get("stockStatus") || "all",
+        shop: url.searchParams.get("shop") || "",
       }),
     });
   } catch (error) {
@@ -5092,6 +5119,22 @@ const server = createServer(async (request, response) => {
 
   if (request.method === "POST" && request.url === "/api/inventory/categories") {
     await handleInventoryCategoryCreate(request, response);
+    return;
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/inventory/shops") {
+    await handleInventoryShopSave(undefined, request, response);
+    return;
+  }
+
+  if (request.method === "PUT" && url.pathname.startsWith("/api/inventory/shops/")) {
+    await handleInventoryShopSave(decodeURIComponent(url.pathname.replace("/api/inventory/shops/", "")), request, response);
+    return;
+  }
+
+  // Sets one shop on many SKUs. Not below /stock-skus/, where the next part is an id.
+  if (request.method === "PUT" && url.pathname === "/api/inventory/stock-sku-shops") {
+    await handleInventoryStockSkuShopSet(request, response);
     return;
   }
 
@@ -5571,6 +5614,11 @@ const server = createServer(async (request, response) => {
 
     if (url.pathname === "/api/inventory/categories") {
       await handleInventoryCategoryList(url, response);
+      return;
+    }
+
+    if (url.pathname === "/api/inventory/shops") {
+      await handleInventoryShopList(url, response);
       return;
     }
 

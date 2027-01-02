@@ -241,11 +241,11 @@ if (process.env.SWEET_HOUSE_MCP_STOCK === "1") {
     const field=z.string().min(1).max(200);
     const entry=z.discriminatedUnion("kind",[
       z.object({kind:z.literal("model"),productId:field.optional(),name:field.optional(),category:field.optional(),
-        colours:z.array(z.object({color:field,cost:money}).strict()).min(1).max(50)}).strict(),
+        colours:z.array(z.object({color:field,cost:money,shop:field.optional()}).strict()).min(1).max(50)}).strict(),
       z.object({kind:z.literal("vendor"),vendorId:field.optional(),name:field.optional(),shopId:field.optional(),shopName:field.optional(),
         taxId:field.optional(),address:field.optional(),accounts:z.array(z.object({bank:field,number:field,holder:field,chatRef:field}).strict()).max(20).optional()}).strict()
     ]);
-    register("expense_propose_stock","stock_propose","Preview a model and colours or one company and its confirmed accounts. For more colours give productId. To enroll an existing company give vendorId. To join another company to this shop use the enrolled shopId. Every new account needs the reference to the merchant chat proving it. Show this table and evidence placements together for explicit confirmation.",{entry},true);
+    register("expense_propose_stock","stock_propose","Preview a model and colours or one company and its confirmed accounts. For more colours give productId. shop is the sales shop of that colour, a name from shops in expense_find_stock_sku, not the seller. Leave it out when the owner did not say: the SKU then shows as not chosen yet. To enroll an existing company give vendorId. To join another company to this shop use the enrolled shopId. Every new account needs the reference to the merchant chat proving it. Show this table and evidence placements together for explicit confirmation.",{entry},true);
     register("expense_register_stock","stock_register","Only after the owner confirmed the exact proposed table including category and any new accounts. Send unchanged entry and token. Does not receive stock. After interruption search before retrying.",{entry,token:field,confirmed:z.literal(true)},false);
   }
   const items=z.array(z.object({stockSkuId:z.string().regex(/^[1-9]\d*$/),quantity:z.number().int().positive(),unitCost:money}).strict()).min(1).max(100);

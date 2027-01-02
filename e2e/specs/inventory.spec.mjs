@@ -137,4 +137,76 @@ test.describe("inventory journeys", () => {
     await group.locator("summary").click();
     await expect(group).toContainText(master.children[1].sku);
   });
+
+  test("adds a shop, chooses it per child SKU, filters by it and sets many SKUs at once", async ({ authenticatedPage: page, localApp }, testInfo) => {
+    const inventory = new InventoryPage(page, localApp);
+    const suffix = `${testInfo.workerIndex}-${Date.now()}`;
+    const shop = `Shop ${suffix}`;
+    await inventory.createShop(shop);
+    await page.locator("#shopName").fill(` ${shop.toUpperCase().replaceAll(" ", "  ")} `);
+    await page.locator("#shopForm").evaluate((form) => form.requestSubmit());
+    await expect(page.locator("#shopStatusBox")).toContainText("ร้านนี้มีอยู่แล้ว");
+
+    const { product, children: [plain] } = await inventory.createMaster({ suffix });
+    const mint = await inventory.createSku({ productId: product.id, sku: `E2E-SKU-${suffix}-MINT`, color: "mint", shop: "Mint" });
+    const added = await inventory.createSku({ productId: product.id, sku: `E2E-SKU-${suffix}-NEW`, color: "new", shop });
+    expect([plain.shopName, mint.shopName, added.shopName]).toEqual(["", "Mint", shop]);
+
+    // Detail: no shop is shown as such, and an edit is still there after a reload.
+    await inventory.reloadDetail(product.id);
+    const editor = page.locator(`[data-sku-form="${plain.id}"]`);
+    await expect(editor.locator(".sku-editor-header")).toContainText("ยังไม่ระบุร้าน");
+    await expect(page.locator(`[data-sku-form="${mint.id}"] [name="shopId"] option:checked`)).toHaveText("Mint");
+    await editor.locator('[name="shopId"]').selectOption({ label: "Momay" });
+    await editor.locator('button[type="submit"]').click();
+    await expect(page.locator("#productDetailStatus")).toContainText("บันทึก SKU แล้ว");
+    await page.reload();
+    await expect(editor.locator(".sku-editor-header")).toContainText("ร้าน Momay");
+
+    // List: one product with three shops, filtered by shop.
+    await inventory.openStockList(product.productCode);
+    await expect(page.locator("#stockListCount")).toHaveText("1");
+    await expect(page.locator("#parentStockRows")).toContainText(`Momay, Mint, ${shop}`);
+    await page.locator("#stockListMode").selectOption("all");
+    const group = page.locator("#stockGroupRows .stock-group");
+    await group.locator(".product-heading strong").click();
+    await expect(group).toHaveAttribute("open", "");
+    await page.locator("#stockListShop").selectOption({ label: "Mint" });
+    await expect(group.locator("[data-select-sku]")).toHaveCount(1);
+    await expect(group).toContainText(mint.sku);
+    await page.locator("#stockListShop").selectOption({ label: "ยังไม่ระบุร้าน" });
+    await expect(group).toHaveCount(0);
+    await expect(page.locator("#applyBulkShop")).toBeDisabled();
+    await page.locator("#stockListShop").selectOption("");
+
+    // Two of the three, then the change survives a reload and leaves the third alone.
+    await group.locator(".product-heading strong").click();
+    await expect(group).toHaveAttribute("open", "");
+    await page.getByLabel(`เลือก ${plain.sku}`).check();
+    await page.getByLabel(`เลือก ${added.sku}`).check();
+    await expect(page.locator("#selectedSkuCount")).toHaveText("เลือกแล้ว 2 SKU");
+    await page.locator("#bulkShop").selectOption({ label: "Khamika" });
+    page.once("dialog", (dialog) => dialog.dismiss());
+    await page.locator("#applyBulkShop").click();
+    await expect(page.locator("#selectedSkuCount")).toHaveText("เลือกแล้ว 2 SKU");
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.locator("#applyBulkShop").click();
+    await expect(page.locator("#stockListStatusBox")).toContainText("ตั้งร้าน Khamika ให้ 2 SKU แล้ว");
+    await inventory.openStockList(product.productCode);
+    await expect(page.locator("#stockListCount")).toHaveText("1");
+    await expect(page.locator("#parentStockRows")).toContainText("Khamika, Mint");
+    await expect(page.locator("#parentStockRows")).not.toContainText(shop);
+
+    // The server refuses all when one SKU is gone, and the page says why.
+    await page.locator("#stockListMode").selectOption("all");
+    await page.locator("[data-select-group]").check();
+    await expect(page.locator("#selectedSkuCount")).toHaveText("เลือกแล้ว 3 SKU");
+    await group.locator("[data-select-sku]").first().evaluate((box) => { box.value = "99999999"; });
+    await page.locator("#bulkShop").selectOption({ label: "Momay" });
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.locator("#applyBulkShop").click();
+    await expect(page.locator("#stockListStatusBox")).toContainText("ไม่พบ SKU");
+    const detail = await inventory.reloadDetail(product.id);
+    expect(detail.children.map((sku) => sku.shopName).sort()).toEqual(["Khamika", "Khamika", "Mint"]);
+  });
 });

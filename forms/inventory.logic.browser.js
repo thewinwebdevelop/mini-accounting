@@ -2,6 +2,7 @@ window.addEventListener("DOMContentLoaded", () => {
   const state = {
     productCategories: [],
     products: [],
+    shops: [],
     mode: new URLSearchParams(window.location.search).get("mode") || "",
   };
 
@@ -10,6 +11,7 @@ window.addEventListener("DOMContentLoaded", () => {
   const statusBox = document.querySelector("#inventoryStatus");
   const skuProductSelect = document.querySelector("#skuProductSelect");
   const productCategorySelect = document.querySelector("#productCategory");
+  const skuShopSelect = document.querySelector("#skuShop");
   const productSubmitLabel = document.querySelector("#productSubmitLabel");
   const skuSubmitLabel = document.querySelector("#skuSubmitLabel");
 
@@ -65,6 +67,11 @@ window.addEventListener("DOMContentLoaded", () => {
     window.SearchableSelect?.enhance(productCategorySelect);
   }
 
+  function renderShopOptions() {
+    skuShopSelect.replaceChildren(option("ยังไม่ระบุร้าน", ""), ...state.shops.map((shop) => option(shop.name, shop.id)));
+    window.SearchableSelect?.enhance(skuShopSelect);
+  }
+
   function resetProductForm() {
     productForm.reset();
     productForm.elements.id.value = "";
@@ -76,6 +83,7 @@ window.addEventListener("DOMContentLoaded", () => {
     skuForm.reset();
     skuForm.elements.id.value = "";
     renderProductOptions();
+    renderShopOptions();
     skuSubmitLabel.textContent = "บันทึก SKU";
   }
 
@@ -106,7 +114,14 @@ window.addEventListener("DOMContentLoaded", () => {
     renderProductCategoryOptions();
   }
 
+  async function refreshShops() {
+    const { shops } = await api("/api/inventory/shops");
+    state.shops = shops;
+    renderShopOptions();
+  }
+
   async function refreshAll() {
+    await refreshShops();
     await refreshProductCategories();
     await refreshProducts();
   }

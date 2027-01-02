@@ -76,6 +76,8 @@ function mapCloudStockSku(record = {}) {
     color: record.color,
     size: record.size,
     barcode: record.barcode,
+    shopId: record.shop_source_id ?? null,
+    shopName: "",
     defaultUnitCost: Number(record.default_unit_cost || 0).toFixed(2),
     imagePath: record.image_path || "",
     imageUrl: record.image_path ? `/api/inventory/images/${record.image_path}` : "",
@@ -249,9 +251,19 @@ function createSupabaseDataRepository({ client, now = () => new Date().toISOStri
       .some(value => String(value || "").toLowerCase().includes(search)));
   }
 
+  const listShops = () => listTable("inventory_shops", "order=sort_order.asc,name.asc", row => ({
+    id: row.source_id, name: row.name, sortOrder: row.sort_order, status: row.status, createdAt: row.created_at, updatedAt: row.updated_at,
+  }));
+
+  async function withShopNames(skus) {
+    if (!skus.some(sku => sku.shopId)) return skus;
+    const names = new Map((await listShops()).map(shop => [shop.id, shop.name]));
+    return skus.map(sku => ({ ...sku, shopName: names.get(sku.shopId) || "" }));
+  }
+
   async function listStockSkus(filters = {}) {
     const search = String(filters.search || "").trim().toLowerCase();
-    const skus = await listTable("inventory_stock_skus", "order=source_id.asc", mapCloudStockSku);
+    const skus = await withShopNames(await listTable("inventory_stock_skus", "order=source_id.asc", mapCloudStockSku));
     if (!search) return skus;
     return skus.filter(item => [item.sku, item.previousCode, item.color, item.size, item.productCode, item.productName]
       .some(value => String(value || "").toLowerCase().includes(search)));
@@ -470,6 +482,7 @@ function createSupabaseDataRepository({ client, now = () => new Date().toISOStri
     listInventoryStockMovements: query => listTable("inventory_stock_movements", inventoryMovementQuery(query), value => value),
     listProducts,
     listStockSkus,
+    listShops,
     listShopeeCustomLabelMappings,
     upsertShopeeCustomLabelMappings,
     saveProduct: record => upsertTable("inventory_products", {
@@ -486,7 +499,7 @@ function createSupabaseDataRepository({ client, now = () => new Date().toISOStri
       source_hash: canonicalHash(record),
       source_payload: record,
     }, mapCloudProduct, "inventory product"),
-    saveStockSku: record => upsertTable("inventory_stock_skus", {
+    saveStockSku: async record => (await withShopNames([await upsertTable("inventory_stock_skus", {
       source_key: stableSourceKey("stock_sku", record.id),
       source_id: record.id,
       product_source_id: record.productId,
@@ -494,6 +507,8 @@ function createSupabaseDataRepository({ client, now = () => new Date().toISOStri
       color: record.color ?? "",
       size: record.size ?? "",
       barcode: record.barcode ?? "",
+      // Left out when not given, so the shop in the database stays.
+      ...(record.shopId !== undefined && { shop_source_id: record.shopId }),
       default_unit_cost: record.defaultUnitCost ?? 0,
       image_path: record.imagePath ?? "",
       status: record.status ?? "active",
@@ -501,7 +516,7 @@ function createSupabaseDataRepository({ client, now = () => new Date().toISOStri
       updated_at: record.updatedAt ?? now(),
       source_hash: canonicalHash(record),
       source_payload: record,
-    }, mapCloudStockSku, "stock SKU"),
+    }, mapCloudStockSku, "stock SKU")]))[0],
     upsertInventoryProduct: record => upsertTable("inventory_products", {
       source_key: sourceKeyOf(record),
       source_id: record.sourceId ?? record.source_id ?? null,

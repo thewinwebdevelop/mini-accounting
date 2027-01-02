@@ -3,6 +3,7 @@ const { bangkokDate } = require("./bangkok-date.logic.js");
 const { uploadStorageObject, downloadStorageObject, storageRequest } = require("./supabase-storage.logic.js");
 const { randomUUID } = require("node:crypto");
 const { canonicalHash, stableSourceKey } = require("./data-backend.logic.js");
+const { parseShopId, parseShopSelection, shopFields, shopKey } = require("./inventory-shops.logic.js");
 const { createSupabaseDataRepository } = require("./supabase-data.logic.js");
 const {
   buildCloudInventoryBalances,
@@ -26,6 +27,8 @@ const ERROR_MESSAGES = Object.freeze({
   SALE_SKU_COMPONENTS_REQUIRED: "เลือก Stock SKU อย่างน้อย 1 รายการ",
   INVALID_SALE_SKU_COMPONENT: "Stock SKU component ไม่ถูกต้อง",
   SALE_SKU_ALREADY_EXISTS: "Sale SKU นี้มีอยู่แล้ว",
+  SHOP_ALREADY_EXISTS: "ร้านนี้มีอยู่แล้ว",
+  SHOP_NOT_FOUND: "ไม่พบร้านที่ใช้งานอยู่",
   SALE_SKU_NOT_FOUND: "ไม่พบ Sale SKU",
   INVALID_PURCHASE_IN: "ข้อมูลรับสินค้าไม่ถูกต้อง",
   MOVEMENT_ALREADY_EXISTS: "รายการรับสินค้านี้มีอยู่แล้ว",
@@ -170,6 +173,47 @@ function createInventoryCloudRepository({ client, storageClient, now = () => new
     return mapCategory(row);
   }
 
+  async function listShops({ includeInactive = false } = {}) {
+    return (await cloud.listShops()).filter(shop => includeInactive || shop.status === "active");
+  }
+
+  async function saveShop(payload = {}, { creating = !payload.id } = {}) {
+    const fields = shopFields(creating ? { ...payload, status: "active" } : payload);
+    const id = payload.id ? apiId(payload.id, "shop ID") : await allocateSourceId();
+    const shops = await cloud.listShops();
+    const current = shops.find(shop => shop.id === id);
+    if (!creating && !current) throw inventoryError("SHOP_NOT_FOUND");
+    if (shops.some(shop => shop.id !== id && shopKey(shop.name) === shopKey(fields.name))) throw inventoryError("SHOP_ALREADY_EXISTS");
+    try {
+      await supabaseRequest(client, "/rest/v1/inventory_shops?on_conflict=source_key", {
+        method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+        body: { source_key: stableSourceKey("inventory_shop", id), source_id: id, name: fields.name,
+          sort_order: fields.sortOrder, status: fields.status, updated_at: now() },
+      });
+    } catch (error) {
+      // Two people added the same name at once.
+      if (error.sqlCode === "23505") throw inventoryError("SHOP_ALREADY_EXISTS");
+      throw error;
+    }
+    const saved = (await cloud.listShops()).find(shop => shop.id === id);
+    if (saved?.name !== fields.name) throw inventoryError("SUPABASE_DATA_VERIFY_FAILED");
+    return saved;
+  }
+
+  async function setStockSkuShop(payload = {}) {
+    const { stockSkuIds, shopId } = parseShopSelection(payload);
+    try {
+      await supabaseRequest(client, "/rest/v1/rpc/set_inventory_stock_sku_shop", {
+        method: "POST", body: { p_stock_sku_ids: stockSkuIds, p_shop_id: shopId },
+      });
+    } catch (error) {
+      const code = error.details?.message;
+      if (["SHOP_NOT_FOUND", "STOCK_SKU_NOT_FOUND"].includes(code)) throw inventoryError(code);
+      throw error;
+    }
+    return { updated: stockSkuIds.length };
+  }
+
   async function saveProduct(payload = {}, { creating } = {}) {
     const hasId = payload.id !== undefined && payload.id !== null && payload.id !== "";
     const isCreating = creating === undefined ? !hasId : Boolean(creating);
@@ -218,9 +262,11 @@ function createInventoryCloudRepository({ client, storageClient, now = () => new
       `/rest/v1/inventory_products?source_id=eq.${productId}&status=eq.active&select=source_id,product_code,name&limit=1`);
     const parent = first(parents);
     if (!parent) throw inventoryError("PRODUCT_NOT_FOUND");
+    const shopId = parseShopId(payload.shopId);
+    if (shopId && shopId !== existingSku?.shopId && !(await listShops()).some(shop => shop.id === shopId)) throw inventoryError("SHOP_NOT_FOUND");
     return cloud.saveStockSku({ id, productId, productCode: parent.product_code, productName: parent.name,
       sku, color: String(payload.color || "").trim(), size: String(payload.size || "").trim(),
-      barcode: String(payload.barcode || "").trim(), defaultUnitCost: cost.toFixed(2),
+      barcode: String(payload.barcode || "").trim(), ...(shopId !== undefined && { shopId }), defaultUnitCost: cost.toFixed(2),
       imagePath: payload.imagePath === undefined ? (existingSku?.imagePath || "") : String(payload.imagePath || ""),
       status, createdAt: payload.createdAt || existingSku?.createdAt || now(), updatedAt: now() });
   }
@@ -451,7 +497,7 @@ function createInventoryCloudRepository({ client, storageClient, now = () => new
     try {
       saved = kind === "product"
         ? await cloud.saveProduct({ ...entity, imagePath: objectPath, updatedAt: now() })
-        : await cloud.saveStockSku({ ...entity, imagePath: objectPath, updatedAt: now() });
+        : await cloud.saveStockSku({ ...entity, shopId: undefined, imagePath: objectPath, updatedAt: now() });
     } catch (error) {
       try {
         const latest = kind === "product"
@@ -475,6 +521,7 @@ function createInventoryCloudRepository({ client, storageClient, now = () => new
 
   return Object.freeze({
     allocateSourceId, saveProduct, saveStockSku, listProductCategories, saveProductCategory,
+    listShops, saveShop, setStockSkuShop,
     getProductDetail, listSaleSkus, getSaleSku, saveSaleSku, createPurchaseInMovement,
     applyStockMovements, listStockMovementsByReference, reversePurchaseInMovementsByReference,
     replaceReservations, setReservationStatus, uploadInventoryImage, downloadInventoryImage,

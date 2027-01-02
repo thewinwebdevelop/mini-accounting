@@ -1,13 +1,4 @@
 window.addEventListener("DOMContentLoaded", () => {
-  const state = {
-    categories: [],
-  };
-
-  const categoryForm = document.querySelector("#categoryForm");
-  const categoryRows = document.querySelector("#categoryRows");
-  const statusBox = document.querySelector("#categoryStatusBox");
-  const categorySubmitLabel = document.querySelector("#categorySubmitLabel");
-
   function escapeHtml(value) {
     return String(value ?? "")
       .replace(/&/g, "&amp;")
@@ -43,79 +34,83 @@ window.addEventListener("DOMContentLoaded", () => {
     return `<span class="${css}">${statusLabel(status)}</span>`;
   }
 
-  function setStatus(message, kind = "") {
-    statusBox.className = `status-box active ${kind}`;
-    statusBox.textContent = message;
-  }
+  // The category list and the shop list are edited the same way.
+  function setupList({ prefix, route, key, refreshId, cancelId, label, empty, saved }) {
+    let items = [];
+    const form = document.querySelector(`#${prefix}Form`);
+    const rows = document.querySelector(`#${prefix}Rows`);
+    const statusBox = document.querySelector(`#${prefix}StatusBox`);
+    const submitLabel = document.querySelector(`#${prefix}SubmitLabel`);
 
-  function clearStatus() {
-    statusBox.className = "status-box";
-    statusBox.textContent = "";
-  }
-
-  function renderCategories() {
-    categoryRows.innerHTML = state.categories.map((category) => `
-      <tr>
-        <td>${escapeHtml(category.name)}</td>
-        <td class="number">${category.sortOrder}</td>
-        <td>${renderStatus(category.status)}</td>
-        <td><button class="icon-button" type="button" title="แก้ไขหมวด" data-edit-category="${category.id}">✎</button></td>
-      </tr>
-    `).join("") || `<tr><td colspan="4">ยังไม่มีหมวดสินค้า</td></tr>`;
-  }
-
-  function resetCategoryForm() {
-    categoryForm.reset();
-    categoryForm.elements.id.value = "";
-    categoryForm.elements.status.value = "active";
-    categorySubmitLabel.textContent = "บันทึกหมวด";
-  }
-
-  function fillCategoryForm(category) {
-    categoryForm.elements.id.value = category.id;
-    categoryForm.elements.name.value = category.name;
-    categoryForm.elements.sortOrder.value = category.sortOrder;
-    categoryForm.elements.status.value = category.status;
-    categorySubmitLabel.textContent = "บันทึกการแก้ไข";
-    categoryForm.scrollIntoView({ behavior: "smooth", block: "start" });
-  }
-
-  async function refreshCategories() {
-    const { categories } = await api("/api/inventory/categories?includeInactive=1");
-    state.categories = categories;
-    renderCategories();
-  }
-
-  categoryForm.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    clearStatus();
-    try {
-      const payload = formPayload(categoryForm);
-      const id = payload.id;
-      delete payload.id;
-      const route = id ? `/api/inventory/categories/${encodeURIComponent(id)}` : "/api/inventory/categories";
-      const method = id ? "PUT" : "POST";
-      await api(route, { method, body: JSON.stringify(payload) });
-      resetCategoryForm();
-      await refreshCategories();
-      setStatus("บันทึกหมวดสินค้าแล้ว", "success");
-    } catch (error) {
-      setStatus(error.message, "error");
+    function setStatus(message, kind = "") {
+      statusBox.className = `status-box active ${kind}`;
+      statusBox.textContent = message;
     }
-  });
 
-  categoryRows.addEventListener("click", (event) => {
-    const button = event.target.closest("[data-edit-category]");
-    if (!button) return;
-    const category = state.categories.find((item) => String(item.id) === button.dataset.editCategory);
-    if (category) fillCategoryForm(category);
-  });
+    function clearStatus() {
+      statusBox.className = "status-box";
+      statusBox.textContent = "";
+    }
 
-  document.querySelector("#refreshCategories").addEventListener("click", () => {
-    refreshCategories().catch((error) => setStatus(error.message, "error"));
-  });
-  document.querySelector("#cancelCategoryEdit").addEventListener("click", resetCategoryForm);
+    function resetForm() {
+      form.reset();
+      form.elements.id.value = "";
+      form.elements.status.value = "active";
+      submitLabel.textContent = `บันทึก${label}`;
+    }
 
-  resetCategoryForm();
-  refreshCategories().catch((error) => setStatus(error.message, "error"));
+    function fillForm(item) {
+      for (const name of ["id", "name", "sortOrder", "status"]) form.elements[name].value = item[name];
+      submitLabel.textContent = "บันทึกการแก้ไข";
+      form.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+
+    async function refresh() {
+      items = (await api(`${route}?includeInactive=1`))[key];
+      rows.innerHTML = items.map((item) => `
+        <tr>
+          <td>${escapeHtml(item.name)}</td>
+          <td class="number">${item.sortOrder}</td>
+          <td>${renderStatus(item.status)}</td>
+          <td><button class="icon-button" type="button" title="แก้ไข${label}" data-edit-${prefix}="${item.id}">✎</button></td>
+        </tr>
+      `).join("") || `<tr><td colspan="4">${empty}</td></tr>`;
+    }
+
+    const refreshOrReport = () => refresh().catch((error) => setStatus(error.message, "error"));
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      clearStatus();
+      try {
+        const { id, ...payload } = formPayload(form);
+        await api(id ? `${route}/${encodeURIComponent(id)}` : route, { method: id ? "PUT" : "POST", body: JSON.stringify(payload) });
+        resetForm();
+        await refresh();
+        setStatus(saved, "success");
+      } catch (error) {
+        setStatus(error.message, "error");
+      }
+    });
+
+    rows.addEventListener("click", (event) => {
+      const button = event.target.closest(`[data-edit-${prefix}]`);
+      const item = button && items.find((entry) => String(entry.id) === button.getAttribute(`data-edit-${prefix}`));
+      if (item) fillForm(item);
+    });
+    document.querySelector(refreshId).addEventListener("click", refreshOrReport);
+    document.querySelector(cancelId).addEventListener("click", resetForm);
+
+    resetForm();
+    refreshOrReport();
+  }
+
+  setupList({
+    prefix: "category", route: "/api/inventory/categories", key: "categories", refreshId: "#refreshCategories", cancelId: "#cancelCategoryEdit",
+    label: "หมวด", empty: "ยังไม่มีหมวดสินค้า", saved: "บันทึกหมวดสินค้าแล้ว",
+  });
+  setupList({
+    prefix: "shop", route: "/api/inventory/shops", key: "shops", refreshId: "#refreshShops", cancelId: "#cancelShopEdit",
+    label: "ร้าน", empty: "ยังไม่มีร้านค้า", saved: "บันทึกร้านค้าแล้ว",
+  });
 });
