@@ -14,14 +14,14 @@
 | อนุมัติขั้นที่มี 🔒 | ขั้น 1 ถึง 7 ให้อนุมัติแยกได้ทีละขั้น |
 | ช่วงเวลา | หยุดใช้เว็บและ MCP ตั้งแต่เริ่มสำรองจนตรวจหลัง deploy เสร็จ |
 | ที่เก็บไฟล์สำรอง | ดิสก์ที่เข้ารหัส เข้าถึงได้เฉพาะผู้ดูแล ไฟล์มีข้อมูลการเงิน ห้ามเข้า Git หรือส่งในแชท |
-| สิทธิ์ฐานข้อมูล | `DB_URL` ของระบบจริง ผู้ดูแลใส่เองในเครื่อง ห้ามส่งในแชทหรือพิมพ์ลงประวัติคำสั่ง |
+| สิทธิ์ฐานข้อมูล | รหัสผ่านฐานข้อมูลของระบบจริง เจ้าของวางเองในเครื่องผ่าน `~/SweetHouseBackups/วางรหัสฐานข้อมูล.command` ห้ามส่งในแชทหรือพิมพ์ลงประวัติคำสั่ง |
 
 ### สิ่งที่เจ้าของต้องทำเอง
 
 | ทำเมื่อ | เรื่อง |
 | --- | --- |
 | ก่อนขั้น 1 | ให้ผู้ใช้หยุดใช้เว็บและ MCP และเตรียมดิสก์เข้ารหัสสำหรับไฟล์สำรอง |
-| ขั้น 1 และ 3 | วาง `DB_URL` ในเครื่องที่รันคำสั่งเอง |
+| ก่อนขั้น 1 | วางรหัสผ่านฐานข้อมูลในเครื่องที่รันคำสั่งเอง 1 ครั้ง ใช้ทั้งขั้น 1 และ 3 |
 | ขั้น 5 | กรอกผู้ตรวจ ผู้จ่ายเงิน และบัญชีรับเงินของผู้เบิกบนเว็บ และเปิดแม่แบบ "เอกสารครบ" |
 | ขั้น 6 | ตรวจ PDF ร่างของชุดแรกก่อนส่งอนุมัติ แล้วอนุมัติ โอนเงิน และแนบสลิปเอง |
 | หลังชุดแรก | เปิด Drive และ Sheet ดูว่าโฟลเดอร์บิลและแถวรายบิลถูกต้อง |
@@ -36,11 +36,11 @@
 
 ```bash
 umask 077
-read -rs DB_URL && export DB_URL                 # วาง URL แล้วกด Enter
+export PGSERVICEFILE=~/SweetHouseBackups/.db-service.conf PGSERVICE=sweethouse    # ไฟล์ที่ตัวช่วยสร้าง อ่านได้เฉพาะเจ้าของเครื่อง
 B=/path/to/encrypted-disk/sweet-house-$(date +%Y%m%d-%H%M) && mkdir "$B"
 
-pg_dump "$DB_URL" -Fc --no-owner -n public -n auth -n storage -f "$B/database.dump"
-supabase storage cp -r -j 4 --experimental --remote ss:///sweet-house-files "$B/storage"
+pg_dump -Fc --no-owner -n public -n auth -n storage -f "$B/database.dump"
+supabase storage cp -r -j 4 --experimental --remote=rltufgxdlcfnykvqbqwg ss:///sweet-house-files "$B/storage"
 gcloud run services describe sweet-house --project mini-accounting-509820 \
   --region asia-southeast1 --format=json > "$B/cloud-run.json"
 ```
@@ -51,11 +51,11 @@ gcloud run services describe sweet-house --project mini-accounting-509820 \
 pg_restore -l "$B/database.dump" | grep -c "TABLE DATA"
 find "$B/storage" -type f | wc -l
 find "$B/storage" -type f -exec stat -f %z {} + | awk '{s+=$1} END {print s}'   # Linux: stat -c %s
-psql "$DB_URL" -Atc "select count(*), sum((metadata->>'size')::bigint) from storage.objects where bucket_id='sweet-house-files'"
+psql -Atc "select count(*), sum((metadata->>'size')::bigint) from storage.objects where bucket_id='sweet-house-files'"
 Q="select md5(string_agg(t::text,'|' order by source_key)) from documents t;
    select md5(string_agg(t::text,'|' order by t::text)) from document_files t;
    select md5(string_agg(t::text,'|' order by t::text)) from line_workflow_state t"
-psql "$DB_URL" -Atc "$Q" > "$B/before.txt"
+psql -Atc "$Q" > "$B/before.txt"
 ```
 
 - จำนวนไฟล์และไบต์ในเครื่องตรงกับฐานข้อมูล
@@ -78,15 +78,21 @@ psql "$DB_URL" -Atc "$Q" > "$B/before.txt"
 2. `202701020001_compare_and_swap_documents.sql`
 
 ```bash
-supabase migration list --remote="$DB_URL"
+psql -Atc "select string_agg(version, ' ' order by version) from supabase_migrations.schema_migrations;
+  select to_regclass('public.line_workflow_state'), to_regclass('public.partner_loans'), to_regclass('public.consignment_periods')"
 ```
 
-รายการที่ค้างต้องมีแค่ 2 ไฟล์นี้ **ถ้ามีไฟล์อื่นค้าง ให้หยุด** ห้ามใช้ `migration up` หรือ `db push` เพราะจะรันไฟล์เก่าซ้ำ
+ประวัติ migration ของระบบจริงขาด 5 ไฟล์ (ตรวจแบบอ่านอย่างเดียว 2 ม.ค. 2570): 2 ไฟล์ข้างบน และ 3 ไฟล์ที่มีผลในฐานข้อมูลครบแล้วแต่ไม่ได้จดไว้ คือ `202611190001`, `202612260001`, `202612300001` ตารางทั้งสามต้องมีอยู่ **ถ้าขาดไฟล์อื่นนอกจากนี้ หรือตารางใดไม่มี ให้หยุด**
+
+ห้ามใช้ `supabase migration up`, `--include-all` หรือ `db push` เพราะจะรัน 3 ไฟล์เก่าซ้ำ คำสั่งนี้รันเฉพาะ 2 ไฟล์และจดประวัติในธุรกรรมเดียว ถ้าผิดพลาดจะไม่มีอะไรเปลี่ยน
 
 ```bash
-supabase migration up --remote="$DB_URL"
-psql "$DB_URL" -Atc "$Q" | diff - "$B/before.txt" && echo "ข้อมูลเดิมไม่เปลี่ยน"
-psql "$DB_URL" -Atc "select to_regclass('public.user_payment_accounts'), to_regprocedure('public.compare_and_swap_documents(jsonb)'),
+M=supabase/migrations
+psql -q -v ON_ERROR_STOP=1 -1 -c "set local lock_timeout='5s'" \
+  -f $M/202701010003_user_payment_accounts.sql -f $M/202701020001_compare_and_swap_documents.sql \
+  -c "insert into supabase_migrations.schema_migrations(version,name) values ('202701010003','user_payment_accounts'),('202701020001','compare_and_swap_documents')"
+psql -Atc "$Q" | diff - "$B/before.txt" && echo "ข้อมูลเดิมไม่เปลี่ยน"
+psql -Atc "select to_regclass('public.user_payment_accounts'), to_regprocedure('public.compare_and_swap_documents(jsonb)'),
   has_table_privilege('authenticated','public.user_payment_accounts','select'), has_function_privilege('anon','public.compare_and_swap_documents(jsonb)','execute')"
 ```
 
@@ -200,6 +206,7 @@ gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.serv
 ลองกับ Supabase ในเครื่องก่อนเสมอ ใช้กับระบบจริงได้เมื่อเจ้าของอนุมัติเฉพาะครั้ง และต้องสำรองสภาพปัจจุบันอีกชุดก่อน
 
 ```bash
+unset PGSERVICE PGSERVICEFILE                                        # กันคำสั่งไปถึงระบบจริง
 TARGET=postgresql://postgres:postgres@127.0.0.1:54322/postgres      # Supabase ในเครื่อง ที่รัน migration ถึงรุ่นเดียวกับไฟล์สำรอง
 pg_restore --data-only --no-owner -n public -f "$B/data.sql" "$B/database.dump"
 T=$(psql "$TARGET" -Atc "select string_agg(format('%I.%I',schemaname,tablename),',') from pg_tables where schemaname='public'")
@@ -218,6 +225,7 @@ psql "$TARGET" -Atc "$Q" | diff - "$B/before.txt" && echo "ตรงกับไ
 | --- | --- |
 | สำรอง | 159 ไฟล์ 2,030,128 ไบต์ ตรงกับฐานข้อมูล |
 | Migration 2 ไฟล์ | แถวเอกสาร ไฟล์ และสถานะงานเดิมไม่เปลี่ยน สิทธิ์ผู้ใช้ทั่วไปเป็น `f|f` |
+| รันเฉพาะ 2 ไฟล์เมื่อประวัติขาด 5 ไฟล์ | สำเร็จ รันซ้ำแล้วไม่มีอะไรเปลี่ยน ส่วน `migration up` ไม่ยอมรัน |
 | โปรแกรมใหม่ทำงานเก่าต่อ | ร่าง รออนุมัติ และอนุมัติบางใบ ปิดได้ PDF ที่อนุมัติแล้ว 14 ไฟล์ไม่เปลี่ยน |
 | ย้อนไปโปรแกรมเดิมหลัง migration | งานที่เหลือปิดได้ PDF ที่อนุมัติแล้ว 27 ไฟล์ไม่เปลี่ยน |
 | กู้คืนลงฐานว่าง | แถวตรงกับไฟล์สำรอง ไฟล์ครบ 159 และทำงานต่อจนปิดได้ |
