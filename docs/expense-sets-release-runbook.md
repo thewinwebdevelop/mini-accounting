@@ -4,7 +4,7 @@
 
 **ยังไม่ได้ทำขั้นใดกับระบบจริง** ทุกขั้นที่มี 🔒 ต้องได้รับอนุมัติจากเจ้าของก่อน การ Confirm Spec และการรับ PR ไม่ใช่การอนุมัติ deploy
 
-คำสั่งสำรอง migration กู้คืน และการสลับโปรแกรมใหม่/เก่า ซ้อมแล้วกับ Supabase ในเครื่องด้วยข้อมูลจำลอง (ผลอยู่ท้ายเอกสาร) ส่วนคำสั่ง `gcloud` และการต่อฐานข้อมูลจริงยังไม่ได้ลอง
+ไม่ต้องใช้รหัสผ่านฐานข้อมูล คำสั่งใช้ Supabase CLI ที่ล็อกอินบัญชีของร้านไว้แล้วในเครื่องนี้ การสำรองลองกับฐานข้อมูลจริงแล้ว (อ่านอย่างเดียว) ส่วน migration และการกู้คืนลองกับสำเนาในเครื่อง ผลอยู่ท้ายเอกสาร คำสั่ง `gcloud` ที่เปลี่ยนระบบยังไม่ได้ลอง
 
 ## สิ่งที่ต้องได้จากเจ้าของก่อนเริ่ม
 
@@ -12,16 +12,14 @@
 | --- | --- |
 | อนุมัติ PDF ตัวอย่าง | ชุดรวมหลังปิดชุด 3 แบบ แบบละ 2-3 บิล และโครงโฟลเดอร์ Drive ของชุดเดียวกัน |
 | อนุมัติขั้นที่มี 🔒 | ขั้น 1 ถึง 7 ให้อนุมัติแยกได้ทีละขั้น |
-| ช่วงเวลา | หยุดใช้เว็บและ MCP ตั้งแต่เริ่มสำรองจนตรวจหลัง deploy เสร็จ |
+| ช่วงเวลา | หยุดใช้เว็บและ MCP และไม่ส่งบิลเข้า LINE ตั้งแต่เริ่มสำรองจนตรวจหลัง deploy เสร็จ |
 | ที่เก็บไฟล์สำรอง | ดิสก์ที่เข้ารหัส เข้าถึงได้เฉพาะผู้ดูแล ไฟล์มีข้อมูลการเงิน ห้ามเข้า Git หรือส่งในแชท |
-| สิทธิ์ฐานข้อมูล | รหัสผ่านฐานข้อมูลของระบบจริง เจ้าของวางเองในเครื่องผ่าน `~/SweetHouseBackups/วางรหัสฐานข้อมูล.command` ห้ามส่งในแชทหรือพิมพ์ลงประวัติคำสั่ง |
 
 ### สิ่งที่เจ้าของต้องทำเอง
 
 | ทำเมื่อ | เรื่อง |
 | --- | --- |
-| ก่อนขั้น 1 | ให้ผู้ใช้หยุดใช้เว็บและ MCP และเตรียมดิสก์เข้ารหัสสำหรับไฟล์สำรอง |
-| ก่อนขั้น 1 | วางรหัสผ่านฐานข้อมูลในเครื่องที่รันคำสั่งเอง 1 ครั้ง ใช้ทั้งขั้น 1 และ 3 |
+| ก่อนขั้น 1 | ให้ผู้ใช้หยุดใช้เว็บและ MCP และหยุดส่งบิลเข้า LINE |
 | ขั้น 5 | กรอกผู้ตรวจ ผู้จ่ายเงิน และบัญชีรับเงินของผู้เบิกบนเว็บ และเปิดแม่แบบ "เอกสารครบ" |
 | ขั้น 6 | ตรวจ PDF ร่างของชุดแรกก่อนส่งอนุมัติ แล้วอนุมัติ โอนเงิน และแนบสลิปเอง |
 | หลังชุดแรก | เปิด Drive และ Sheet ดูว่าโฟลเดอร์บิลและแถวรายบิลถูกต้อง |
@@ -32,15 +30,21 @@
 
 ## 1. 🔒 สำรองข้อมูล
 
-`pg_dump` ต้องเป็นรุ่นเท่ากับหรือใหม่กว่าฐานข้อมูล
+รัน `supabase db dump` ทีละคำสั่ง **ห้ามรันพร้อมกัน** เพราะแต่ละครั้งออกรหัสชั่วคราวใหม่ คำสั่งอื่นจะต่อไม่ได้ ห้ามใช้ `--debug` หรือแสดงผล `--dry-run`
 
 ```bash
-umask 077
-export PGSERVICEFILE=~/SweetHouseBackups/.db-service.conf PGSERVICE=sweethouse    # ไฟล์ที่ตัวช่วยสร้าง อ่านได้เฉพาะเจ้าของเครื่อง
-B=/path/to/encrypted-disk/sweet-house-$(date +%Y%m%d-%H%M) && mkdir "$B"
+set -euo pipefail; umask 077
+REF=rltufgxdlcfnykvqbqwg; HIST=supabase_migrations
+B=~/SweetHouseBackups/$(date +%Y-%m-%d-%H%M)-before-expense-sets && mkdir "$B" && mkdir "$B/db"
+q() { supabase db query --remote=$REF --read-only --output-format json "$@" | python3 -c 'import json,sys
+for r in json.load(sys.stdin)["rows"]: print(*r.values(), sep="|")'; }
 
-pg_dump -Fc --no-owner -n public -n auth -n storage -f "$B/database.dump"
-supabase storage cp -r -j 4 --experimental --remote=rltufgxdlcfnykvqbqwg ss:///sweet-house-files "$B/storage"
+supabase db dump --remote=$REF -f "$B/db/schema.sql"                                         # โครงสร้าง public
+supabase db dump --remote=$REF --data-only --use-copy -s public,auth,storage -f "$B/db/data.sql"
+supabase db dump --remote=$REF --data-only --use-copy -s $HIST -f "$B/db/history.sql"        # ประวัติ migration
+supabase db dump --remote=$REF --role-only -f "$B/db/roles.sql"
+supabase db dump --remote=$REF -s public,auth,storage -f "$B/db/schema-all.sql"              # เก็บไว้เทียบ ไม่ใช้กู้คืน
+supabase storage cp -r -j 4 --experimental --remote=$REF ss:///sweet-house-files "$B/storage"
 gcloud run services describe sweet-house --project mini-accounting-509820 \
   --region asia-southeast1 --format=json > "$B/cloud-run.json"
 ```
@@ -48,18 +52,19 @@ gcloud run services describe sweet-house --project mini-accounting-509820 \
 ตรวจก่อนไปต่อ ทุกข้อต้องผ่าน
 
 ```bash
-pg_restore -l "$B/database.dump" | grep -c "TABLE DATA"
+grep -c '^COPY ' "$B/db/data.sql"                                              # ลองเมื่อ 2 ม.ค. 2570 ได้ 70 ตาราง
 find "$B/storage" -type f | wc -l
 find "$B/storage" -type f -exec stat -f %z {} + | awk '{s+=$1} END {print s}'   # Linux: stat -c %s
-psql -Atc "select count(*), sum((metadata->>'size')::bigint) from storage.objects where bucket_id='sweet-house-files'"
-Q="select md5(string_agg(t::text,'|' order by source_key)) from documents t;
-   select md5(string_agg(t::text,'|' order by t::text)) from document_files t;
-   select md5(string_agg(t::text,'|' order by t::text)) from line_workflow_state t"
-psql -Atc "$Q" > "$B/before.txt"
+q "select count(*) a, sum((metadata->>'size')::bigint) b from storage.objects where bucket_id='sweet-house-files'"
+Q="select (select md5(string_agg(t::text,'|' order by source_key)) from documents t) a,
+  (select md5(string_agg(t::text,'|' order by t::text)) from document_files t) b,
+  (select md5(string_agg(t.data::text,'|' order by t.id)) from line_workflow_state t) c"
+q "$Q" > "$B/before.txt"
 ```
 
+- `line_workflow_state` เทียบเฉพาะช่อง `data` เพราะระบบเพิ่มเลข `version` เองตลอดเวลาแม้ไม่มีคนใช้
 - จำนวนไฟล์และไบต์ในเครื่องตรงกับฐานข้อมูล
-- ลองกู้คืน `database.dump` ลง Supabase ในเครื่อง ตามหัวข้อ "กู้คืนข้อมูล" แล้วค่า `$Q` ตรงกับ `before.txt`
+- ลองกู้คืนลง Supabase ในเครื่อง ตามหัวข้อ "กู้คืนข้อมูล" แล้วค่า `$Q` ตรงกับ `before.txt`
 - จดชื่อ revision ที่รับ traffic อยู่จาก `cloud-run.json` เรียกว่า `OLD`
 
 ## 2. 🔒 Merge
@@ -78,25 +83,32 @@ psql -Atc "$Q" > "$B/before.txt"
 2. `202701020001_compare_and_swap_documents.sql`
 
 ```bash
-psql -Atc "select string_agg(version, ' ' order by version) from supabase_migrations.schema_migrations;
-  select to_regclass('public.line_workflow_state'), to_regclass('public.partner_loans'), to_regclass('public.consignment_periods')"
+q "select string_agg(version, ' ' order by version) v from supabase_migrations.schema_migrations"
+q "select to_regclass('public.line_workflow_state') a, to_regclass('public.partner_loans') b, to_regclass('public.consignment_periods') c"
 ```
 
 ประวัติ migration ของระบบจริงขาด 5 ไฟล์ (ตรวจแบบอ่านอย่างเดียว 2 ม.ค. 2570): 2 ไฟล์ข้างบน และ 3 ไฟล์ที่มีผลในฐานข้อมูลครบแล้วแต่ไม่ได้จดไว้ คือ `202611190001`, `202612260001`, `202612300001` ตารางทั้งสามต้องมีอยู่ **ถ้าขาดไฟล์อื่นนอกจากนี้ หรือตารางใดไม่มี ให้หยุด**
 
-ห้ามใช้ `supabase migration up`, `--include-all` หรือ `db push` เพราะจะรัน 3 ไฟล์เก่าซ้ำ คำสั่งนี้รันเฉพาะ 2 ไฟล์และจดประวัติในธุรกรรมเดียว ถ้าผิดพลาดจะไม่มีอะไรเปลี่ยน
+ห้ามใช้ `supabase migration up`, `--include-all` หรือ `db push` เพราะจะรัน 3 ไฟล์เก่าซ้ำ คำสั่งนี้รวม 2 ไฟล์และการจดประวัติเป็นคำสั่ง SQL เดียว (`do`) จึงสำเร็จทั้งหมดหรือไม่มีอะไรเปลี่ยนเลย
 
 ```bash
 M=supabase/migrations
-psql -q -v ON_ERROR_STOP=1 -1 -c "set local lock_timeout='5s'" \
-  -f $M/202701010003_user_payment_accounts.sql -f $M/202701020001_compare_and_swap_documents.sql \
-  -c "insert into supabase_migrations.schema_migrations(version,name) values ('202701010003','user_payment_accounts'),('202701020001','compare_and_swap_documents')"
-psql -Atc "$Q" | diff - "$B/before.txt" && echo "ข้อมูลเดิมไม่เปลี่ยน"
-psql -Atc "select to_regclass('public.user_payment_accounts'), to_regprocedure('public.compare_and_swap_documents(jsonb)'),
-  has_table_privilege('authenticated','public.user_payment_accounts','select'), has_function_privilege('anon','public.compare_and_swap_documents(jsonb)','execute')"
+{ echo "do \$run\$ begin perform set_config('lock_timeout','5s',true); execute \$m1\$"
+  cat $M/202701010003_user_payment_accounts.sql
+  echo "\$m1\$; execute \$m2\$"
+  cat $M/202701020001_compare_and_swap_documents.sql
+  echo "\$m2\$; insert into supabase_migrations.schema_migrations(version,name) values
+  ('202701010003','user_payment_accounts'),('202701020001','compare_and_swap_documents'); end \$run\$;"
+} > "$B/migrate.sql"
+supabase db query --remote=$REF --yes -f "$B/migrate.sql"      # คำสั่งเดียวในขั้นนี้ที่เขียนฐานข้อมูลจริง
+q "$Q" | diff - "$B/before.txt" && echo "ข้อมูลเดิมไม่เปลี่ยน"
+q "select to_regclass('public.user_payment_accounts') a, to_regprocedure('public.compare_and_swap_documents(jsonb)') b,
+  has_table_privilege('authenticated','public.user_payment_accounts','select') c, has_function_privilege('anon','public.compare_and_swap_documents(jsonb)','execute') d"
 ```
 
-ผลที่ถูกต้อง: มีชื่อตารางและฟังก์ชัน ตามด้วย `f|f`
+ถ้าคำสั่งตอบผิดพลาดหรือหลุดกลางทาง ให้ดูประวัติและชื่อตารางด้วย `q` ก่อน ห้ามรันซ้ำทันที
+
+ผลที่ถูกต้อง: มีชื่อตารางและฟังก์ชัน ตามด้วย `False|False`
 
 ## 4. 🔒 Deploy แบบปิดสวิตช์
 
@@ -116,7 +128,8 @@ psql -Atc "select to_regclass('public.user_payment_accounts'), to_regprocedure('
 
 ตรวจโดยไม่แก้รายการจริง
 
-- เปิดรายการเดิมที่เป็นร่าง รออนุมัติ และปิดแล้วอย่างละ 1 รายการ รวม TXN-2026-09-0006 เปิดดูอย่างเดียว ข้อมูลและ PDF ต้องเหมือนเดิม
+- ดูรายการเดิมที่เป็นร่าง รออนุมัติ และปิดแล้วอย่างละ 1 รายการ รวม TXN-2026-09-0006 ผ่าน `expense_status` ก่อนและหลัง deploy ข้อมูลต้องเหมือนเดิม และค่า `$Q` กับจำนวนไฟล์ใน Supabase ต้องไม่เปลี่ยน
+- ผู้ดูแลไม่มีบัญชีเข้าเว็บ เจ้าของจึงเปิดรายการเดียวกันและ PDF บนเว็บตอนทำขั้น 5 ก่อนเปิดสวิตช์ เปิดดูอย่างเดียว
 - `expense_templates` และ `expense_status` ผ่าน MCP ตอบได้ และยังไม่แสดงแม่แบบเอกสารครบ
 - ไม่มี error ใหม่ใน log
 
@@ -206,25 +219,36 @@ gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.serv
 ลองกับ Supabase ในเครื่องก่อนเสมอ ใช้กับระบบจริงได้เมื่อเจ้าของอนุมัติเฉพาะครั้ง และต้องสำรองสภาพปัจจุบันอีกชุดก่อน
 
 ```bash
-unset PGSERVICE PGSERVICEFILE                                        # กันคำสั่งไปถึงระบบจริง
-TARGET=postgresql://postgres:postgres@127.0.0.1:54322/postgres      # Supabase ในเครื่อง ที่รัน migration ถึงรุ่นเดียวกับไฟล์สำรอง
-pg_restore --data-only --no-owner -n public -f "$B/data.sql" "$B/database.dump"
-T=$(psql "$TARGET" -Atc "select string_agg(format('%I.%I',schemaname,tablename),',') from pg_tables where schemaname='public'")
-psql "$TARGET" -v ON_ERROR_STOP=1 -1 -c "truncate $T cascade" \
-  -c 'set session_replication_role = replica' -f "$B/data.sql"
+mkdir /tmp/sh-restore && cd /tmp/sh-restore && supabase init && supabase db start      # Supabase ว่างในเครื่อง ไม่มี migration
+TARGET=postgresql://supabase_admin:postgres@127.0.0.1:54322/postgres
+psql "$TARGET" -q -v ON_ERROR_STOP=1 -1 -f "$B/db/schema.sql" -f "$B/db/data.sql" > /dev/null
+psql "$TARGET" -qc "revoke execute on all functions in schema public from public, anon, authenticated"
 psql "$TARGET" -Atc "$Q" | diff - "$B/before.txt" && echo "ตรงกับไฟล์สำรอง"
 ```
 
-- ใช้ `psql` ตามนี้ การใช้ `pg_restore` ต่อฐานโดยตรงไม่ผ่าน เพราะผู้ใช้ `postgres` ตั้ง `session_replication_role` ตอนเชื่อมต่อไม่ได้
+- ต้องใช้ผู้ใช้ `supabase_admin` และฐานที่ว่าง Supabase ในเครื่องเปิดสิทธิ์ฟังก์ชันให้ผู้ใช้ทั่วไปเอง จึงต้องถอนสิทธิ์ตามบรรทัดที่ 4
+- **การกู้คืนทับระบบจริงยังไม่ได้ลองโดยไม่ใช้รหัส** ถ้าจำเป็นต้องทำ ให้ขอเจ้าของอนุมัติและวางรหัสผ่านฐานข้อมูลผ่าน `~/SweetHouseBackups/วางรหัสฐานข้อมูล.command` การขึ้นระบบตามปกติและการย้ายกลับรุ่นเดิมไม่ต้องใช้
 - ไฟล์เอกสารเก็บด้วยชื่อที่มีรหัสเนื้อหา รุ่นใหม่ไม่เขียนทับรุ่นเก่า ปกติจึงคืนเฉพาะฐานข้อมูล ถ้าไฟล์หายให้คัดลอกกลับ `supabase storage cp -r -j 4 --experimental "$B/storage/documents" ss:///sweet-house-files/documents` และทำซ้ำกับ `line-intakes`
 - ตรวจไฟล์ที่หาย: `select count(*) from document_files f left join storage.objects o on o.name=f.object_path where o.name is null` ต้องได้ 0
+
+## ผลลองแบบไม่ใช้รหัสกับข้อมูลจริง (2 ม.ค. 2570)
+
+อ่านฐานข้อมูลจริงอย่างเดียว ส่วนที่เขียนทำกับสำเนาในเครื่อง ระบบจริงยังเปิดใช้อยู่ระหว่างลอง
+
+| ขั้น | ผล |
+| --- | --- |
+| สำรองฐานข้อมูล | public 37 ตาราง auth 26 storage 7 ไม่มีข้อมูลในไฟล์ 4 ตาราง: ตารางภายในของ Supabase 2 (`auth.schema_migrations`, `storage.migrations`) และตารางว่าง 2 |
+| สำรองไฟล์แนบ | 1,170 ไฟล์ 329,705,421 ไบต์ ใช้ 4 นาที 9 วินาที |
+| กู้คืนลงฐานว่าง | ตรงกัน 72 จาก 74 ตาราง รวม 3,819 แถว ที่ต่างคือเลข `version` ของ `line_workflow_state` ซึ่งระบบเพิ่มเอง และ `storage.migrations` ซึ่ง Supabase ในเครื่องสร้างเอง |
+| Migration บนสำเนา ใช้ประวัติจริง 17 รายการ | สำเร็จ ประวัติเป็น 19 แถวเดิมไม่เปลี่ยน สิทธิ์ผู้ใช้ทั่วไปเป็นเท็จทั้งสองช่อง |
+| ทำให้ผิดหลังไฟล์แรก และหลังจดประวัติ | ย้อนทั้งหมดทั้งสองกรณี รันซ้ำหลังสำเร็จไม่มีอะไรเปลี่ยน |
 
 ## ผลซ้อมกับ Supabase ในเครื่อง (2 ม.ค. 2570 ข้อมูลจำลอง)
 
 | ขั้น | ผล |
 | --- | --- |
 | สำรอง | 159 ไฟล์ 2,030,128 ไบต์ ตรงกับฐานข้อมูล |
-| Migration 2 ไฟล์ | แถวเอกสาร ไฟล์ และสถานะงานเดิมไม่เปลี่ยน สิทธิ์ผู้ใช้ทั่วไปเป็น `f|f` |
+| Migration 2 ไฟล์ (วิธี `psql` เดิม) | แถวเอกสาร ไฟล์ และสถานะงานเดิมไม่เปลี่ยน สิทธิ์ผู้ใช้ทั่วไปเป็น `f|f` |
 | รันเฉพาะ 2 ไฟล์เมื่อประวัติขาด 5 ไฟล์ | สำเร็จ รันซ้ำแล้วไม่มีอะไรเปลี่ยน ส่วน `migration up` ไม่ยอมรัน |
 | โปรแกรมใหม่ทำงานเก่าต่อ | ร่าง รออนุมัติ และอนุมัติบางใบ ปิดได้ PDF ที่อนุมัติแล้ว 14 ไฟล์ไม่เปลี่ยน |
 | ย้อนไปโปรแกรมเดิมหลัง migration | งานที่เหลือปิดได้ PDF ที่อนุมัติแล้ว 27 ไฟล์ไม่เปลี่ยน |
