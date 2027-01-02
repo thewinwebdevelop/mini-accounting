@@ -4,7 +4,7 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {join} from "node:path";
 import {writeFile} from "node:fs/promises";
-import {fixture,bill,approvalOfSet,python,sha,today,transfer} from "./expense-sets.fixture.mjs";
+import {fixture,bill,approvalOfSet,pdfText,python,sha,today,transfer} from "./expense-sets.fixture.mjs";
 import {fakeGoogle} from "./google.fixture.mjs";
 
 // The evidence pages of a PDF in order: the attachment number and the document they are stamped with.
@@ -17,6 +17,12 @@ for page in PdfReader(sys.argv[1]).pages:
 // Of every document: what its fullest PDF shows.
 const shown=step=>Object.fromEntries(step.documents.map(d=>[d.documentKind,
   d.pdfFiles.map(x=>stamps(x.path)).sort((a,b)=>b.length-a.length)[0].map(x=>{const [no,doc]=x.split(" ");assert.equal(doc,d.documentNo);return no})]));
+// The attachment numbers the request itself prints in its table. The stamps on evidence pages do not count.
+const listed=p=>{
+  const d=p.documents.find(x=>x.documentKind==="expense_request");
+  const text=pdfText(d.pdfFiles.find(x=>x.sendToOwner).path).split("\n").filter(l=>!/แนบ \S+ ·/.test(l)).join("\n");
+  return [...new Set(text.match(/A\d-\d{3}/g)||[])].sort();
+};
 const place=s=>s.bills.map(b=>[b.billId,b.files.map(x=>[x.name.replace(".png",""),x.attachmentNo,x.shownOnStep])]);
 const fileId=(s,name)=>s.bills.flatMap(b=>b.files).find(x=>x.name===name+".png").fileId;
 
@@ -38,14 +44,15 @@ test("unless told otherwise, evidence goes bill by bill after the substitute rec
   const f=await fixture(t);
   for(const [title,templateId,kinds] of [
     ["T","director_expense_transfer",{expense_request:[],substitute_receipt:IN_ORDER}],
-    ["C","director_expense_cash",{expense_request:[],cash_spend_declaration:[],substitute_receipt:IN_ORDER}],
+    ["C","director_expense_cash",{expense_request:[],substitute_receipt:IN_ORDER}],
     ["D","complete_docs",{expense_request:IN_ORDER}]]) {
     const {A,s}=await twoBills(f,title,{templateId});
-    const step=templateId==="complete_docs"?1:templateId==="director_expense_cash"?3:2;
+    const step=templateId==="complete_docs"?1:2;
     assert.deepEqual(place(s).map(([id,files])=>[id,files.map(x=>x[1])]),[["1",IN_ORDER.slice(0,3)],["2",IN_ORDER.slice(3)]],title);
     assert.ok(s.bills.flatMap(b=>b.files).every(x=>x.shownOnStep===step),title);
     const p=await f.ok("prepare_step",A);
     assert.deepEqual(shown(p),kinds,title);
+    assert.deepEqual(listed(p),[...kinds.expense_request].sort(),title);
     assert.deepEqual(p.evidenceByStep.map(x=>x.files.map(y=>y.attachmentNo)),p.evidenceByStep.map(x=>x.step===step?IN_ORDER:[]),title);
   }
 });
@@ -73,6 +80,7 @@ test("accounting moves the photo of bill 2 to the request and changes the order;
   const p=await f.ok("prepare_step",A);
   const onPaper={expense_request:["A5-001"],substitute_receipt:["A1-001","A3-001","A5-002","A1-002","A3-002"]};
   assert.deepEqual(shown(p),onPaper);
+  assert.deepEqual(listed(p),["A5-001"],"the request names only the file moved to it");
   // The approver's page on the web reads the same places.
   const page=(await f.web(`/api/expense-requests/${no}`)).body;
   assert.deepEqual((page.payload||page.request||page).expenseSet.evidence,request.expenseSet.evidence);
@@ -134,6 +142,7 @@ test("a bill without evidence at the substitute receipt is warned about, and wro
   assert.equal(alone(now).length,0);
   const second=await f.ok("prepare_step",A);
   assert.deepEqual(shown(second),{expense_request:[],substitute_receipt:IN_ORDER});
+  assert.deepEqual([listed(first),listed(second)],[IN_ORDER.slice(3).sort(),[]]);
   await f.refused(/เปลี่ยน/,"set_approve",approvalOfSet(A.batchId,first));
   await f.ok("set_approve",approvalOfSet(A.batchId,second));
 });

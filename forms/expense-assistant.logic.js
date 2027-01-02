@@ -4,7 +4,7 @@ const {buildReviewedWorkflowContext,validateReviewedWorkflowContext,evidenceIdsF
 const {getDocumentTypeDefinition} = require("./workflow.logic.js");
 const {paysRequester} = require("./expense-step.logic.js");
 const {EVIDENCE_LABELS,getEvidenceRef} = require("./expense-request.logic.js");
-const {isSet,attachments,isCompleteDocsTemplate,cleanInfo,setSummary,LOCKED,REF_ID,slipRef} = require("./expense-set.logic.js");
+const {isSet,attachments,isCompleteDocsTemplate,setTemplate,isCashTemplate,cleanInfo,setSummary,LOCKED,REF_ID,slipRef} = require("./expense-set.logic.js");
 const {invoiceRecord,findDuplicates,describe} = require("./expense-duplicates.logic.js");
 const {expenseRound} = require("./expense-round.logic.js");
 const {ACTIONS,assertDocumentAccess} = require("./authorization.logic.js");
@@ -79,7 +79,7 @@ const NEXT_MESSAGE = {
   revise_step:"เอกสารขั้นปัจจุบันไม่ได้รับอนุมัติ แก้เอกสารเดิมแล้วส่ง PDF ใหม่ให้เจ้าของตรวจ",
   ask_owner_approval:"ส่ง PDF ให้เจ้าของตรวจและรอคำอนุมัติก่อนทำต่อ",
   prepare_set:"เตรียมเอกสารทั้งชุดด้วย expense_prepare_step แล้วส่ง PDF ทุกใบให้เจ้าของตรวจพร้อมกัน",
-  close_set:"อนุมัติครบทั้งชุดแล้ว โอนเงินให้ผู้ขอเบิกโดยใส่ Ref ID ในบันทึกช่วยจำ แล้วปิดชุดด้วยสลิปผ่าน expense_set_close",
+  close_set:"อนุมัติครบทั้งชุดแล้ว ถ้าชุดนี้โอนคืนไปแล้ว ห้ามโอนอีก ให้ใช้สลิปเดิมปิดชุดผ่าน expense_set_close พร้อม batchId ถ้ายังไม่โอน ให้โอนเงินให้ผู้ขอเบิกโดยใส่ Ref ID ในบันทึกช่วยจำ แล้วปิดชุดด้วยสลิปผ่าน expense_set_close",
   ask_owner_decision:"สลิปที่บันทึกไว้มีข้อมูลไม่ตรงกับใบเบิก ยังไม่ปิดชุด แสดง slip.mismatches ให้เจ้าของตัดสิน",
   complete_workflow:"ครบทุกขั้นแล้ว ปิด Workflow ได้เลยโดยไม่ต้องถามซ้ำ",
   ask_sync:"ถามเจ้าของว่าต้องการซิงก์ Google Sheet และ Google Drive หรือไม่ แล้วเรียกเฉพาะรายการที่เจ้าของตอบว่าต้องการ",
@@ -394,7 +394,9 @@ async function expenseAssistant({actor,body,workflow,templates,profile,approver,
   if (action === "catalog") {
     const person = await profile();
     const all = await active();
-    return {templates:all.filter(allowed).map(describeTemplate),
+    return {templates:all.filter(allowed).map(t=>({...describeTemplate(t),
+      // The steps above are those of a single bill. A set of a cash template has fewer.
+      ...(sets && isCashTemplate(t) && {setDocumentSteps:describeTemplate(setTemplate(t)).documentSteps})})),
       // Named so the owner knows the list is not everything on the web. No id: these cannot start here.
       webOnlyTemplates:all.filter(t=>!allowed(t)).map(t=>({name:t.name,description:t.description || "",
         reason:touchesStock(t) ? "มีเอกสารเกี่ยวกับสต็อก ให้เริ่มบนหน้าเว็บ" : "MCP รายจ่ายยังไม่รองรับ ให้เริ่มบนหน้าเว็บ"})),

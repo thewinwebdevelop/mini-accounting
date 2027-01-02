@@ -25,14 +25,15 @@ const expenseHeaders = [
   "ยอดจ่ายสุทธิ",
   "ลิงก์เอกสาร",
 ];
-// One bill per row, in its own tab of the month. From this accounting month on, what the
-// month cost is counted here only; the monthly summary rows stay for claims and transfers.
+// One bill per row, in its own tab of the month. From this accounting month on, every entry
+// has bill rows and what the month cost is counted there only. Before it, the month is counted
+// from the summary rows only, and a monthly set adds its bills as detail.
 const BILL_ROWS_FROM = "2027-01";
 const billHeaders = [
   "Source Key", "รหัสบิล", "เดือนบัญชี", "Ref ID", "Transaction ID", "เลขเอกสาร", "วันที่บิล", "หมวด", "รายการ", "จุดประสงค์", "ผู้ขาย/ผู้รับเงิน", "เลขบิล",
   "ยอดก่อน VAT", "VAT", "หัก ณ ที่จ่าย", "ยอดจ่าย", "เลขไฟล์แนบ", "หมายเหตุ",
 ];
-const hasBillRows = (accountingMonth) => String(accountingMonth) >= BILL_ROWS_FROM;
+const countsFromBills = (accountingMonth) => String(accountingMonth) >= BILL_ROWS_FROM;
 const billSheetName = (accountingMonth) => `${accountingMonth} รายบิล`;
 const toCents = (value) => Math.round(Number(value || 0) * 100);
 function googleApiBaseUrl() { return String(process.env.GOOGLE_API_BASE_URL || "https://www.googleapis.com").replace(/\/$/, ""); }
@@ -376,7 +377,9 @@ async function recordBillRows({ accessToken, fetchImpl, spreadsheetId, entry, ro
   }
   // Text stays exactly as written: no formulas, no bill number losing its zeros.
   await updateValues({ ...call, range: `${tab}!A1:R1`, values: [billHeaders], valueInputOption: "RAW" });
-  await updateValues({ ...call, range: `${tab}!T1:U1`, values: [["ยอดค่าใช้จ่ายของเดือน (นับจากแท็บนี้เท่านั้น)", "=SUM(P2:P)"]] });
+  await updateValues({ ...call, range: `${tab}!T1:U1`, values: [countsFromBills(entry.accountingMonth)
+    ? ["ยอดค่าใช้จ่ายของเดือน (นับจากแท็บนี้เท่านั้น)", "=SUM(P2:P)"]
+    : [`ยอดค่าใช้จ่ายของเดือน (นับจากแท็บ ${entry.accountingMonth} เท่านั้น)`, `=SUM(${escapeSheetName(entry.accountingMonth)}!M2:M)`]] });
 
   const read = () => getValues({ ...call, range: `${tab}!A:P`, valueRenderOption: "UNFORMATTED_VALUE" });
   const wanted = new Map(rows.map((row) => [row[1], row]));
@@ -432,7 +435,8 @@ async function writeMonthlyExpense({
   if (!entry?.sourceKey) throw new Error("Missing monthly expense source key");
   if (!entry?.accountingMonth) throw new Error("Missing accounting month");
   // Bills that do not add up stop here, before anything is written.
-  const billRows = hasBillRows(entry.accountingMonth) ? buildBillRows(entry) : null;
+  // Only a monthly set has a Ref ID.
+  const billRows = countsFromBills(entry.accountingMonth) || entry.refId ? buildBillRows(entry) : null;
 
   const accessToken = await getValidAccessToken({ rootDir, fetchImpl });
   const { spreadsheetId, spreadsheetUrl } = await ensureExpenseSpreadsheet({
@@ -582,13 +586,11 @@ async function discoverMonthlyExpenseDeletionLocations({ rootDir, accountingMont
     seen.add(locationKey);
     discovered.push({ spreadsheetId, sheetName, kind: "bills" });
   };
-  if (hasBillRows(accountingMonth)) {
-    for (const spreadsheetId of new Set(locations.map((location) => location.spreadsheetId))) {
-      try {
-        addBillSheet(spreadsheetId, await readMonthlyExpenseSheetMetadata({ accessToken, fetchImpl, spreadsheetId }));
-      } catch {
-        throw monthlyExpenseDeletionError("MONTHLY_EXPENSE_KNOWN_LOCATION_UNREADABLE", "Monthly expense sheet metadata could not be read");
-      }
+  for (const spreadsheetId of new Set(locations.map((location) => location.spreadsheetId))) {
+    try {
+      addBillSheet(spreadsheetId, await readMonthlyExpenseSheetMetadata({ accessToken, fetchImpl, spreadsheetId }));
+    } catch {
+      throw monthlyExpenseDeletionError("MONTHLY_EXPENSE_KNOWN_LOCATION_UNREADABLE", "Monthly expense sheet metadata could not be read");
     }
   }
   let destination;
@@ -611,7 +613,7 @@ async function discoverMonthlyExpenseDeletionLocations({ rootDir, accountingMont
   let metadata;
   try {
     metadata = await readMonthlyExpenseSheetMetadata({ accessToken, fetchImpl, spreadsheetId: destination.id });
-    if (hasBillRows(accountingMonth)) addBillSheet(destination.id, metadata);
+    addBillSheet(destination.id, metadata);
     resolveMonthlyExpenseSheetId(metadata, accountingMonth);
   } catch (error) {
     if (error?.code === "MONTHLY_EXPENSE_SHEET_METADATA_INVALID") return discovered;

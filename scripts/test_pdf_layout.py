@@ -86,7 +86,9 @@ class PdfLayoutTests(unittest.TestCase):
     def test_a_long_set_starts_on_the_first_page_and_lists_every_bill(self):
         count = 30
         payload = {**expense(), "requestTitle": "งวด ก.ย. 2026", "accountingMonth": "2026-09", "expenseSet": {"categoryTotals": [
-            {"category": "ค่าส่ง/ขนส่ง", "billCount": count, "amount": "3210.00"}]}}
+            {"category": "ค่าส่ง/ขนส่ง", "billCount": count, "amount": "3210.00"}],
+            "evidence": [{"attachmentNo": f"A{k}-{i:03}", "showOn": "expense_request" if k == 3 else "substitute_receipt"}
+                         for i in range(1, count + 1) for k in (1, 3)]}}
         payload["expenseLines"] = [{
             "date": f"2026-09-{i:02}", "category": "ค่าส่ง/ขนส่ง", "purpose": "ส่งของ", "vendor": "Lalamove", "billNo": f"BILL-{i:02}",
             "paidAmount": "107.00", "note": "", "attachmentNos": [f"A1-{i:03}", f"A3-{i:03}"]} for i in range(1, count + 1)]
@@ -98,6 +100,7 @@ class PdfLayoutTests(unittest.TestCase):
         for i in range(1, count + 1):
             self.assertIn(f"BILL-{i:02}", "".join(pages))
             self.assertIn(f"A3-{i:03}", "".join(pages))
+            self.assertNotIn(f"A1-{i:03}", "".join(pages), "shown with another document")
         self.assertIn("3,210.00", pages[-1])
 
     def test_category_column_needs_a_real_category(self):

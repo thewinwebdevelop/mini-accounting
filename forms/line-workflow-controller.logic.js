@@ -474,7 +474,8 @@ function createLineWorkflowController(o) {
     assertPermission(actor, ACTIONS.DOCUMENT_CREATE);
     const template = (await templates()).find(t => t.templateId === templateId && t.active !== false);
     if (!template) fail(400, 'กรุณาเลือก workflow ที่เปิดใช้งานในระบบ');
-    return store.beginSet({ actor, requestId, template, set });
+    return store.beginSet({ actor, requestId, template: expenseSets.setTemplate(template),
+      set: { ...set, ...(expenseSets.isCashTemplate(template) && !set.paymentChannel && { paymentChannel: 'เงินสด' }) } });
   }
   // Files are kept one by one, so one that cannot be read never loses the others.
   async function saveSetBill({ id, actor, billId, bill, files: sent = [], canRead }) {
@@ -538,7 +539,8 @@ function createLineWorkflowController(o) {
   }
   const workflowUrlOf = b => b.transactionNo ? `/workflow-transaction?transactionNo=${encodeURIComponent(b.transactionNo)}` : '';
   async function assertTemplateUnchanged(b) {
-    const current = (await templates()).find(t => t.templateId === b.templateSnapshot.templateId);
+    const live = (await templates()).find(t => t.templateId === b.templateSnapshot.templateId);
+    const current = live && expenseSets.isSet(b) ? expenseSets.setTemplate(live) : live;
     // Compare the persisted JSON shape. JSONB reorders object keys, but step order matters.
     if (!current || current.active === false || !isDeepStrictEqual(JSON.parse(JSON.stringify(current)), b.templateSnapshot)) fail(409, 'Workflow เปลี่ยนแล้ว กรุณาเริ่มรายการใหม่');
   }
