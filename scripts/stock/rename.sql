@@ -18,9 +18,9 @@ begin
     ) select kind,id,src,case when undo then old else regexp_replace(src,'^SH-[^0-9 -]+-','SH-','i') end dst
     from codes where (case when undo then old is not null else old is null and src ~* '^SH-[^0-9 -]+-[0-9]+' end)
     and coalesce(old,src) !~* '^SH-[^0-9 -]+-0*778([ -]|$)' and src !~* '^SH-0*778([ -]|$)';
-  if exists(select from code_changes group by upper(trim(dst)) having count(*)>1)
+  if exists(select from code_changes group by upper(regexp_replace(replace(dst,chr(160),''),'[[:space:]]+','','g')) having count(*)>1)
     or exists(select from code_changes c join (select product_code code from inventory_products union all select sku from inventory_stock_skus) x
-        on upper(trim(c.dst))=upper(trim(x.code))) then raise exception 'CODE_COLLISION'; end if;
+        on upper(regexp_replace(replace(c.dst,chr(160),''),'[[:space:]]+','','g'))=upper(regexp_replace(replace(x.code,chr(160),''),'[[:space:]]+','','g'))) then raise exception 'CODE_COLLISION'; end if;
   create temp table new_orders on commit drop as
     select identity_key,revision,jsonb_agg(case when c.id is null then line else
       jsonb_set(line,'{mappedStockSku}',to_jsonb(c.dst)) end order by n) as lines
