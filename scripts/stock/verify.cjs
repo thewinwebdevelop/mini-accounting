@@ -18,6 +18,15 @@ const migration=filename=>sql(file('supabase/migrations/'+filename+'.sql'));
  insert into inventory_stock_skus(source_key,source_id,product_source_id,sku,status,default_unit_cost) values ('s',3,1,'SH-DEMO-12-A B','active',18),('t',4,2,'SH-DEMO-778-A','active',19);
  insert into commerce_records(record_type,identity_key,payload) values ('platform_order','open','{"shopId":"x","lines":[{"mappedStockSku":"SH-DEMO-12-A B","mappedStockSkuId":3}]}'),('platform_order','sent','{"shopId":"x","shippingStatus":"SHIPPED","lines":[{"mappedStockSku":"SH-DEMO-12-A B","mappedStockSkuId":3}]}');
  insert into shopee_custom_label_mappings(product_name_key,option_name_key,bundle) values ('a','b','[{"sku":"SH-DEMO-12-A B"}]');`);
+ // Synthetic conflicts against an existing code and between two proposed targets.
+ await sql(`insert into inventory_stock_skus(source_key,source_id,product_source_id,sku,status,default_unit_cost)
+ values ('demo741',71,1,'SH-KHAM-741-ชมพูดอกไม้1','active',18)`);
+ for(const duplicate of ['SH-741-ชมพูดอกไม้ 1','SH-MINT-741-ชมพูดอกไม้  1','SH-741-ชมพูดอกไม้\t1','SH-741-ชมพูดอกไม้\u00a01']){
+   await db.query("insert into inventory_stock_skus(source_key,source_id,product_source_id,sku,status,default_unit_cost) values ('duplicate',72,1,$1,'active',18)",[duplicate]);
+   await assert.rejects(one('select pg_temp.stock_codes(false)'),/CODE_COLLISION/);
+   await sql('delete from inventory_stock_skus where source_id=72');
+ }
+ await sql('delete from inventory_stock_skus where source_id=71');
  for(const undo of [false,true]){
    const plan=await one('select pg_temp.stock_codes($1)',[undo]);
    assert.deepEqual([plan.codes.length,plan.orders,plan.labels],[2,1,1]);
@@ -27,6 +36,7 @@ const migration=filename=>sql(file('supabase/migrations/'+filename+'.sql'));
    assert.equal(await one("select payload#>>'{lines,0,mappedStockSku}' from commerce_records where identity_key='open'"),sku);
    assert.equal(await one("select bundle#>>'{0,sku}' from shopee_custom_label_mappings"),sku);
    assert.equal(await one("select sku from inventory_stock_skus where source_id=4"),'SH-DEMO-778-A');
+   if(!undo) await assert.rejects(sql("update inventory_stock_skus set sku='SH-DEMO-12-AB' where source_id=3"),/RESERVED/);
    if(!undo) await assert.rejects(sql("update inventory_stock_skus set sku='SH-DEMO-12-A B' where source_id=3"),/RESERVED/);
  }
  await sql(file('scripts/stock/undo-alias.sql'));
