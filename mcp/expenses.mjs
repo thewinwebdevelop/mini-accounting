@@ -148,7 +148,7 @@ async function call(action,args) {
     return failure("อ่านไฟล์สิทธิ์ MCP รายจ่ายไม่ได้ ตรวจพาธแบบเต็มและสิทธิ์ 600");
   }
   // Closing a set also uploads all its files and records it in Google.
-  const timeout = ["set_close","approve","complete","sync_drive","sync_sheet"].includes(action) ? 290000 : 120000;
+  const timeout = ["stock_prepare","stock_approve","stock_pay","set_close","approve","complete","sync_drive","sync_sheet"].includes(action) ? 290000 : 120000;
   const post = body => fetch(origin+"/api/expense-assistant",{method:"POST",redirect:"error",
     headers:{"content-type":"application/json","x-expense-key":key,origin},
     body:JSON.stringify(body),signal:AbortSignal.timeout(timeout)});
@@ -166,6 +166,9 @@ async function call(action,args) {
           unread.set(basename(path),error.reason || "อ่านไฟล์นี้ไม่ได้");
         }
       }
+      delete body.paths;
+    } else if (action === "stock_pay") {
+      body.files=await originals(args.paths);
       delete body.paths;
     } else if (action === "set_close") {
       body.files = await originals([args.slipPath]);
@@ -246,6 +249,22 @@ if (process.env.SWEET_HOUSE_MCP_STOCK === "1") {
     register("expense_register_stock","stock_register","Only after the owner confirmed the exact proposed table including category and any new accounts. Send unchanged entry and token. Does not receive stock. After interruption search before retrying.",{entry,token:field,confirmed:z.literal(true)},false);
   }
   const items=z.array(z.object({stockSkuId:z.string().regex(/^[1-9]\d*$/),quantity:z.number().int().positive(),unitCost:money}).strict()).min(1).max(100);
+  if(process.env.SWEET_HOUSE_MCP_WRITE==="1" && process.env.SWEET_HOUSE_MCP_APPROVE==="1"){
+    const field=z.string().min(1).max(180),refId=z.string().regex(/^ST[A-F0-9]{12}$/);
+    const account=z.object({bank:field,number:field}).strict();
+    const transfers=z.array(account.extend({date:z.string().date(),amount:money,holder:field,reference:field}).strict()).min(1).max(20);
+    const order=z.object({purchaseKey:field,title:field,purpose:field,orderDate:z.string().date(),payer:z.enum(["owner","company"]),
+      vendorId:field,billName:field.optional(),billTotal:money.optional(),taxInvoice:z.object({name:field,taxId:field}).strict().optional(),
+      requesterName:field,requesterRole:field.optional(),destinations:z.array(account).min(1),
+      merchantSlips:transfers.optional(),payments:transfers.optional(),items,cleanPurchase:z.literal(true)}).strict();
+    const paths=z.array(field.max(2048)).min(1).max(20);
+    const packet={order,paths,evidenceTypes:z.array(field),evidenceSteps:z.array(z.array(z.number().int().positive()).length(1))};
+    register("expense_stock_preview","stock_preview","Open all originals and match the owner list first. Use a unique stable purchaseKey. No deductions or returns. Steps PO, SR, optional requester claim for owner payer, PV, GR. One step per file. Put merchantSlips in vendorPaymentSlip order and company payments in reimbursementSlip order. Reorder or move by repeating preview with revised paths and steps. Ask about mismatches. Confirm both returned tables with owner before preparing.",packet,true);
+    register("expense_stock_prepare","stock_prepare","After owner confirmed both tables. Send unchanged preview inputs and token. Open every PDF and send together with refId before requesting one explicit approval. Repeat unchanged for recovery.",{...packet,token:field,confirmed:z.literal(true)},false);
+    register("expense_stock_approve","stock_approve","Only after owner explicitly approves all PDFs of this refId and total in chat. Use prepare token. Repeating resumes the same approval. Never transfers funds.",{refId,total:money,token:field,confirmed:z.literal(true)},false);
+    register("expense_stock_status","stock_status","Read current purchase by Ref ID.",{refId},true);
+    register("expense_stock_pay","stock_pay","Attach verified company transfers after approval. For owner payer these must be reimbursements. In file order. Never initiates a transfer.",{refId,paths,payments:transfers},false);
+  }
   register("expense_stock_lines","stock_lines","Preview every stock document line from active SKU IDs. Prices include tax. Compare total against bill and slips. No shipping, discounts for returns or manual item descriptions.",{items},true);
   register("expense_find_stock_sku","stock_find","Find the product codes a stock purchase list means, before anything is created. Send the whole list in one call: model when the owner wrote a number or code (815, SH-815), otherwise name. decision=use means exactly this active code exists; every other answer is a question for the owner, so show question and options and wait. Model 778 is always a question. nextProductCode is the code for a new product: highest number of every code plus one. If unreadCodes is not empty, show it to the owner before using that number. Propose a category from categories for a new product. With an empty items list only the next number and categories are returned. Names that are close are suggestions: search again with other words when similar is empty. Read-only.",{
     items:z.array(z.object({model:z.string().min(1).optional(),name:z.string().min(1).optional(),colours:z.array(z.string().min(1)).max(50).optional()}).strict()

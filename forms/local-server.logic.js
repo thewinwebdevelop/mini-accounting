@@ -3745,7 +3745,7 @@ async function receiveGoodsReceiptStock({ rootDir, payload, inventoryCloudReposi
   return movements;
 }
 
-async function transitionWorkflowDocument({ rootDir, documentKind, documentNo, targetStatus, stampAt, stampBy, actor = "", historyNote, reason = "", audit = {}, now, inventoryCloudRepository = null, approverSnapshot = null, signing }) {
+async function transitionWorkflowDocument({ stockPayment, rootDir, documentKind, documentNo, targetStatus, stampAt, stampBy, actor = "", historyNote, reason = "", audit = {}, now, inventoryCloudRepository = null, approverSnapshot = null, signing }) {
   return withWorkflowDocumentMutation(rootDir, documentKind, documentNo, async () => {
     const record = await getWorkflowDocument(rootDir, documentKind, documentNo);
     if (!record) throw new Error("ไม่พบเอกสาร");
@@ -3757,6 +3757,7 @@ async function transitionWorkflowDocument({ rootDir, documentKind, documentNo, t
     }
     assertDocumentTransition(documentKind, sourceStatus, targetStatus);
     if (targetStatus === "completed") {
+      if(stockPayment && documentKind==="payment_voucher") Object.assign(payload,stockPayment);
       assertPayerNamed({ ...payload, documentKind });
       // The voucher of a monthly set is closed by its transfer slip, never by hand.
       if (documentKind === "payment_voucher" && payload.setRef && !payload.transferProof)
@@ -3849,8 +3850,8 @@ async function rejectWorkflowDocument({ rootDir, documentKind, documentNo, rejec
   });
 }
 
-async function completeWorkflowDocument({ rootDir, documentKind, documentNo, completedBy = "", inventoryCloudRepository = null, now = () => new Date().toISOString() }) {
-  return transitionWorkflowDocument({ rootDir, documentKind, documentNo, targetStatus: "completed", stampAt: "completedAt", stampBy: "completedBy", actor: completedBy, historyNote: "completed", inventoryCloudRepository, now });
+async function completeWorkflowDocument({ stockPayment, rootDir, documentKind, documentNo, completedBy = "", inventoryCloudRepository = null, now = () => new Date().toISOString() }) {
+  return transitionWorkflowDocument({ stockPayment, rootDir, documentKind, documentNo, targetStatus: "completed", stampAt: "completedAt", stampBy: "completedBy", actor: completedBy, historyNote: "completed", inventoryCloudRepository, now });
 }
 
 // Takes a sent or approved document of a monthly set back to a draft. What it was stays in
@@ -4361,6 +4362,8 @@ async function assertWorkflowMutationAllowed(rootDir, transactionNo) {
     throw workflowCancellationError("WORKFLOW_CANCELLATION_IN_PROGRESS", "Workflow นี้อยู่ระหว่างการยกเลิก");
   }
   const transaction = await getWorkflowTransaction(rootDir, transactionNo);
+  if(transaction?.templateSnapshot?.stockRef && !require("./stock-purchase.logic.js").scope.getStore())
+    throw createStateError("STOCK_MCP_ONLY","ชุดซื้อสต๊อกนี้แก้ไขและอนุมัติผ่าน MCP เท่านั้น",409);
   if (transaction) await assertWorkflowCancellationBarrier(rootDir, transaction);
 }
 

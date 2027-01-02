@@ -160,7 +160,7 @@ function createLineWorkflowNativeServices(options) {
     // approval rebuilds them the same way, so review shows the amount it will store.
     const payload = stored && kind === 'expense_request' ? logic.normalizeExpensePayloadForWrite(stored) : stored && kind === 'substitute_receipt' ? logic.normalizeSubstituteReceiptPayloadForWrite(stored) : stored;
     if (!payload || payload.transactionNo !== batch.transactionNo || !batch.templateSnapshot.documentSteps.some(s => s.documentKind === kind)) reject(404, 'ไม่พบเอกสารในธุรกรรมนี้');
-    if (payload.stockCostSettlement || payload.receiptType === 'stock_purchase' || kind === 'goods_receipt') reject(400, 'เอกสารที่เกี่ยวกับสต็อกต้องอนุมัติบนหน้าเว็บ');
+    if (payload.stockCostSettlement || !batch.stock && (payload.receiptType === 'stock_purchase' || kind === 'goods_receipt')) reject(400, 'เอกสารที่เกี่ยวกับสต็อกต้องอนุมัติบนหน้าเว็บ');
     assertDocumentAccess(actor, payload, ACTIONS.DOCUMENT_READ);
     const status = payload.status || 'draft';
     const pdfs = status === 'draft' ? [] : await readPdfs(record.folderPath || payload.folderPath, 'pdf', root);
@@ -327,6 +327,7 @@ function createLineWorkflowNativeServices(options) {
   // A certificate of a set lists its bills and covers the first to the last of them. Its own
   // date is the day it is sent, and the one of the voucher the day of the transfer.
   const stepData = (batch, context, step) => {
+    if(batch.stock) return require("./stock-native.logic.js").stockFields(batch,step,payloadForStep(context,step));
     if (!isSet(batch) || !SET_DATE_FIELDS[step.documentKind]) return payloadForStep(context, step);
     const certificate = CERTIFICATES.includes(step.documentKind);
     return { ...payloadForStep(certificate ? { ...context, lines: certificateLines(batch.bills) } : context, step), ...(certificate && billPeriod(batch.bills)),
@@ -465,6 +466,8 @@ function createLineWorkflowNativeServices(options) {
   const setMoves = (batch, state) => isSet(batch) && !voucherOf(state.steps)?.completed;
   return {
     ...sets,
+    ...require("./stock-native.logic.js").purchaseServices({actor,rootDir,perBatch,progress,assertOpen,nextNumber,createStep,loadTarget,submitStep,
+      refreshProgress,reviewView,hasFormPdf,authorizeApproval,change,auditName}),
     async reviewDocument({
       batch,
       documentNo
@@ -645,6 +648,7 @@ function createLineWorkflowNativeServices(options) {
     // The owner's approval of exactly the reviewed version: approve, then
     // complete the step. A retry continues where the last attempt stopped.
     async approveStep({
+      purchase=false,
       batch,
       documentNo: no,
       reviewToken,
@@ -653,6 +657,7 @@ function createLineWorkflowNativeServices(options) {
       return perBatch(batch, async () => {
         const target = await approvalTarget(batch, no);
         const { tx, kind, payload } = target;
+        if(batch.stock && (!purchase||!batch.stockApproval)) reject(409,"ต้องอนุมัติทั้งชุด");
         if (isSet(batch) && setMoves(batch, await progress(batch)))
           reject(409, 'ชุดหลายบิลอนุมัติทีละใบผ่านคำสั่งนี้ไม่ได้ ให้เจ้าของอนุมัติทั้งชุดด้วย expense_set_approve แล้วปิดใบสำคัญจ่ายด้วยสลิปผ่าน expense_set_close');
         assertDocumentAccess(actor, payload, ACTIONS.DOCUMENT_APPROVE);
@@ -673,16 +678,22 @@ function createLineWorkflowNativeServices(options) {
           const current = deriveWorkflowProgress(tx, tx.childDocuments).steps.find(s => s.workflowStatus !== 'completed');
           if (current?.documentKind !== kind || payload.workflowStepId && payload.workflowStepId !== current.stepId) reject(409, 'เอกสารนี้ไม่ใช่ขั้นตอนปัจจุบัน');
           const approverSnapshot = await authorizeApproval(actor, kind);
+          if(batch.stock && !approverSnapshot) reject(409,"ตั้งผู้อนุมัติก่อน "+kind);
           const common = { rootDir, approvedBy: by, approverSnapshot, audit: { via: 'mcp', actorUserId: actor.userId, reviewToken } };
           await change(kind, no, () => kind === 'expense_request' ? logic.approveExpenseRequest({ ...common, requestNo: no })
             : kind === 'substitute_receipt' ? logic.approveSubstituteReceipt({ ...common, receiptNo: no })
               : logic.approveWorkflowDocument({ ...common, documentKind: kind, documentNo: no }));
         }
+        if(batch.stock && kind==="payment_voucher" && !batch.stock.paid.length){
+          await refreshProgress(batch);
+          return {waiting:true};
+        }
         if (target.status !== 'completed') {
           await get(kind, no);
           await change(kind, no, () => kind === 'expense_request' ? logic.completeExpenseRequest({ rootDir, requestNo: no, completedBy: by })
             : kind === 'substitute_receipt' ? logic.completeSubstituteReceipt({ rootDir, receiptNo: no, completedBy: by })
-              : logic.completeWorkflowDocument({ rootDir, documentKind: kind, documentNo: no, completedBy: by }));
+              : logic.completeWorkflowDocument({ rootDir, documentKind: kind, documentNo: no, completedBy: by, inventoryCloudRepository,
+              ...(batch.stock && kind==="payment_voucher" && {stockPayment:require("./stock-native.logic.js").proofFields(batch.stock.paid,batch.stock.total,by)}) }));
         }
         await refreshProgress(batch);
         return { ...approvalView(await loadTarget(batch, kind, no)), alreadyApproved: already };
@@ -843,7 +854,7 @@ function createLineWorkflowNativeServices(options) {
       if (!tx) tx = await logic.startWorkflowTransaction({
         rootDir,
         templateId: batch.templateSnapshot.templateId,
-        templateSnapshot: batch.templateSnapshot,
+        templateSnapshot: batch.stock ? {...batch.templateSnapshot,stockRef:batch.stock.refId} : batch.templateSnapshot,
         accountingMonth: batch.confirmedContext.invoice.accountingMonth,
         title: batch.confirmedContext.purpose.title,
         ownerUserId: actor.userId,
