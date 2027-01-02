@@ -62,3 +62,21 @@ test("register confirmed product, add colour and enroll companies with evidence"
   assert.equal(result.companies.length,2);
   assert.equal(result.companies[0].confirmedAccounts[0].last4,"0123");
 });
+
+test("one server snapshot supplies the full printable line to all five document types",async t=>{
+  const f=await fixture(t,{signing:false,template:false,env:{EXPENSE_MCP_STOCK:"1"}});
+  const {ok,refused}=f.tools(await f.connect({SWEET_HOUSE_MCP_STOCK:"1"}));
+  const category=inventory.listProductCategories(f.root)[0].name;
+  const p=inventory.createProduct(f.root,{productCode:"SH-9011",name:"Mock",category});
+  const s=inventory.createStockSku(f.root,{productId:p.id,sku:"SH-9011-A",color:"A"});
+  const item={stockSkuId:String(s.id),quantity:7,unitCost:"5.23"};
+  const {lines,total}=await ok("stock_lines",{items:[item]});
+  assert.equal(total,"36.61");
+  const {payloadForStep}=require("../forms/line-workflow-review.logic.js");
+  for(const documentKind of ["purchase_order","substitute_receipt","expense_request","payment_voucher","goods_receipt"]){
+    const data=payloadForStep({lines},{documentKind});
+    assert.equal((data.lines||data.expenseLines)[0].description,"SH-9011-A Mock (7 × 5.23)");
+  }
+  await refused(/SKU/,"stock_lines",{items:[{...item,stockSkuId:"9999"}]});
+  await refused(/description/,"stock_lines",{items:[{...item,description:"override"}]});
+});

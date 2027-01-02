@@ -98,7 +98,7 @@ const OWNER_ACTIONS = ["review","approve","revise","complete","sync_sheet","sync
 const SET_DECISIONS = ["set_approve","set_pull_back","set_close","set_discard_slip"];
 // The document team prepares and corrects drafts. The rest is for accounting and the owner,
 // whatever the team's own program offers.
-const STOCK_ACTIONS = ["stock_find","stock_vendors","stock_propose","stock_register"];
+const STOCK_ACTIONS = ["stock_lines","stock_find","stock_vendors","stock_propose","stock_register"];
 const NOT_FOR_DOCS_TEAM = [...STOCK_ACTIONS,"approve","revise","complete","sync_sheet","sync_drive","set_duplicate",...SET_DECISIONS];
 const SET_MESSAGE = {
   revise_step:"มีเอกสารในชุดที่ไม่ได้รับอนุมัติ แก้เอกสารเดิมด้วย expense_revise_step ถ้าต้องแก้บิลให้ดึงกลับด้วย expense_set_pull_back แล้วส่ง PDF ทั้งชุดใหม่",
@@ -410,6 +410,7 @@ async function expenseAssistant({actor,body,workflow,templates,profile,approver,
     if (["stock_propose","stock_register"].includes(action)) return require("./stock-register.logic.js").registerStock({body,stock,approver});
     if (action === "stock_vendors") return findStockVendors({...body,vendors:await stock.vendors()});
     const [products,stockSkus,categories] = await Promise.all([stock.products(),stock.stockSkus(),stock.categories()]);
+    if(action==="stock_lines") return require("./stock-lines.logic.js").stockLines({products,stockSkus,items:body.items});
     return findStock({items:body.items,limit:body.limit,products,stockSkus,categories});
   }
   const lookup = id => workflow.api({actor,id,method:"GET"});
