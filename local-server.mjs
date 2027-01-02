@@ -435,6 +435,9 @@ const lineWorkflow = createLineWorkflowController({
 
 // What a stock purchase through the MCP is checked against. Inactive rows count too: their codes stay taken.
 const assistantStock = {
+  register:(plan,actor)=>cloudDataRepository?cloudDataRepository.registerStock(plan,actor):
+    plan.kind==="model"?require("./forms/stock-register.logic.js").insertModel(rootDir,plan):
+      require("./forms/vendor.logic.js").registerStockVendor(rootDir,plan,actor),
   products:()=>inventoryDataAdapter.read("listProducts",{search:""}),
   stockSkus:()=>inventoryDataAdapter.read("listStockSkus",{search:""}),
   categories:async()=>inventoryCloudRepository ? inventoryCloudRepository.listProductCategories() : listProductCategories(rootDir),

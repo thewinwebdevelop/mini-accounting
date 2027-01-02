@@ -175,6 +175,7 @@ function normalizeStoredRecord(record) {
   const fields = normalizeVendorInput(record);
   return {
     id: cleanText(record.id),
+    ...(record.shopId && {shopId:record.shopId,shopName:record.shopName,accounts:record.accounts||[]}),
     ...fields,
     status: normalizeStatus(record.status),
     createdAt: cleanText(record.createdAt),
@@ -341,7 +342,23 @@ async function updateVendor(first, second, third) {
   });
 }
 
+function registerStockVendor(root,plan,actor){
+  return withVendorMutation(root,async()=>{
+    const all=await readAllVendors(root);
+    const {vendorPlan,digest}=require("./stock-register.logic.js");
+    if(digest(vendorPlan(plan,all))!==digest(plan)) throw validationError("ตารางเปลี่ยน");
+    const vendor=all.find(v=>v.id===plan.vendorId)||buildVendorRecord(plan,all);
+    if(!plan.vendorId) all.push(vendor);
+    vendor.shopId=plan.shopId||vendor.id;
+    vendor.shopName=plan.shopName;
+    vendor.accounts=[...(vendor.accounts||[]),...plan.accounts.map(a=>({...a,confirmedBy:actor}))];
+    await writeAllVendors(root,all);
+    return {vendorId:vendor.id,shopId:vendor.shopId};
+  });
+}
+
 module.exports = {
+  registerStockVendor,
   VENDOR_FIELDS,
   SNAPSHOT_FIELDS,
   vendorCandidateFingerprint,

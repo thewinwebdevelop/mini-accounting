@@ -234,6 +234,17 @@ if (sets) register("expense_set_round","set_round","Read a whole monthly round i
   accountingMonth:z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/)
 },true);
 if (process.env.SWEET_HOUSE_MCP_STOCK === "1") {
+  if(process.env.SWEET_HOUSE_MCP_WRITE==="1" && process.env.SWEET_HOUSE_MCP_APPROVE==="1"){
+    const field=z.string().min(1).max(200);
+    const entry=z.discriminatedUnion("kind",[
+      z.object({kind:z.literal("model"),productId:field.optional(),name:field.optional(),category:field.optional(),
+        colours:z.array(z.object({color:field,cost:money}).strict()).min(1).max(50)}).strict(),
+      z.object({kind:z.literal("vendor"),vendorId:field.optional(),name:field.optional(),shopId:field.optional(),shopName:field.optional(),
+        taxId:field.optional(),address:field.optional(),accounts:z.array(z.object({bank:field,number:field,holder:field,chatRef:field}).strict()).max(20).optional()}).strict()
+    ]);
+    register("expense_propose_stock","stock_propose","Preview a model and colours or one company and its confirmed accounts. For more colours give productId. To enroll an existing company give vendorId. To join another company to this shop use the enrolled shopId. Every new account needs the reference to the merchant chat proving it. Show this table and evidence placements together for explicit confirmation.",{entry},true);
+    register("expense_register_stock","stock_register","Only after the owner confirmed the exact proposed table including category and any new accounts. Send unchanged entry and token. Does not receive stock. After interruption search before retrying.",{entry,token:field,confirmed:z.literal(true)},false);
+  }
   register("expense_find_stock_sku","stock_find","Find the product codes a stock purchase list means, before anything is created. Send the whole list in one call: model when the owner wrote a number or code (815, SH-815), otherwise name. decision=use means exactly this active code exists; every other answer is a question for the owner, so show question and options and wait. Model 778 is always a question. nextProductCode is the code for a new product: highest number of every code plus one. If unreadCodes is not empty, show it to the owner before using that number. Propose a category from categories for a new product. With an empty items list only the next number and categories are returned. Names that are close are suggestions: search again with other words when similar is empty. Read-only.",{
     items:z.array(z.object({model:z.string().min(1).optional(),name:z.string().min(1).optional(),colours:z.array(z.string().min(1)).max(50).optional()}).strict()
       .refine(i=>i.model || i.name,"model or name is required")).max(50),

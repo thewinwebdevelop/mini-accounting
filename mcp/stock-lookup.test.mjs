@@ -42,3 +42,23 @@ test("the server refuses the lookups until its own switch is on",{timeout:60000}
   const f = await fixture(t,{signing:false,template:false});
   for (const body of [{action:"stock_find",items:[]},{action:"stock_vendors",names:["ร้าน"]}]) assert.equal((await f.post(body)).status,404);
 });
+
+test("register confirmed product, add colour and enroll companies with evidence",async t=>{
+  const f=await fixture(t,{signing:false,template:false,env:{EXPENSE_MCP_STOCK:"1"}});
+  const {ok,refused}=f.tools(await f.connect({SWEET_HOUSE_MCP_STOCK:"1"}));
+  const entry={kind:"model",name:"Example",category:inventory.listProductCategories(f.root)[0].name,colours:[{color:"A",cost:"22"}]};
+  const commit=async entry=>{
+    const {token}=await ok("propose_stock",{entry});
+    return ok("register_stock",{entry,token,confirmed:true});
+  };
+  await refused(/ยืนยัน/,"register_stock",{entry,token:"old",confirmed:true});
+  const {productId}=await commit(entry);
+  await refused(/ซ้ำ/,"propose_stock",{entry:{...entry,productId,colours:[{color:"สีA",cost:"1"}]}});
+  await commit({...entry,productId,colours:[{color:"B",cost:"11"}]});
+  assert.equal(inventory.listStockSkus(f.root).length,2);
+  const {shopId}=await commit({kind:"vendor",name:"First",shopName:"Group",accounts:[{holder:"Example",number:"00000123",bank:"Test",chatRef:"chat-1"}]});
+  await commit({kind:"vendor",name:"Second",shopId});
+  const result=await ok("find_stock_vendor",{names:["First","Second","Example"]});
+  assert.equal(result.companies.length,2);
+  assert.equal(result.companies[0].confirmedAccounts[0].last4,"0123");
+});
