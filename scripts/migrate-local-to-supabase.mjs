@@ -85,7 +85,23 @@ async function collectRecords(rootDir) {
         status: sku.status,
         created_at: sku.created_at,
         updated_at: sku.updated_at,
+        // Only when there is one, so rows copied before shops existed keep the same hash.
+        ...(sku.shop_id && { shop_source_id: sku.shop_id }),
         source_payload: sku,
+      },
+    }));
+    const shopRecords = (stockSkus.some(sku => sku.shop_id)
+      ? db.prepare("SELECT * FROM inventory_shops WHERE id IN (SELECT shop_id FROM stock_skus) ORDER BY id ASC").all() : []).map(shop => ({
+      table: "inventory_shops",
+      sourceKey: `inventory_shop:${shop.id}`,
+      row: {
+        source_key: `inventory_shop:${shop.id}`,
+        source_id: shop.id,
+        name: shop.name,
+        sort_order: shop.sort_order,
+        status: shop.status,
+        created_at: shop.created_at,
+        updated_at: shop.updated_at,
       },
     }));
     const movementRecords = movements.map(movement => ({
@@ -124,6 +140,7 @@ async function collectRecords(rootDir) {
       },
       ...vendors.map(vendor => ({ table: "vendors", sourceKey: `vendor:${vendor.id}`, row: snakeVendor(vendor) })),
       ...productRecords,
+      ...shopRecords,
       ...skuRecords,
       ...movementRecords,
     ];
@@ -139,10 +156,11 @@ function countRecords(records) {
       company_settings: "companySettings",
       vendors: "vendors",
       inventory_products: "products",
+      inventory_shops: "shops",
       inventory_stock_skus: "stockSkus",
       inventory_stock_movements: "stockMovements",
     }[record.table];
-    counts[key] += 1;
+    counts[key] = (counts[key] || 0) + 1;
     return counts;
   }, { companySettings: 0, vendors: 0, products: 0, stockSkus: 0, stockMovements: 0 });
 }

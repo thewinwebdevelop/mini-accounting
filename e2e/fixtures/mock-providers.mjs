@@ -18,7 +18,7 @@ const ENDPOINTS = {
     ["GET", "/rest/v1/document_approver_revisions", "query"], ["POST", "/rest/v1/document_approver_revisions", "on_conflict=seq"], ["POST", "/rest/v1/rpc/add_company_position", "none"],
     ["GET", "/rest/v1/user_payment_accounts", "query"], ["POST", "/rest/v1/user_payment_accounts", "on_conflict=user_id,version"],
     ["GET", "/rest/v1/company_settings", "query"], ["GET", "/rest/v1/vendors", "query"], ["GET", "/rest/v1/inventory_products", "query"],
-    ["GET", "/rest/v1/inventory_stock_skus", "query"], ["GET", "/rest/v1/inventory_stock_movements", "query"],
+    ["GET", "/rest/v1/inventory_shops", "query"], ["GET", "/rest/v1/inventory_stock_skus", "query"], ["GET", "/rest/v1/inventory_stock_movements", "query"],
     ["GET", /^\/storage\/v1\/object\/[a-z0-9._-]+\/[A-Za-z0-9._~!$&'()*+,;=:@%/-]+$/, "none"], ["POST", /^\/storage\/v1\/object\/[a-z0-9._-]+\/[A-Za-z0-9._~!$&'()*+,;=:@%/-]+$/, "none"],
   ],
   line: [["GET", /^\/v2\/bot\/message\/[^/]+\/content$/, "none"], ["POST", "/v2/bot/message/reply", "none"], ["POST", "/v2/bot/message/push", "none"], ["POST", "/oauth2/v2.1/verify", "none"]],

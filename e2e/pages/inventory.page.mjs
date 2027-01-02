@@ -27,6 +27,16 @@ export class InventoryPage {
     return categories.find((category) => category.name === name);
   }
 
+  async createShop(name) {
+    await this.page.goto("/inventory-settings");
+    await expect(this.page.locator("#shopRows")).toContainText("Khamika");
+    await this.page.locator("#shopName").fill(name);
+    await this.page.locator("#shopForm").evaluate((form) => form.requestSubmit());
+    await expect(this.page.locator("#shopStatusBox")).toContainText("บันทึกร้านค้าแล้ว");
+    await this.page.reload();
+    await expect(this.page.locator("#shopRows")).toContainText(name);
+  }
+
   async createProduct({ productCode, name, category }) {
     await this.page.goto("/inventory");
     await expect(this.page.locator("#productForm")).toBeVisible();
@@ -41,7 +51,7 @@ export class InventoryPage {
     return products.find((product) => product.productCode === productCode);
   }
 
-  async createSku({ productId, sku, color = "", size = "", defaultUnitCost = "100" }) {
+  async createSku({ productId, sku, color = "", size = "", defaultUnitCost = "100", shop = "" }) {
     await this.page.goto("/inventory");
     await expect(this.page.locator("#skuForm")).toBeVisible();
     await expect(this.page.locator(`#skuProductSelect option[value="${productId}"]`)).toHaveCount(1);
@@ -50,6 +60,7 @@ export class InventoryPage {
     await this.page.locator("#skuColor").fill(color);
     await this.page.locator("#skuSize").fill(size);
     await this.page.locator("#skuDefaultCost").fill(defaultUnitCost);
+    if (shop) await this.page.locator("#skuShop").selectOption({ label: shop });
     await this.page.locator("#skuForm").evaluate((form) => form.requestSubmit());
     await expect(this.page.locator("#inventoryStatus")).toContainText("บันทึก SKU แล้ว");
     const { stockSkus } = await this.api(`/api/inventory/stock-skus?search=${encodeURIComponent(sku)}`);

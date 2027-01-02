@@ -37,7 +37,7 @@ function catalogue({products,stockSkus}) {
   for (const s of stockSkus) {
     const model = models.get(String(s.productId));
     number(s.sku,model);
-    model?.skus.push({stockSkuId:String(s.id),sku:s.sku,previousCode:s.previousCode,color:s.color || "",size:s.size || "",active:s.status !== "inactive"});
+    model?.skus.push({stockSkuId:String(s.id),sku:s.sku,previousCode:s.previousCode,color:s.color || "",size:s.size || "",...(s.shopName && {shop:s.shopName}),active:s.status !== "inactive"});
   }
   const codes = new Set([...products.map(p=>p.productCode),...stockSkus.map(s=>s.sku),...[...products,...stockSkus].map(x=>x.previousCode).filter(Boolean)].map(fold));
   return {models:[...models.values()],codes,unreadCodes,highest};
@@ -112,7 +112,7 @@ function findItem({item,stock,limit}) {
     models:models.map(describeModel),colours:colours.map(colour=>findColour({number,colour,models,codes:stock.codes}))};
 }
 
-function findStock({products,stockSkus,categories,items,limit=5}) {
+function findStock({products,stockSkus,categories,shops=[],items,limit=5}) {
   if (!Array.isArray(items) || items.length > 50 || items.some(i=>!i || typeof i !== "object" || i.colours && (!Array.isArray(i.colours) || i.colours.length > 50)) ||
       !Number.isInteger(limit) || limit < 1 || limit > 20) reject("ส่งรายการสินค้าได้ครั้งละไม่เกิน 50 รุ่น รุ่นละไม่เกิน 50 สี");
   const stock = catalogue({products,stockSkus});
@@ -121,6 +121,8 @@ function findStock({products,stockSkus,categories,items,limit=5}) {
     // A code with another pattern may hold a higher number, so the owner has to see it.
     unreadCodes:stock.unreadCodes,
     categories:categories.filter(c=>c.status !== "inactive").map(c=>c.name),
+    // The sales shops a new colour can have. Not the sellers of the stock.
+    shops:shops.map(s=>s.name),
     nextStep:"ใส่ผลในตารางให้เจ้าของยืนยันก่อนสร้างเอกสาร ใช้ได้เลยเฉพาะ decision=use ที่เหลือต้องถามเจ้าของ รุ่นใหม่ต้องเสนอหมวดจาก categories ด้วย ห้ามเลือกรหัสหรือสีแทนเจ้าของ"};
 }
 

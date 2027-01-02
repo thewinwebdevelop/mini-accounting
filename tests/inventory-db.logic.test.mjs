@@ -28,6 +28,7 @@ test("ensureInventorySchema creates inventory database tables", async () => {
     assert.deepEqual(tableNames.filter((name) => !name.startsWith("sqlite_")), [
       "bundle_components",
       "inventory_schema_migrations",
+      "inventory_shops",
       "platform_order_imports",
       "platform_order_lines",
       "platform_order_reservations",

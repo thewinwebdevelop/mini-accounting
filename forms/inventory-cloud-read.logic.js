@@ -1,4 +1,5 @@
 const { bangkokDate } = require("./bangkok-date.logic.js");
+const { matchesShop } = require("./inventory-shops.logic.js");
 
 const IN_TYPES = new Set(["purchase_in", "return_in", "adjustment_in"]);
 const OUT_TYPES = new Set(["sale_out", "adjustment_out"]);
@@ -128,7 +129,7 @@ function buildCloudInventoryStockGroups({ products = [], stockSkus = [], movemen
   return [...grouped.values()].map(group => {
     const stockStatus = String(filters.stockStatus || filters.stock || "all");
     const children = group.children.filter(child => {
-      if (!matchesSearch(group, [child], filters.search)) return false;
+      if (!matchesShop(child, filters.shop) || !matchesSearch(group, [child], filters.search)) return false;
       if (stockStatus === "in_stock") return child.quantityOnHand > 0;
       if (stockStatus === "zero") return child.quantityOnHand === 0;
       return true;
@@ -142,7 +143,7 @@ function buildCloudInventoryStockGroups({ products = [], stockSkus = [], movemen
       totalInventoryValue: money(children.reduce((sum, child) => sum + Number(child.inventoryValue || 0), 0)),
       children,
     };
-  }).filter(group => group.children.length > 0 || (matchesSearch(group, [], filters.search) && String(filters.stockStatus || filters.stock || "all") === "all"));
+  }).filter(group => group.children.length > 0 || (!filters.shop && matchesSearch(group, [], filters.search) && String(filters.stockStatus || filters.stock || "all") === "all"));
 }
 
 function buildCloudInventoryDashboard({ balances = [], asOfDate = bangkokDate() } = {}) {

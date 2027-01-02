@@ -2,6 +2,10 @@ const { mkdir, writeFile } = require("node:fs/promises");
 const path = require("node:path");
 const { withInventoryDatabase } = require("./inventory-db.logic.js");
 const { bangkokDate } = require("./bangkok-date.logic.js");
+const { matchesShop, resolveShop } = require("./inventory-shops.logic.js");
+
+// Every query that feeds mapStockSku selects this, so a SKU never shows without its shop.
+const SHOP_NAME = "(SELECT name FROM inventory_shops WHERE id = stock_skus.shop_id) AS shop_name";
 
 const IN_TYPES = new Set(["purchase_in", "return_in", "adjustment_in"]);
 const OUT_TYPES = new Set(["sale_out", "adjustment_out"]);
@@ -158,6 +162,8 @@ function mapStockSku(row) {
     color: row.color,
     size: row.size,
     barcode: row.barcode,
+    shopId: row.shop_id ?? null,
+    shopName: row.shop_name || "",
     defaultUnitCost: money(row.default_unit_cost),
     imagePath: row.image_path || "",
     imageUrl: imageUrl(row.image_path),
@@ -342,9 +348,9 @@ function createStockSku(rootDir, data = {}, options = {}) {
 
     try {
       const row = db.prepare(`
-        INSERT INTO stock_skus (product_id, sku, color, size, barcode, default_unit_cost, status, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)
-        RETURNING *
+        INSERT INTO stock_skus (product_id, sku, color, size, barcode, default_unit_cost, shop_id, status, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
+        RETURNING *, ${SHOP_NAME}
       `).get(
         productId,
         sku,
@@ -352,6 +358,7 @@ function createStockSku(rootDir, data = {}, options = {}) {
         cleanText(data.size),
         cleanText(data.barcode),
         parseMoney(data.defaultUnitCost, "ต้นทุนตั้งต้น"),
+        resolveShop(db, data.shopId),
         timestamp,
         timestamp,
       );
@@ -369,6 +376,7 @@ function listStockSkus(rootDir, filters = {}) {
     const rows = db.prepare(`
       SELECT
         stock_skus.*,
+        ${SHOP_NAME},
         products.product_code,
         products.name AS product_name
       FROM stock_skus
@@ -607,6 +615,9 @@ function updateStockSku(rootDir, stockSkuId, data = {}, options = {}) {
     const product = db.prepare("SELECT id FROM products WHERE id = ? AND status = 'active'").get(productId);
     if (!product) throw new Error("ไม่พบสินค้าแม่ที่ใช้งานอยู่");
 
+    const current = db.prepare("SELECT shop_id FROM stock_skus WHERE id = ?").get(id);
+    if (!current) throw new Error("ไม่พบ SKU");
+
     try {
       const row = db.prepare(`
         UPDATE stock_skus
@@ -616,10 +627,11 @@ function updateStockSku(rootDir, stockSkuId, data = {}, options = {}) {
             size = ?,
             barcode = ?,
             default_unit_cost = ?,
+            shop_id = ?,
             status = ?,
             updated_at = ?
         WHERE id = ?
-        RETURNING *
+        RETURNING *, ${SHOP_NAME}
       `).get(
         productId,
         sku,
@@ -627,6 +639,7 @@ function updateStockSku(rootDir, stockSkuId, data = {}, options = {}) {
         cleanText(data.size),
         cleanText(data.barcode),
         parseMoney(data.defaultUnitCost, "ต้นทุนตั้งต้น"),
+        resolveShop(db, data.shopId, current.shop_id),
         normalizeStatus(data.status),
         nowIso(options),
         id,
@@ -749,7 +762,7 @@ async function saveStockSkuImage(rootDir, stockSkuId, file = {}, options = {}) {
   const stockSku = withInventoryDatabase(rootDir, (db) => {
     db.prepare("UPDATE stock_skus SET image_path = ?, updated_at = ? WHERE id = ?").run(imagePath, nowIso(options), id);
     const updated = db.prepare(`
-      SELECT stock_skus.*, products.product_code, products.name AS product_name
+      SELECT stock_skus.*, ${SHOP_NAME}, products.product_code, products.name AS product_name
       FROM stock_skus
       JOIN products ON products.id = stock_skus.product_id
       WHERE stock_skus.id = ?
@@ -1088,7 +1101,7 @@ function filterStockListChildren(product, children, filters = {}) {
       : stockStatus === "zero"
         ? quantity === 0
         : true;
-    return childMatches && stockMatches;
+    return childMatches && stockMatches && matchesShop(sku, filters.shop);
   });
 }
 
@@ -1111,6 +1124,8 @@ function listInventoryStockGroups(rootDir, filters = {}) {
         stock_skus.color,
         stock_skus.size,
         stock_skus.barcode,
+        stock_skus.shop_id,
+        ${SHOP_NAME},
         stock_skus.default_unit_cost,
         stock_skus.image_path AS stock_sku_image_path,
         stock_skus.status AS stock_sku_status,
@@ -1168,6 +1183,8 @@ function listInventoryStockGroups(rootDir, filters = {}) {
         color: row.color,
         size: row.size,
         barcode: row.barcode,
+        shopId: row.shop_id ?? null,
+        shopName: row.shop_name || "",
         defaultUnitCost: money(row.default_unit_cost),
         imagePath: row.stock_sku_image_path || "",
         imageUrl: imageUrl(row.stock_sku_image_path),
@@ -1196,7 +1213,7 @@ function listInventoryStockGroups(rootDir, filters = {}) {
           children: filteredChildren,
         };
       })
-      .filter((group) => group.children.length > 0 || (matchesStockListSearch(group, [], cleanText(filters.search)) && cleanText(filters.stockStatus || filters.stock || "all") === "all"));
+      .filter((group) => group.children.length > 0 || (!cleanText(filters.shop) && matchesStockListSearch(group, [], cleanText(filters.search)) && cleanText(filters.stockStatus || filters.stock || "all") === "all"));
   });
 }
 
@@ -1212,6 +1229,7 @@ function getInventoryProductDetail(rootDir, productId) {
     const childRows = db.prepare(`
       SELECT
         stock_skus.*,
+        ${SHOP_NAME},
         products.product_code,
         products.name AS product_name,
         COALESCE(SUM(

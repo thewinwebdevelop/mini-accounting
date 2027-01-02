@@ -64,6 +64,13 @@ test("cloud stock card returns running quantities for one SKU", () => {
   assert.equal(card.balance.quantityOnHand, 3);
 });
 
+test("the stock list filters Supabase SKUs by shop and hides a product with none of it", () => {
+  const two = [{ ...stockSkus[0], shopId: 1, shopName: "Khamika" }, { ...stockSkus[0], id: 3, sku: "SKU-3", shopId: null, shopName: "" }];
+  const found = (shop) => buildCloudInventoryStockGroups({ products, stockSkus: two, filters: { shop } }).flatMap((group) => group.children.map((sku) => sku.sku));
+  assert.deepEqual([found(""), found("1"), found("none")], [["SKU-2", "SKU-3"], ["SKU-2"], ["SKU-3"]]);
+  assert.equal(buildCloudInventoryStockGroups({ products, stockSkus: two, filters: { shop: "2" } }).length, 0);
+});
+
 test("stock screen resolves a previous model or colour code without changing the current code",()=>{
   for (const search of ["SH-DEMO-16","SH-DEMO-16-A"]) {
     const [group]=buildCloudInventoryStockGroups({

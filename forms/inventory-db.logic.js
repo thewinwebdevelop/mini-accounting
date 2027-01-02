@@ -2,8 +2,9 @@ const { mkdirSync } = require("node:fs");
 const path = require("node:path");
 const { DatabaseSync } = require("node:sqlite");
 
-const SCHEMA_VERSION = 9;
+const SCHEMA_VERSION = 10;
 const DEFAULT_PRODUCT_CATEGORIES = ["เสื้อ", "กระโปรง", "กางเกง", "เดรส", "เซต", "เครื่องประดับ"];
+const DEFAULT_SHOPS = ["Khamika", "Momay", "Mint"];
 
 function getInventoryDbPath(rootDir) {
   return path.join(rootDir, "data", "sweet-house.sqlite");
@@ -41,6 +42,17 @@ function ensureInventorySchema(db) {
     CREATE TABLE IF NOT EXISTS product_categories (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL UNIQUE,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'active',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      CHECK (status IN ('active', 'inactive'))
+    );
+
+    CREATE TABLE IF NOT EXISTS inventory_shops (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      name_key TEXT NOT NULL UNIQUE,
       sort_order INTEGER NOT NULL DEFAULT 0,
       status TEXT NOT NULL DEFAULT 'active',
       created_at TEXT NOT NULL,
@@ -337,6 +349,7 @@ function ensureInventorySchema(db) {
 
   addColumnIfMissing(db, "products", "image_path", "TEXT NOT NULL DEFAULT ''");
   addColumnIfMissing(db, "stock_skus", "image_path", "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing(db, "stock_skus", "shop_id", "INTEGER REFERENCES inventory_shops(id)");
   addColumnIfMissing(db, "platform_orders", "source", "TEXT NOT NULL DEFAULT 'manual'");
   addColumnIfMissing(db, "platform_orders", "shop_id", "TEXT NOT NULL DEFAULT ''");
   addColumnIfMissing(db, "platform_orders", "external_order_id", "TEXT NOT NULL DEFAULT ''");
@@ -370,6 +383,14 @@ function ensureInventorySchema(db) {
   `);
   DEFAULT_PRODUCT_CATEGORIES.forEach((name, index) => {
     insertCategory.run(name, (index + 1) * 10, timestamp, timestamp);
+  });
+  // The fixed ids match the cloud and keep a renamed shop from being added again.
+  const insertShop = db.prepare(`
+    INSERT OR IGNORE INTO inventory_shops (id, name, name_key, sort_order, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `);
+  DEFAULT_SHOPS.forEach((name, index) => {
+    insertShop.run(index + 1, name, name.toLowerCase(), (index + 1) * 10, timestamp, timestamp);
   });
 
   db.prepare(`

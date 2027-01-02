@@ -86,6 +86,7 @@ test("the next number is above every code, also products without colours, inacti
   assert.equal(more.nextProductCode,"SH-841");
   assert.deepEqual(more.unreadCodes,["OLD900"]);
   assert.deepEqual(more.categories,["เสื้อ"]);
+  assert.deepEqual(find([],{shops:[{name:"Mint"}]}).shops,["Mint"]);
 });
 
 test("a model number that does not exist is a question, never a new product",()=>{

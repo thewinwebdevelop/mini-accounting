@@ -356,7 +356,7 @@
     </details>
     <div>
       <h1 class="brand-title">ตั้งค่าหมวดสินค้า</h1>
-      <p class="brand-subtitle">กำหนดตัวเลือกหมวดสำหรับสินค้าแม่ในระบบสต๊อก</p>
+      <p class="brand-subtitle">กำหนดหมวดของสินค้าแม่ และร้านค้าของ child SKU</p>
     </div>
   </header>
 
@@ -409,6 +409,59 @@
               </tr>
             </thead>
             <tbody id="categoryRows"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="section-header">
+        <h2 class="section-title">ร้านค้า</h2>
+      </div>
+      <form class="section-body" id="shopForm">
+        <input id="shopRecordId" name="id" type="hidden">
+        <div class="grid">
+          <div class="field span-12">
+            <label for="shopName">ชื่อร้าน *</label>
+            <input id="shopName" name="name" required>
+          </div>
+          <div class="field span-6">
+            <label for="shopSortOrder">ลำดับ</label>
+            <input id="shopSortOrder" name="sortOrder" inputmode="numeric" placeholder="เช่น 10">
+          </div>
+          <div class="field span-6">
+            <label for="shopStatus">สถานะ</label>
+            <select id="shopStatus" name="status" data-searchable>
+              <option value="active">ใช้งาน</option>
+              <option value="inactive">ปิดใช้</option>
+            </select>
+          </div>
+        </div>
+        <div class="actions">
+          <button class="button primary" type="submit" id="shopSubmitLabel">บันทึกร้าน</button>
+          <button class="button secondary" type="button" id="cancelShopEdit">ยกเลิกแก้ไข</button>
+        </div>
+        <div class="status-box" id="shopStatusBox"></div>
+      </form>
+    </section>
+
+    <section class="section">
+      <div class="section-header">
+        <h2 class="section-title">รายการร้านค้า</h2>
+        <button class="button secondary" type="button" id="refreshShops">รีเฟรช</button>
+      </div>
+      <div class="section-body">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>ชื่อร้าน</th>
+                <th class="number">ลำดับ</th>
+                <th>สถานะ</th>
+                <th>จัดการ</th>
+              </tr>
+            </thead>
+            <tbody id="shopRows"></tbody>
           </table>
         </div>
       </div>

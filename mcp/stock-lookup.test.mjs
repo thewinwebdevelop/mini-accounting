@@ -27,6 +27,7 @@ test("the lookup tools read live codes and vendors and change nothing",{timeout:
   assert.equal(found.items[0].colours[1].newSku,"SH-9019-ดำ");
   assert.equal(found.nextProductCode,"SH-9020");
   assert.ok(found.categories.includes(category));
+  assert.deepEqual(found.shops,["Khamika","Momay","Mint"]);
   const shop = await call("expense_find_stock_vendor",{names:["ทดสอบ"]});
   assert.equal(JSON.parse(shop.text).decision,"confirm_in_table");
   assert.ok(!shop.text.includes("54321"));
@@ -56,6 +57,10 @@ test("register confirmed product, add colour and enroll companies with evidence"
   await refused(/ซ้ำ/,"propose_stock",{entry:{...entry,productId,colours:[{color:"สีA",cost:"1"}]}});
   await commit({...entry,productId,colours:[{color:"B",cost:"11"}]});
   assert.equal(inventory.listStockSkus(f.root).length,2);
+  // The shop is optional, matched by name, and never guessed.
+  await refused(/ไม่พบร้าน/,"propose_stock",{entry:{...entry,productId,colours:[{color:"C",cost:"1",shop:"Nobody"}]}});
+  await commit({...entry,productId,colours:[{color:"C",cost:"1",shop:"mint"},{color:"D",cost:"1"}]});
+  assert.deepEqual(inventory.listStockSkus(f.root).map(s=>[s.color,s.shopName]).sort(),[["A",""],["B",""],["C","Mint"],["D",""]]);
   const {shopId}=await commit({kind:"vendor",name:"First",shopName:"Group",accounts:[{holder:"Example",number:"00000123",bank:"Test",chatRef:"chat-1"}]});
   await commit({kind:"vendor",name:"Second",shopId});
   const result=await ok("find_stock_vendor",{names:["First","Second","Example"]});

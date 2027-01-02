@@ -19,7 +19,7 @@ const routes = [
   "assistant-invoice-imports", "line-intakes", "line-workflow-batches",
   "consignment-costs", "platform-orders", "google-drive/status", "google-drive/config",
   "shopee/connection", "shopee/sync", "shopee/custom-labels", "shopee/shipment-batches",
-  "shopee/shipping-document-jobs", "inventory/categories", "inventory/products",
+  "shopee/shipping-document-jobs", "inventory/categories", "inventory/shops", "inventory/products",
   "inventory/stock-skus", "inventory/sale-skus", "inventory/images", "inventory/purchase-in",
   "inventory/balances", "inventory/dashboard", "inventory/stock-in-report",
   "inventory/stock-list", "inventory/stock-card", "inventory/current-stock-pdf",

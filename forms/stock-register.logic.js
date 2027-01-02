@@ -1,12 +1,13 @@
 "use strict";
 const {createHash}=require("node:crypto");
 const {catalogue,parseCode,codeOf,colourKey,ALWAYS_ASK}=require("./stock-lookup.logic.js");
+const {shopKey}=require("./inventory-shops.logic.js");
 const {assertPermission,ACTIONS}=require("./authorization.logic.js");
 const fail=message=>{throw Object.assign(new Error(message),{statusCode:409})};
 const field=value=>typeof value==="string" && value.trim() && value.length<=200 ? value.trim().normalize("NFC") : fail("ตรวจชื่อและข้อมูลในตาราง");
 const digest=value=>createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
-function modelPlan(data,products,stockSkus,categories){
+function modelPlan(data,products,stockSkus,categories,shops=[]){
   const stock=catalogue({products,stockSkus});
   const parent=data.productId && stock.models.find(p=>p.productId===data.productId && p.active);
   if(data.productId && !parent || !parent && stock.unreadCodes.length) fail("ตรวจรหัสรุ่นแม่ก่อน");
@@ -22,7 +23,10 @@ function modelPlan(data,products,stockSkus,categories){
     if(!key || used.has(key) || stock.codes.has((code+"-"+color).toLowerCase())) fail("สีซ้ำกับรหัสเดิม");
     if(!/^\d{1,10}(\.\d{1,2})?$/.test(c.cost)||Number(c.cost)<=0) fail("ตรวจต้นทุน");
     used.add(key);
-    return {color,cost:Number(c.cost).toFixed(2),key,sku:code+"-"+color};
+    // Without a shop the SKU is saved as not chosen yet. It is never guessed from the code or the seller.
+    const shop=c.shop===undefined?null:shops.find(s=>s.status==="active" && shopKey(s.name)===shopKey(field(c.shop)))||
+      fail(`ไม่พบร้าน "${c.shop}" ใช้ชื่อร้านจาก shops หรือให้เจ้าของเพิ่มร้านบนหน้าตั้งค่าก่อน`);
+    return {color,cost:Number(c.cost).toFixed(2),key,sku:code+"-"+color,...(shop&&{shop:shop.name,shopId:String(shop.id)})};
   });
   return {kind:"model",...(parent&&{productId:parent.productId,parent:parent.productCode}),code,name:parent?.name||field(data.name),category,colours};
 }
@@ -47,7 +51,7 @@ async function registerStock({body,stock,approver}){
   if(!approver) fail("ต้องเปิดสิทธิ์อนุมัติ");
   assertPermission(approver,ACTIONS.STOCK_RECEIVE);
   const data=body.entry;
-  const plan=data?.kind==="model"?modelPlan(data,await stock.products(),await stock.stockSkus(),await stock.categories()):
+  const plan=data?.kind==="model"?modelPlan(data,await stock.products(),await stock.stockSkus(),await stock.categories(),await stock.shops()):
     data?.kind==="vendor"?vendorPlan(data,await stock.vendors()):fail("ตรวจชนิดรายการ");
   const token=digest(plan);
   const table=plan.accounts?{...plan,accounts:plan.accounts.map(({bank,number,holder})=>({bank,last4:number.slice(-4),holder}))}:plan;
@@ -62,9 +66,9 @@ function insertModel(root,plan){
     try{
       const products=db.prepare("select id,product_code productCode,name,category,status from products").all();
       const skus=db.prepare("select id,product_id productId,sku,color,status from stock_skus").all();
-      if(digest(modelPlan(plan,products,skus,db.prepare("select * from product_categories").all()))!==digest(plan)) fail("ตารางเปลี่ยน");
+      if(digest(modelPlan(plan,products,skus,db.prepare("select * from product_categories").all(),db.prepare("select * from inventory_shops").all()))!==digest(plan)) fail("ตารางเปลี่ยน");
       const id=plan.productId||db.prepare("insert into products(product_code,name,category,created_at,updated_at) values(?,?,?,?,?)").run(plan.code,plan.name,plan.category,now,now).lastInsertRowid;
-      for(const c of plan.colours) db.prepare("insert into stock_skus(product_id,sku,color,default_unit_cost,created_at,updated_at) values(?,?,?,?,?,?)").run(id,c.sku,c.color,c.cost,now,now);
+      for(const c of plan.colours) db.prepare("insert into stock_skus(product_id,sku,color,default_unit_cost,shop_id,created_at,updated_at) values(?,?,?,?,?,?,?)").run(id,c.sku,c.color,c.cost,c.shopId?Number(c.shopId):null,now,now);
       db.exec("COMMIT");
       return {productId:String(id)};
     }catch(e){db.exec("ROLLBACK");throw e}

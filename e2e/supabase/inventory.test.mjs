@@ -46,6 +46,8 @@ test('inventory movements, reservations, bundles, image metadata and reports per
       productCode: tag, name: `duplicate ${runtime.runId}`, category: category.name,
     } }), /รหัสสินค้าแม่นี้มีอยู่แล้ว/);
 
+    // Tracked before the SKU, because cleanup runs backwards and the SKU points at the shop.
+    runtime.track('inventory_shops', 'name', `Shop ${runtime.runId}`);
     stockSku = (await app.request('/api/inventory/stock-skus', { method: 'POST', body: {
       productId: product.id, sku: tag, defaultUnitCost: 2,
     } })).stockSku;
@@ -53,6 +55,16 @@ test('inventory movements, reservations, bundles, image metadata and reports per
     await assert.rejects(app.request('/api/inventory/stock-skus', { method: 'POST', body: {
       productId: product.id, sku: tag, defaultUnitCost: 2,
     } }), /SKU นี้มีอยู่แล้ว/);
+
+    assert.deepEqual([stockSku.shopId, stockSku.shopName], [null, '']);
+    const shop = (await app.request('/api/inventory/shops', { method: 'POST', body: { name: `Shop ${runtime.runId}` } })).shop;
+    await assert.rejects(app.request('/api/inventory/shops', { method: 'POST', body: { name: ` SHOP  ${runtime.runId}` } }), /ร้านนี้มีอยู่แล้ว/);
+    assert.equal((await app.request('/api/inventory/stock-sku-shops', { method: 'PUT', body: { stockSkuIds: [stockSku.id], shopId: shop.id } })).updated, 1);
+    await assert.rejects(app.request('/api/inventory/stock-sku-shops', { method: 'PUT', body: { stockSkuIds: [stockSku.id, 999999999], shopId: 1 } }), /ไม่พบ/);
+    // Saving another field without the shop keeps it, and so does a release that does not know shops.
+    await app.request(`/api/inventory/stock-skus/${stockSku.id}`, { method: 'PUT', body: { productId: product.id, sku: tag, defaultUnitCost: 2, status: 'active' } });
+    const shopGroups = (await app.request(`/api/inventory/stock-list?shop=${shop.id}`)).groups;
+    assert.deepEqual(shopGroups.flatMap(group => group.children.map(item => [item.sku, item.shopName])), [[tag, shop.name]]);
 
     const imageForm = new FormData();
     imageForm.set('image', new Blob([Buffer.from('tiny inventory e2e image')], { type: 'image/png' }), 'inventory.png');
@@ -75,6 +87,7 @@ test('inventory movements, reservations, bundles, image metadata and reports per
       method: 'PUT', body: { productId: product.id, sku: tag, defaultUnitCost: 2, status: 'active' },
     })).stockSku;
     assert.equal(reactivatedSku.status, 'active');
+    assert.equal(reactivatedSku.shopName, shop.name, 'an image upload and edits without the shop keep it');
 
     const edited = (await app.request(`/api/inventory/products/${product.id}`, {
       method: 'PUT', body: { productCode: tag, name: `Edited ${runtime.runId}`, category: category.name },
