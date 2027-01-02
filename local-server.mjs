@@ -433,6 +433,15 @@ const lineWorkflow = createLineWorkflowController({
     syncSheets: syncTransactionSheets, syncDrive: syncTransactionDrive, authorizeApproval, signing: documentSigning }),
 });
 
+// What a stock purchase through the MCP is checked against. Inactive rows count too: their codes stay taken.
+const assistantStock = {
+  products:()=>inventoryDataAdapter.read("listProducts",{search:""}),
+  stockSkus:()=>inventoryDataAdapter.read("listStockSkus",{search:""}),
+  categories:async()=>inventoryCloudRepository ? inventoryCloudRepository.listProductCategories() : listProductCategories(rootDir),
+  vendors:async()=>cloudVendorRepository ? mapCloudVendors(await cloudVendorRepository.listVendors(""),{includeInactive:true})
+    : listVendors(rootDir,{includeInactive:true}),
+};
+
 // Web documents a new expense may repeat.
 async function listExpenseDocuments() {
   if (!cloudRun) return listDocumentPayloads(rootDir, Object.keys(WEB_KINDS));
@@ -4879,6 +4888,7 @@ const server = createServer(async (request, response) => {
         }
         return expenseAssistant({actor,approver,body,workflow:lineWorkflow,signing:documentSigning,
         sets:runtimeEnv.EXPENSE_SETS === "1",...(docsTeam && {team:"docs"}),
+        ...(runtimeEnv.EXPENSE_MCP_STOCK === "1" && {stock:assistantStock}),
         templates:listRuntimeWorkflowTemplates,profile:()=>cloudRun ? getLineConfirmationProfile({auth:actor}) : null});
       };
       const result = await (cloudRun && SET_ACTIONS.includes(body?.action) ? oneSetAtATime(act) : act());

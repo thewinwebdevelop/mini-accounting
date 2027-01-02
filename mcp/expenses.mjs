@@ -233,6 +233,16 @@ const changes=z.object({title:z.string(),businessPurpose:z.string(),payeeName:z.
 if (sets) register("expense_set_round","set_round","Read a whole monthly round in one call: every set of an accounting month with its status, net payment, payee account, Ref ID, transfer date and problemBills, and unpaidAtMonthEnd, which lists the sets of that month or earlier that were not transferred by its last day, even when read later. complete=false means something could not be read: name what is in missing, never present incompleteTotal as the total of the round. total includes drafts; totalsByStatus splits it into draft, waiting_approval, waiting_transfer (approved, to be transferred) and paid, plus rejected and waiting_decision when there are any: tell the owner to transfer only the waiting_transfer amount. Account numbers are for the payee and for who prepares or approves the request; never copy them to other chats or files. Only sets made here; bills claimed one by one are not in it. Read-only.",{
   accountingMonth:z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/)
 },true);
+if (process.env.SWEET_HOUSE_MCP_STOCK === "1") {
+  register("expense_find_stock_sku","stock_find","Find the product codes a stock purchase list means, before anything is created. Send the whole list in one call: model when the owner wrote a number or code (815, SH-815), otherwise name. decision=use means exactly this active code exists; every other answer is a question for the owner, so show question and options and wait. Model 778 is always a question. nextProductCode is the code for a new product: highest number of every code plus one. If unreadCodes is not empty, show it to the owner before using that number. Propose a category from categories for a new product. With an empty items list only the next number and categories are returned. Names that are close are suggestions: search again with other words when similar is empty. Read-only.",{
+    items:z.array(z.object({model:z.string().min(1).optional(),name:z.string().min(1).optional(),colours:z.array(z.string().min(1)).max(50).optional()}).strict()
+      .refine(i=>i.model || i.name,"model or name is required")).max(50),
+    limit:z.number().int().min(1).max(20).optional()
+  },true);
+  register("expense_find_stock_vendor","stock_vendors","Find the vendor of a stock purchase from every name you have: on the bill, on the slip, and the full shop name behind a nickname the owner confirmed earlier. Optionally its tax id or account number. decision=confirm_in_table means every name belongs to one vendor: put it in the table for the owner to confirm. decision=ask means show the vendors in lookups, or allVendors, and let the owner choose. Never choose. Only the last 4 digits of stored accounts are returned. Read-only.",{
+    names:z.array(z.string().min(1)).max(10),taxId:z.string().optional(),accountNo:z.string().optional()
+  },true);
+}
 if (process.env.SWEET_HOUSE_MCP_WRITE === "1") {
   const fields=z.object({documentNo:z.string().min(1),vendorName:z.string().min(1),taxId:z.string().optional(),
     expenseDate:z.string().date(),accountingMonth:z.string().regex(/^\d{4}-\d{2}$/),description:z.string(),
