@@ -54,6 +54,7 @@ async function setupWorkflowDocumentPrefillSandbox(prefillResponse, options = {}
 
   const context = vm.createContext({
     window,
+    AbortController,
     document: fakeDocument,
     location: { search: search ?? `?documentKind=${documentKind}&transactionNo=TXN-2026-09-0001&workflowStepId=step-1` },
     URLSearchParams,
@@ -138,6 +139,7 @@ async function setupWorkflowDocumentLifecycleSandbox({
   };
   const context = vm.createContext({
     window,
+    AbortController,
     document: fakeDocument,
     location: { search: search ?? `?documentKind=${documentKind}&documentNo=${documentNo}` },
     URLSearchParams,

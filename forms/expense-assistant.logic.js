@@ -4,7 +4,7 @@ const {buildReviewedWorkflowContext,validateReviewedWorkflowContext,evidenceIdsF
 const {getDocumentTypeDefinition} = require("./workflow.logic.js");
 const {paysRequester} = require("./expense-step.logic.js");
 const {EVIDENCE_LABELS,getEvidenceRef} = require("./expense-request.logic.js");
-const {isSet,isCompleteDocsTemplate,cleanInfo,setSummary,LOCKED,REF_ID} = require("./expense-set.logic.js");
+const {isSet,isCompleteDocsTemplate,cleanInfo,setSummary,LOCKED,REF_ID,slipRef} = require("./expense-set.logic.js");
 const {invoiceRecord,findDuplicates,describe} = require("./expense-duplicates.logic.js");
 const {ACTIONS,assertDocumentAccess} = require("./authorization.logic.js");
 
@@ -12,7 +12,7 @@ const expenseTemplate = t => /^(director|outsource)_expense_(cash|transfer)$/.te
   t.documentSteps?.[0]?.documentKind === "expense_request" &&
   t.documentSteps.every(s => s.receiptType !== "stock_purchase" &&
     ["expense_request","payment_voucher","substitute_receipt","cash_spend_declaration","payee_acknowledgement"].includes(s.documentKind));
-function reject(statusCode,message) { throw Object.assign(new Error(message),{statusCode}); }
+function reject(statusCode,message,code) { throw Object.assign(new Error(message),{statusCode,...(code && {code})}); }
 
 // What the owner sees before choosing a workflow. The inputs are the ones import
 // and the first draft refuse to go without; later steps reuse them.
@@ -75,6 +75,9 @@ const NEXT_MESSAGE = {
   prepare_step:"เตรียมเอกสารขั้นปัจจุบัน แล้วส่ง PDF ให้เจ้าของตรวจ",
   revise_step:"เอกสารขั้นปัจจุบันไม่ได้รับอนุมัติ แก้เอกสารเดิมแล้วส่ง PDF ใหม่ให้เจ้าของตรวจ",
   ask_owner_approval:"ส่ง PDF ให้เจ้าของตรวจและรอคำอนุมัติก่อนทำต่อ",
+  prepare_set:"เตรียมเอกสารทั้งชุดด้วย expense_prepare_step แล้วส่ง PDF ทุกใบให้เจ้าของตรวจพร้อมกัน",
+  close_set:"อนุมัติครบทั้งชุดแล้ว โอนเงินให้ผู้ขอเบิกโดยใส่ Ref ID ในบันทึกช่วยจำ แล้วปิดชุดด้วยสลิปผ่าน expense_set_close",
+  ask_owner_decision:"สลิปที่บันทึกไว้มีข้อมูลไม่ตรงกับใบเบิก ยังไม่ปิดชุด แสดง slip.mismatches ให้เจ้าของตัดสิน",
   complete_workflow:"ครบทุกขั้นแล้ว ปิด Workflow ได้เลยโดยไม่ต้องถามซ้ำ",
   ask_sync:"ถามเจ้าของว่าต้องการซิงก์ Google Sheet และ Google Drive หรือไม่ แล้วเรียกเฉพาะรายการที่เจ้าของตอบว่าต้องการ",
   open_web:"รายการนี้ดำเนินการต่อบนหน้าเว็บ",
@@ -86,6 +89,16 @@ const NEXT_MESSAGE = {
 const SET_ACTIONS = ["set_create","set_update","set_save_bill","set_remove","set_move","set_status","set_duplicate","set_create_draft"];
 const STEP_ACTIONS = ["prepare","pdf"];
 const OWNER_ACTIONS = ["review","approve","revise","complete","sync_sheet","sync_drive"];
+// These decide about a whole monthly set. Like the owner's actions they need the switch and
+// a role that may approve.
+const SET_DECISIONS = ["set_approve","set_pull_back","set_close","set_discard_slip"];
+// The document team prepares and corrects drafts. The rest is for accounting and the owner,
+// whatever the team's own program offers.
+const NOT_FOR_DOCS_TEAM = ["approve","revise","complete","sync_sheet","sync_drive","set_duplicate",...SET_DECISIONS];
+const SET_MESSAGE = {
+  revise_step:"มีเอกสารในชุดที่ไม่ได้รับอนุมัติ แก้เอกสารเดิมด้วย expense_revise_step ถ้าต้องแก้บิลให้ดึงกลับด้วย expense_set_pull_back แล้วส่ง PDF ทั้งชุดใหม่",
+  ask_owner_approval:"ส่ง PDF ทุกใบของชุดให้เจ้าของตรวจพร้อมกัน แล้วรออนุมัติครั้งเดียวด้วย expense_set_approve"
+};
 const TOKEN = /^[a-f0-9]{64}$/;
 
 // The next step has no document yet and no file was assigned to it. Its evidence, such as
@@ -98,7 +111,7 @@ const noEvidenceMessage = ({step,label,documentKind}) => `ขั้น ${step} $
 async function statusView({view,workflow,actor}) {
   const flow = await workflow.native(actor).workflowStatus({batch:view.batch});
   if (!flow) return {nextAction:"review_import",nextStep:"ตรวจข้อมูลบิลกับเจ้าของ แล้วสร้างร่างแรก"};
-  return {...flow,nextStep:awaitsEvidence(view.batch,flow) ? noEvidenceMessage(flow.currentStep) : NEXT_MESSAGE[flow.nextAction]};
+  return {...flow,nextStep:awaitsEvidence(view.batch,flow) ? noEvidenceMessage(flow.currentStep) : isSet(view.batch) && SET_MESSAGE[flow.nextAction] || NEXT_MESSAGE[flow.nextAction]};
 }
 
 // Preparing uses the restricted actor. Decisions use the real account, so its
@@ -110,13 +123,65 @@ async function stepAction({actor,approver,body,view,workflow}) {
   if (documentNo !== undefined && (typeof documentNo !== "string" || !documentNo)) reject(400,"ระบุเลขที่เอกสาร");
   const worker = workflow.native(actor);
   const owner = approver && workflow.native(approver);
-  const answer = async data => ({batchId:batch.id,evidenceByStep:evidenceByStep(view),...data,...(await statusView({view,workflow,actor})),workflowUrl:view.workflowUrl});
+  const slipOf = value => (({slip}) => slip && {slip})(setSummary(value));
+  const answer = async data => {
+    // A set's slip and documents may have changed since it was read.
+    const now = isSet(batch) ? workflow.sets.view(await workflow.store.get(batch.id)) : view;
+    return {batchId:batch.id,evidenceByStep:evidenceByStep(now),...(isSet(batch) && slipOf(now.batch)),...data,...(await statusView({view:now,workflow,actor})),workflowUrl:view.workflowUrl};
+  };
+  // Every document of the set with the one token that approves them together.
+  const setReview = () => (owner || worker).reviewSet({batch});
   // Whether the account may approve is only known when the switch is on.
   const reviewed = doc => (owner || worker).reviewDocument({batch,documentNo:doc.documentNo});
 
   if (action === "pdf") {
     if (!documentNo || typeof body.fileName !== "string" || !TOKEN.test(body.sha256)) reject(400,"ระบุ PDF ที่ต้องการ");
     return worker.readDocumentPdf({batch,documentNo,fileName:body.fileName,sha256:body.sha256,offset:body.offset});
+  }
+  if (SET_DECISIONS.includes(action)) {
+    if (!batch.transactionNo) reject(409,"ชุดนี้ยังไม่ได้สร้างร่าง");
+    const reason = typeof body.reason === "string" ? body.reason.trim() : "";
+    if (action === "set_approve") {
+      if (body.confirmApproval !== true || !TOKEN.test(body.setReviewToken) || typeof body.netPayment !== "string")
+        reject(400,"ต้องส่ง PDF ทุกใบของชุดให้เจ้าของตรวจและได้รับคำยืนยันก่อนอนุมัติ");
+      return answer({approved:await owner.approveSet({batch,setReviewToken:body.setReviewToken,netPayment:body.netPayment})});
+    }
+    if (action === "set_pull_back") {
+      if (!reason || reason.length > 1000) reject(400,"ระบุเหตุผลที่ดึงกลับ");
+      if (body.confirmNotTransferred !== true) reject(400,"ยืนยันก่อนว่ายังไม่ได้โอนเงินของชุดนี้");
+      return answer({pulledBack:await owner.pullBackSet({batch,reason})});
+    }
+    if (action === "set_discard_slip") {
+      if (!reason || reason.length > 1000 || body.confirmOwnerDecision !== true) reject(400,"ต้องให้เจ้าของดูสลิปและตัดสินก่อน แล้วระบุเหตุผล");
+      return answer(await owner.discardSlip({batch,reason}));
+    }
+    const {ownerDecision:decision,files} = body;
+    if (decision !== undefined && (decision?.confirmOwnerDecision !== true || typeof decision.reason !== "string" || !decision.reason.trim() || decision.reason.length > 500))
+      reject(400,"ต้องให้เจ้าของดูข้อมูลที่ไม่ตรงและตัดสินก่อน แล้วระบุเหตุผล");
+    if (!Array.isArray(files) || files.length !== 1 || typeof files[0]?.dataBase64 !== "string") reject(400,"แนบสลิปครั้งละ 1 ไฟล์");
+    for (const [name,label] of [["payeeName","ชื่อผู้รับเงินในสลิป"],["amount","ยอดโอน"],["transferDate","วันที่โอน"],["bankReference","เลขอ้างอิงของธนาคารในสลิป"]])
+      if (typeof body[name] !== "string" || !body[name].trim() || body[name].length > 200) reject(400,`ระบุ${label}`);
+    const closed = await owner.closeSet({batch,webSlips:await workflow.webSlips(),...(decision && {acceptance:{reason:decision.reason.trim()}}),
+      slip:{refId:slipRef(body.refId),payeeName:body.payeeName.trim(),amount:body.amount,date:body.transferDate,reference:body.bankReference.trim(),
+        name:typeof files[0].name === "string" ? files[0].name : "",bytes:Buffer.from(files[0].dataBase64,"base64")}});
+    if (!closed.closed) return answer(closed);
+    try {
+      // Some workflows still have a step after the voucher.
+      const flow = await worker.workflowStatus({batch});
+      if (flow.nextAction === "complete_workflow") await owner.completeWorkflow({batch});
+    } catch (error) {
+      closed.continueError = error.statusCode ? error.message : "ปิดใบสำคัญจ่ายแล้ว แต่ปิด Workflow ไม่สำเร็จ อ่านสถานะแล้วทำต่อ";
+    }
+    return answer(closed);
+  }
+  if (action === "prepare" && isSet(batch)) {
+    if (!batch.transactionNo) reject(409,"ชุดนี้ยังไม่ได้สร้างร่าง ให้ใช้ expense_set_create_draft ก่อน");
+    const flow = await worker.workflowStatus({batch});
+    if (!flow.steps.some(s=>s.documentKind === "payment_voucher" && s.completed)) {
+      if (body.changes) reject(400,"เอกสารของชุดหลายบิลมาจากบิล แก้ที่บิลหรือข้อมูลชุดก่อนเตรียม ถ้าเตรียมแล้วให้แก้ใบนั้นด้วย expense_revise_step");
+      await worker.prepareSet({batch});
+      return answer(await setReview());
+    }
   }
   if (action === "prepare") {
     const doc = await worker.prepareStep({batch,changes:body.changes});
@@ -126,7 +191,17 @@ async function stepAction({actor,approver,body,view,workflow}) {
   if (action === "revise") {
     if (!documentNo || !TOKEN.test(reviewToken) || typeof body.reason !== "string" || !body.reason.trim() || body.reason.length > 1000)
       reject(400,"ระบุเอกสาร เหตุผล และข้อมูลที่เจ้าของให้แก้");
-    return answer({document:await owner.reviseStep({batch,documentNo,reviewToken,reason:body.reason.trim(),changes:body.changes})});
+    const document = await owner.reviseStep({batch,documentNo,reviewToken,reason:body.reason.trim(),changes:body.changes});
+    if (!isSet(batch)) return answer({document});
+    const flow = await worker.workflowStatus({batch});
+    if (flow.steps.some(s=>s.documentKind === "payment_voucher" && s.completed)) return answer({document});
+    // The documents after it may repeat what was just changed.
+    try {
+      await worker.prepareSet({batch});
+    } catch (error) {
+      return answer({document,continueError:error.statusCode ? error.message : "แก้เอกสารแล้ว แต่เตรียมเอกสารที่เหลือไม่สำเร็จ อ่านสถานะแล้วทำต่อ"});
+    }
+    return answer(await setReview());
   }
   if (action === "approve") {
     if (body.confirmApproval !== true || !documentNo || !TOKEN.test(reviewToken) || typeof body.netPayment !== "string")
@@ -253,8 +328,23 @@ async function setAction({actor,approver,body,workflow,list,canRead,signing}) {
   return answer(await sets.start({id,actor,expectedRevision:body.revision}));
 }
 
-async function expenseAssistant({actor,body,workflow,templates,profile,approver,sets=false,signing}) {
+async function expenseAssistant({actor,body,workflow,templates,profile,approver,sets=false,signing,team}) {
   const {action} = body;
+  if (team === "docs" && (NOT_FOR_DOCS_TEAM.includes(action) || body.duplicateDecision !== undefined))
+    reject(403,"ทีมเอกสารเตรียมและแก้ร่างได้เท่านั้น การอนุมัติ ตีกลับ ดึงกลับ ปิดงาน และลง Google Sheet/Drive เป็นของทีมบัญชีหรือเจ้าของ ให้ส่งร่างให้ทีมบัญชีตรวจ","DOCS_TEAM_DENIED");
+  if (action === "set_close" && sets && approver && body.batchId === undefined) {
+    // Without its Ref ID nobody knows which set the slip pays, so nothing is closed or kept.
+    const refId = slipRef(body.refId);
+    if (!refId) reject(400,"สลิปไม่มี Ref ID ของชุด จึงยังไม่ปิดงาน ตรวจสลิปหรือระบุ batchId เพื่อให้เจ้าของตัดสิน","SLIP_WITHOUT_REF");
+    let found;
+    try {
+      found = await workflow.store.findSetByRef({refId,actor});
+    } catch (error) {
+      if (![403,404].includes(error.statusCode)) throw error;
+      reject(404,`ไม่พบชุด ${refId} จึงยังไม่ปิดงาน ตรวจ Ref ID ในสลิปอีกครั้ง`,"SLIP_WITHOUT_SET");
+    }
+    body = {...body,batchId:found.id};
+  }
   // A set can be named by the Ref ID that is printed on its documents and bank slip.
   const byRef = sets && REF_ID.test(body.batchId || "");
   const id = byRef ? (await workflow.store.findSetByRef({refId:body.batchId,actor})).id : body.batchId;
@@ -336,7 +426,7 @@ async function expenseAssistant({actor,body,workflow,templates,profile,approver,
     });
     return {...summary(view),...(restartedFrom && {restartedFrom})};
   }
-  const deciding = OWNER_ACTIONS.includes(action);
+  const deciding = OWNER_ACTIONS.includes(action) || sets && SET_DECISIONS.includes(action);
   if (!["status","draft","evidence","packet",...STEP_ACTIONS].includes(action) && !deciding || !ID.test(id)) reject(400,"คำสั่งไม่ถูกต้อง");
   if (deciding && !approver) reject(404,"ระบบยังไม่ได้เปิดการอนุมัติเอกสารผ่าน MCP");
   const owned = b => b.source === "assistant" && b.ownerUserId === actor.userId && allowed(b.templateSnapshot);
@@ -366,6 +456,7 @@ async function expenseAssistant({actor,body,workflow,templates,profile,approver,
     }
     return stepAction({actor,approver,body,view:workflow.sets.view(batch),workflow});
   }
+  if (SET_DECISIONS.includes(action)) reject(409,"รายการนี้ไม่ใช่ชุดหลายบิล ให้ใช้คำสั่งของบิลเดี่ยว");
   const view = await lookup(id);
   const b = view.batch;
   if (!owned(b)) reject(403,"ไม่มีสิทธิ์");

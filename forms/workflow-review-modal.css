@@ -33,6 +33,8 @@
 .workflow-review-field { padding: 8px 10px; background: #f5f7fa; border-radius: 7px; }
 .workflow-review-field dt { color: #66788a; font-size: 11px; font-weight: 800; }
 .workflow-review-field dd { margin: 2px 0 0; overflow-wrap: anywhere; font-weight: 700; }
+.workflow-review-warning { padding: 10px 12px; color: #7a4100; background: #fff4db; border: 1px solid #f0b429; border-radius: 7px; }
+.workflow-review-warning p { margin: 0 0 4px; font-weight: 700; }
 .workflow-review-section { display: grid; gap: 7px; }
 .workflow-review-section p { margin: 0; color: #66788a; }
 .workflow-review-lines,

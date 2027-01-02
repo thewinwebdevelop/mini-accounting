@@ -89,6 +89,21 @@ test("a monthly set waits for what is missing, any other document is sent with a
   assert.equal((await broken({ ...request, inSet: false })).warnings.length, 1);
 });
 
+test("a document of a monthly set says when nobody is set to approve it, and never stops for that", async () => {
+  const base = { signerFor: async () => ({ userId: "a", name: "x", position: "y" }), accountOf: async () => ({ accountName: "Owner", last4: "1234" }) };
+  const warnings = async (hasApprover, payload, documentKind = "expense_request", inSet = false) =>
+    (await createDocumentSigning({ ...base, hasApprover })({ documentKind, payload: { ownerUserId: "u", requesterName: "Owner", ...payload }, inSet })).warnings;
+  const none = async () => false;
+  for (const kind of ["expense_request", "payment_voucher", "substitute_receipt"]) for (const payload of [{ expenseSet: { setId: "s" } }, { setRef: { refId: "EXP" } }]) for (const inSet of [true, false]) {
+    const found = await warnings(none, payload, kind, inSet);
+    assert.equal(found.length, 1, kind);
+    assert.match(found[0], /ยังไม่ได้ตั้งผู้อนุมัติ.*ช่องผู้อนุมัติใน PDF จะว่าง.*company-settings/);
+  }
+  assert.deepEqual(await warnings(none, {}), []);
+  assert.deepEqual(await warnings(async kind => kind === "payment_voucher", { setRef: {} }, "payment_voucher"), []);
+  assert.match((await warnings(async () => { throw new Error("offline"); }, { setRef: {} })).join(), /ตรวจไม่ได้/);
+});
+
 test("the date of an older document comes from its history", () => {
   const history = [{ toStatus: "submitted", changedAt: "1" }, { toStatus: "draft", changedAt: "2" }, { toStatus: "pending_approval", changedAt: "3" }, { toStatus: "approved", changedAt: "4" }];
   assert.equal(lastSubmittedAt({ statusHistory: history }), "3");

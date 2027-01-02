@@ -10,7 +10,7 @@ const ENDPOINTS = {
     ["GET", "/rest/v1/e2e_reservations", "none"], ["POST", "/rest/v1/e2e_reservations", "none"],
     ["GET", "/rest/v1/integration_credentials", "drive-credentials"],
     ["GET", "/rest/v1/app_users", "app-users"], ["POST", "/rest/v1/app_users", "app-users"],
-    ["POST", "/rest/v1/rpc/allocate_workflow_transaction_number", "none"], ["POST", "/rest/v1/rpc/allocate_accounting_document_number", "none"], ["POST", "/rest/v1/rpc/compare_and_swap_document", "none"], ["POST", "/rest/v1/rpc/commit_document_file_manifest", "none"], ["POST", "/rest/v1/documents", "on_conflict=source_key"], ["GET", "/rest/v1/documents", "query"],
+    ["POST", "/rest/v1/rpc/allocate_workflow_transaction_number", "none"], ["POST", "/rest/v1/rpc/allocate_accounting_document_number", "none"], ["POST", "/rest/v1/rpc/compare_and_swap_document", "none"], ["POST", "/rest/v1/rpc/compare_and_swap_documents", "none"], ["POST", "/rest/v1/rpc/commit_document_file_manifest", "none"], ["POST", "/rest/v1/documents", "on_conflict=source_key"], ["GET", "/rest/v1/documents", "query"],
     ["POST", "/rest/v1/document_files", "on_conflict=source_key"], ["GET", "/rest/v1/document_files", "query"], ["POST", "/rest/v1/storage_migration_records", "migration-conflict"], ["GET", "/rest/v1/storage_migration_records", "query"],
     ["GET", "/rest/v1/app_user_profiles", "query"], ["GET", "/rest/v1/company_positions", "query"],
     ["GET", "/rest/v1/document_approver_revisions", "query"], ["POST", "/rest/v1/document_approver_revisions", "on_conflict=seq"], ["POST", "/rest/v1/rpc/add_company_position", "none"],
@@ -87,6 +87,7 @@ function validBody(provider, method, pathname, body, endpoint, headers = {}) {
   if (provider === "supabase" && pathname.endsWith("allocate_workflow_transaction_number")) return exactKeys(value, ["p_accounting_month", "p_request_key"], ["p_accounting_month", "p_request_key"]);
   if (provider === "supabase" && pathname.endsWith("allocate_accounting_document_number")) return exactKeys(value, ["p_document_kind", "p_accounting_month", "p_request_key", "p_allocate"], ["p_document_kind", "p_accounting_month", "p_request_key", "p_allocate"]);
   if (provider === "supabase" && pathname.endsWith("compare_and_swap_document")) return exactKeys(value, ["p_source_key", "p_expected_source_hash", "p_record"], ["p_source_key", "p_expected_source_hash", "p_record"]);
+  if (provider === "supabase" && pathname.endsWith("compare_and_swap_documents")) { const keys = ["source_key", "expected_source_hash", "record", "files"]; return exactKeys(value, ["p_changes"], ["p_changes"]) && Array.isArray(value.p_changes) && value.p_changes.length > 0 && value.p_changes.every(change => exactKeys(change, keys, keys) && Array.isArray(change.files)); }
   if (provider === "supabase" && pathname.endsWith("commit_document_file_manifest")) return exactKeys(value, ["p_document_source_key", "p_expected_source_hash", "p_files"], ["p_document_source_key", "p_expected_source_hash", "p_files"]) && Array.isArray(value.p_files);
   if (provider === "supabase" && pathname.endsWith("document_approver_revisions")) return exactKeys(value, ["seq", "entry"], ["seq", "entry"]);
   if (provider === "supabase" && pathname.endsWith("user_payment_accounts")) { const keys = ["user_id", "version", "bank_name", "account_no", "account_name", "changed_at"]; return exactKeys(value, keys, keys); }
@@ -272,6 +273,16 @@ export async function createMockProviders({ profile = "local", runId = "run", st
             : current?.source_hash === value.p_expected_source_hash;
           if (matches) state.documents.set(String(value.p_source_key), value.p_record);
           return json(response, 200, matches);
+        }
+        if (provider === "supabase" && parsed.pathname === "/rest/v1/rpc/compare_and_swap_documents") {
+          const changes = parseJson(body).p_changes;
+          if (changes.some(change => !change.expected_source_hash || state.documents.get(change.source_key)?.source_hash !== change.expected_source_hash)) return json(response, 200, false);
+          for (const { source_key: key, record, files } of changes) {
+            state.documents.set(key, record);
+            for (const [name, file] of state.documentFiles) if (file.document_source_key === key) state.documentFiles.delete(name);
+            for (const file of files) state.documentFiles.set(file.source_key, file);
+          }
+          return json(response, 200, true);
         }
         if (provider === "supabase" && parsed.pathname === "/rest/v1/rpc/commit_document_file_manifest") {
           const value = parseJson(body);

@@ -1,104 +1,22 @@
 // Sets of many bills through the real stdio MCP and an isolated backend. Never production.
-import {Client} from "@modelcontextprotocol/sdk/client/index.js";
-import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
-import {mkdtemp,mkdir,readFile,readdir,rm,writeFile} from "node:fs/promises";
-import {tmpdir} from "node:os";
-import {dirname,join} from "node:path";
+import {readFile,writeFile} from "node:fs/promises";
+import {join} from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
-import {execFileSync,spawn} from "node:child_process";
-import {createInterface} from "node:readline";
-import {randomBytes,createHash} from "node:crypto";
-import {createRequire} from "node:module";
 import {saveSigningSettings,ACCOUNT,PAYER,REVIEWER} from "../tests/helpers/signing-settings.mjs";
-
-const logic=createRequire(import.meta.url)("../forms/local-server.logic.js");
-const python=process.env.SWEET_HOUSE_PYTHON||"python3";
-const sha=b=>createHash("sha256").update(b).digest("hex");
-const COMPLETE={templateId:"complete_docs",name:"เอกสารครบ",active:true,documentSteps:[{documentKind:"expense_request"},{documentKind:"payment_voucher"}]};
-
-async function fixture(t,{sets="1",approve="1",signing=true}={}) {
-  const root=await mkdtemp(join(tmpdir(),"expense-sets-"));
-  const key=randomBytes(32).toString("hex");
-  const secret=join(root,"key");
-  await writeFile(secret,key,{mode:0o600});
-  await logic.saveWorkflowTemplate({rootDir:root,template:COMPLETE});
-  const app=spawn(process.execPath,["local-server.mjs"],{env:{
-    PATH:process.env.PATH,HOME:process.env.HOME,SWEET_HOUSE_PYTHON:process.env.SWEET_HOUSE_PYTHON||"",
-    GOOGLE_API_BASE_URL:"http://127.0.0.1:9",GOOGLE_SHEETS_API_BASE_URL:"http://127.0.0.1:9",GOOGLE_OAUTH_TOKEN_URL:"http://127.0.0.1:9/token",
-    PORT:"0",SWEET_HOUSE_ROOT_DIR:root,LINE_WORKFLOW_ENABLED:"1",EXPENSE_SETS:sets,
-    SWEET_HOUSE_SESSION_SECRET:randomBytes(32).toString("hex"),EXPENSE_MCP_OWNER:"fixture",
-    EXPENSE_MCP_HASH:sha(key),EXPENSE_MCP_APPROVE:approve,
-    SWEET_HOUSE_AUTH_MODE:"mock",SWEET_HOUSE_MOCK_USER_ID:"fixture",SWEET_HOUSE_MOCK_ROLE:"owner",SWEET_HOUSE_MOCK_DISPLAY_NAME:"Fixture Owner"
-  },stdio:["ignore","pipe","inherit"]});
-  t.after(async()=>{app.kill();await rm(root,{recursive:true,force:true})});
-  let base;
-  for await(const line of createInterface({input:app.stdout})){
-    const m=line.match(/localhost:(\d+)\//);
-    if(m){base="http://127.0.0.1:"+m[1];break}
-  }
-  assert.ok(base);
-  if(signing) await saveSigningSettings({base});
-  const connect=async env=>{
-    const c=new Client({name:"test",version:"1"});
-    await c.connect(new StdioClientTransport({command:process.execPath,args:["mcp/expenses.mjs",base,secret],
-      env:{SWEET_HOUSE_EXPENSE_PDF_DIR:join(root,"mcp-pdf"),SWEET_HOUSE_MCP_WRITE:"1",SWEET_HOUSE_MCP_APPROVE:"1",SWEET_HOUSE_MCP_SETS:"1",...env}}));
-    t.after(()=>c.close());
-    return c;
-  };
-  const c=await connect();
-  const run=async(name,args)=>{
-    const r=await c.callTool({name:"expense_"+name,arguments:args});
-    let data; try{data=JSON.parse(r.content[0].text)}catch{data={error:r.content[0].text}}
-    return {bad:!!r.isError,...data};
-  };
-  const ok=async(name,args)=>{const r=await run(name,args);assert.equal(r.bad,false,`${name} ${JSON.stringify(r).slice(0,1500)}`);return r};
-  const refused=async(pattern,name,args)=>{const r=await run(name,args);assert.equal(r.bad,true,`${name} ${JSON.stringify(r).slice(0,1500)}`);assert.match(r.error,pattern);return r};
-  const folder=join(root,".codex-attachments");
-  await mkdir(folder);
-  // One colour per file, so every original can be recognised again.
-  const pictures=(names,size=60)=>{
-    execFileSync(python,["-c",`
-import sys
-from PIL import Image
-s=int(sys.argv[2])
-for i,n in enumerate(sys.argv[3:]): Image.new("RGB",(s,s),(i%250,i//250*40+90,sum(n.encode())%250)).save(f"{sys.argv[1]}/{n}.png")
-`,folder,String(size),...names]);
-    return names.map(n=>join(folder,`${n}.png`));
-  };
-  const create=async(title,more={})=>ok("set_create",{templateId:"director_expense_transfer",title,accountingMonth:"2026-09",businessPurpose:"ค่าใช้จ่ายประจำเดือน",requesterName:"Owner",...more});
-  let cookie;
-  // The web form sends its values as one "payload" field beside the files.
-  const web=async(path,body)=>{
-    cookie??=(await fetch(base+"/api/auth/mock-session",{method:"POST",headers:{origin:base}})).headers.get("set-cookie").split(";")[0];
-    const form=new FormData();
-    if(body) form.set("payload",JSON.stringify(body));
-    const r=await fetch(base+path,{...(body&&{method:"POST",body:form}),headers:{cookie,origin:base}});
-    return {status:r.status,body:await r.json()};
-  };
-  const request=async no=>(await logic.getSubmittedExpenseRequest(root,no)).payload;
-  const rawOf=async no=>{
-    const s=await logic.getSubmittedExpenseRequest(root,no);
-    const dir=join(root,s.payload.folderPath||s.folderPath,"raw");
-    return Object.fromEntries(await Promise.all((await readdir(dir).catch(()=>[])).sort().map(async n=>[n,sha(await readFile(join(dir,n)))])));
-  };
-  return {root,base,key,connect,run,ok,refused,pictures,folder,create,web,request,rawOf};
-}
-const bill=(n,more={})=>({documentNo:`B-${n}`,vendorName:`ร้าน ${n}`,expenseDate:"2026-09-05",category:"วัสดุแพ็คสินค้า",purpose:`ใช้งาน ${n}`,
-  amountBeforeVat:"100.00",vatAmount:"7.00",paidAmount:"107.00",...more});
-const pdfText=path=>execFileSync(python,["-c","import sys;from pypdf import PdfReader;r=PdfReader(sys.argv[1]);print(len(r.pages));print('\\n'.join(p.extract_text() for p in r.pages))",path],{encoding:"utf8",maxBuffer:1e8});
-const approval=(batchId,doc)=>({batchId,documentNo:doc.documentNo,reviewToken:doc.reviewToken,netPayment:doc.netPayment,confirmApproval:true});
+import {fixture,bill,pdfText,approval,approvalOfSet,today,transfer,sha,logic} from "./expense-sets.fixture.mjs";
 
 test("sets stay off until both sides turn them on, and never add approving tools",{timeout:60000},async t=>{
   const on=await fixture(t);
   const names=async env=>(await (await on.connect(env)).listTools()).tools.map(x=>x.name);
   const setTools=["expense_set_create","expense_set_update","expense_set_save_bill","expense_set_remove","expense_set_move","expense_set_status","expense_set_create_draft"];
   assert.deepEqual((await names({SWEET_HOUSE_MCP_SETS:""})).filter(n=>n.includes("_set_")),[]);
-  assert.deepEqual((await names({SWEET_HOUSE_MCP_WRITE:""})).filter(n=>n.includes("_set_")&&n!=="expense_set_duplicate"),[]);
+  const deciding=["expense_set_duplicate","expense_set_approve","expense_set_pull_back","expense_set_close","expense_set_discard_slip"];
+  assert.deepEqual((await names({SWEET_HOUSE_MCP_WRITE:""})).filter(n=>n.includes("_set_")).sort(),deciding.toSorted());
   // A team that only prepares drafts gets no tool that decides anything.
   const preparing=await names({SWEET_HOUSE_MCP_APPROVE:""});
   assert.deepEqual(preparing.filter(n=>n.includes("_set_")),setTools);
-  assert.ok(!preparing.some(n=>/approve|complete|revise|sync|duplicate/.test(n)),preparing.join());
+  assert.ok(!preparing.some(n=>/approve|complete|revise|sync|duplicate|close|pull_back|discard/.test(n)),preparing.join());
   const off=await fixture(t,{sets:"",approve:""});
   await off.refused(/ยังไม่ได้เปิดชุดหลายบิล/,"set_create",{templateId:"director_expense_transfer",title:"x",accountingMonth:"2026-09",businessPurpose:"y",requesterName:"z"});
   assert.ok(!(await off.ok("templates",{})).templates.some(x=>x.templateId==="complete_docs"));
@@ -168,8 +86,9 @@ test("a set is built, corrected, moved between and locked once it is submitted",
   await f.ok("set_save_bill",{...A,billId:"PACK",paths:[files[4]],evidenceTypes:["receipt"]});
 
   let step=await f.ok("prepare_step",A);
-  assert.deepEqual([step.document.status,step.document.netPayment,step.document.billCount],["pending_approval","314.00",3]);
-  const pdf=pdfText(step.document.pdfFiles[0].path);
+  assert.deepEqual(step.documents.map(d=>[d.documentKind,d.status,d.netPayment]),[["expense_request","pending_approval","314.00"],["substitute_receipt","pending_approval","314.00"]]);
+  assert.equal(step.documents[0].billCount,3);
+  const pdf=pdfText(step.documents[0].pdfFiles[0].path);
   for(const x of ["2026-09-05","2026-09-09","2026-08-31","A1-003","314.00"]) assert.ok(pdf.includes(x),x);
   // Submitted: every change is refused, in both directions of a move, and on the web.
   const before=await f.request(no);
@@ -182,13 +101,15 @@ test("a set is built, corrected, moved between and locked once it is submitted",
   assert.deepEqual(await f.request(no),before);
 
   // Turned down: heading may change, bills only through a pull-back to draft.
-  step=await f.ok("revise_step",{...A,documentNo:no,reviewToken:step.document.reviewToken,reason:"ชื่อผิด",changes:{title:"งวดกันยายน"}});
-  assert.equal(step.document.netPayment,"314.00");
-  await f.refused(/มาจากบิล/,"revise_step",{...A,documentNo:no,reviewToken:step.document.reviewToken,reason:"ยอด",changes:{lines:[{description:"x",quantity:"1",unitCost:"1"}]}});
-  step=await f.ok("review_document",{...A,documentNo:no});
-  if (step.document.status==="draft") step=await f.ok("prepare_step",A);
-  const next=await f.ok("approve_step",approval(a.batchId,step.document));
-  assert.equal(next.approved.status??"completed","completed");
+  const shown=step;
+  step=await f.ok("revise_step",{...A,documentNo:no,reviewToken:step.documents[0].reviewToken,reason:"ชื่อผิด",changes:{title:"งวดกันยายน"}});
+  assert.deepEqual(step.documents.map(d=>[d.status,d.netPayment]),[["pending_approval","314.00"],["pending_approval","314.00"]]);
+  await f.refused(/มาจากบิล/,"revise_step",{...A,documentNo:no,reviewToken:step.documents[0].reviewToken,reason:"ยอด",changes:{lines:[{description:"x",quantity:"1",unitCost:"1"}]}});
+  // The earlier approval request is void, and no document of a set is approved by itself.
+  await f.refused(/เปลี่ยน/,"set_approve",approvalOfSet(a.batchId,shown));
+  await f.refused(/ทั้งชุด/,"approve_step",approval(a.batchId,step.documents[0]));
+  const next=await f.ok("set_approve",approvalOfSet(a.batchId,step));
+  assert.deepEqual([next.steps.map(x=>x.status),next.nextAction],[["completed","completed","draft"],"close_set"]);
   await f.refused(/ดึงกลับเป็นร่างก่อน/,"set_save_bill",{...A,billId:"PACK",bill:{note:"x"}});
   await f.refused(/ดึงกลับเป็นร่างก่อน/,"set_move",{...A,billIds:["PACK"],toBatchId:other.batchId});
 });
@@ -207,7 +128,7 @@ test("an emptied draft stays usable and a set with no bill cannot start or submi
   assert.deepEqual([moved.from.netPayment,moved.from.fileCount,moved.to.netPayment],["0.00",0,"107.00"]);
   await f.refused(/ยังไม่มีบิล/,"prepare_step",A);
   await f.ok("set_move",{batchId:b.batchId,billIds:["1"],toBatchId:a.batchId});
-  assert.equal((await f.ok("prepare_step",A)).document.netPayment,"107.00");
+  assert.equal((await f.ok("prepare_step",A)).approval.netPayment,"107.00");
 });
 
 test("complete documents: a request and voucher without a substitute receipt, only with real receipts",{timeout:180000},async t=>{
@@ -227,11 +148,9 @@ test("complete documents: a request and voucher without a substitute receipt, on
   assert.deepEqual((await f.ok("set_save_bill",{...A,billId:"1",paths:[tax],evidenceTypes:["fullTaxInvoice"]})).submitErrors,[]);
   await f.ok("set_save_bill",{...A,billId:"1",bill:{documentNo:"OF-1"}});
   let step=await f.ok("prepare_step",A);
-  assert.equal(step.document.netPayment,"4238.00");
-  step=await f.ok("approve_step",approval(a.batchId,step.document));
-  if(!step.document) step=await f.ok("prepare_step",A);
-  assert.deepEqual([step.document.documentKind,step.document.netPayment],["payment_voucher","4238.00"]);
-  const done=await f.ok("approve_step",approval(a.batchId,step.document));
+  assert.deepEqual([step.documents.length,step.approval.netPayment,step.voucherDraft.documentKind,step.voucherDraft.netPayment],[1,"4238.00","payment_voucher","4238.00"]);
+  step=await f.ok("set_approve",approvalOfSet(a.batchId,step));
+  const done=await f.ok("set_close",transfer(f.pictures(["paid"])[0],{refId:a.refId,netPayment:"4238.00"}));
   assert.equal(done.workflowStatus,"completed",JSON.stringify(done));
   const kinds=(await logic.getWorkflowTransactionDetail(f.root,done.transactionNo||s.transactionNo)).childDocuments.map(x=>x.documentKind);
   assert.deepEqual(kinds.sort(),["expense_request","payment_voucher"]);
@@ -270,7 +189,7 @@ test("a monthly cash set prints who signs, the bank account and the Ref ID on ev
   const {call}=await saveSigningSettings({base:f.base});
   assert.deepEqual((await f.ok("set_status",A)).submitErrors,[]);
   let step=await f.ok("prepare_step",A);
-  let doc=step.document;
+  let doc=step.documents[0];
   assert.deepEqual([doc.documentNo,doc.refId,doc.signers.reviewer.name],[requestNo,"EXP20260901",REVIEWER.name]);
   // The owner needs the whole number to pay. The paper shows its last four digits.
   assert.equal(doc.requesterAccount.accountNo,"0000001234");
@@ -287,7 +206,8 @@ test("a monthly cash set prints who signs, the bank account and the Ref ID on ev
   const settings=await call("/api/document-approvers");
   const reviewer=settings.signers.find(x=>x.role==="reviewer");
   await call("/api/document-approvers",{revision:settings.revision,id:reviewer.id,role:"reviewer",signer:{userId:"fixture",name:"คนใหม่",position:"ใหม่",documentKinds:["expense_request"],startDate:"2026-01-01"}});
-  step=await f.ok("approve_step",approval(a.batchId,doc));
+  const prepared=step;
+  step=await f.ok("set_approve",approvalOfSet(a.batchId,prepared));
   const request=await f.request(requestNo);
   assert.deepEqual([request.status,request.signers.reviewer.name,request.signers.reviewer.reviewedAt],["completed",REVIEWER.name,reviewedAt]);
   const approved=(await logic.getSubmittedExpenseRequest(f.root,requestNo)).pdfFiles.find(x=>/ใบเบิกจ่าย/.test(x.name));
@@ -299,26 +219,30 @@ test("a monthly cash set prints who signs, the bank account and the Ref ID on ev
 
   // Both certificates repeat the request and list every bill with its own payee, date and evidence.
   for(const kind of ["cash_spend_declaration","substitute_receipt"]) {
-    if(!step.document) step=await f.ok("prepare_step",A);
-    doc=step.document;
+    doc=prepared.documents.find(d=>d.documentKind===kind);
     assert.deepEqual([doc.documentKind,doc.netPayment,doc.refId],[kind,"321.00","EXP20260901"]);
     text=file();
     for(const value of [requestNo,"EXP20260901","ค่าใช้จ่ายประจำเดือน","2026-09-03 ถึง","2026-09-21","คนขับ 1","คนขับ 2","คนขับ 3","2026-09-12","เที่ยว 2","TRIP-3","321.00","ตำแหน่ง: กรรมการ"])
       assert.ok(text.replace(/ถึงวันที่/g,"ถึง").includes(value),`${kind} ${value}`);
-    step=await f.ok("approve_step",approval(a.batchId,doc));
   }
-  if(!step.document) step=await f.ok("prepare_step",A);
-  doc=step.document;
-  assert.deepEqual([doc.documentKind,doc.netPayment,doc.payeeName,doc.signers.payer.name,doc.payeeAccount.last4],["payment_voucher","321.00","Owner",PAYER.name,"1234"]);
+  doc=prepared.voucherDraft;
+  assert.deepEqual([doc.documentKind,doc.status,doc.netPayment,doc.payeeName],["payment_voucher","draft","321.00","Owner"]);
+  // The payee of a set is who claimed the money, also when the shops were paid in cash. A voucher
+  // draft that says otherwise cannot be closed; preparing again writes it from the bills.
+  const draftVoucher=async()=>(await logic.getWorkflowDocument(f.root,"payment_voucher",doc.documentNo)).payload;
+  const slip=transfer(f.pictures(["cash-slip"])[0],{refId:a.refId,netPayment:"321.00"});
+  await logic.saveWorkflowDocument({rootDir:f.root,payload:{...(await draftVoucher()),payeeName:"คนขับ 1"}});
+  await f.refused(/ต้องเป็นผู้ขอเบิก Owner/,"set_close",slip);
+  assert.deepEqual([(await draftVoucher()).status,(await draftVoucher()).transferProof],["draft",undefined]);
+  assert.equal((await f.ok("prepare_step",A)).voucherDraft.payeeName,"Owner");
+  const closed=await f.ok("set_close",slip);
+  assert.deepEqual([closed.closed,closed.workflowStatus],[true,"completed"]);
+  doc=(await f.ok("review_document",{...A,documentNo:doc.documentNo})).document;
+  assert.deepEqual([doc.status,doc.signers.payer.name,doc.payeeAccount.last4],["completed",PAYER.name,"1234"]);
   assert.equal(JSON.stringify(doc.payeeAccount).includes("0000001234"),false);
   text=file();
-  for(const value of [requestNo,"EXP20260901","ลงท้าย 1234",PAYER.name,"ลงชื่อผู้จ่ายเงิน","วันที่ ...."]) assert.ok(text.includes(value),value);
+  for(const value of [requestNo,"EXP20260901","ลงท้าย 1234",PAYER.name,"ลงชื่อผู้จ่ายเงิน",`วันที่ ${today()}`]) assert.ok(text.includes(value),value);
   assert.ok(!text.includes("0000001234"));
-  // The payee of a set is who claimed the money, also when the shops were paid in cash.
-  const voucher=(await logic.getWorkflowDocument(f.root,"payment_voucher",doc.documentNo)).payload;
-  await assert.rejects(logic.saveWorkflowDocument({rootDir:f.root,payload:{...voucher,payeeName:"คนขับ 1"}}),/ต้องเป็นผู้ขอเบิก Owner/);
-  await assert.rejects(logic.saveWorkflowDocument({rootDir:f.root,payload:{...voucher,totals:{...voucher.totals,netPayment:"320.00"}}}),/ไม่ตรงกับใบเบิก/);
-  await f.ok("approve_step",approval(a.batchId,doc));
 
   // The set is found by its Ref ID. The next one has its own, and warns of a changed account.
   assert.equal((await f.ok("set_status",{batchId:"EXP20260901"})).batchId,a.batchId);
@@ -363,10 +287,9 @@ test("30 bills with 90 files all arrive, a lost file is named, and the combined 
   const sent=(await Promise.all(files.map(async x=>sha(await readFile(x))))).sort();
   assert.deepEqual(Object.values(await f.rawOf(no)).sort(),sent);
   let step=await f.ok("prepare_step",A);
-  if(process.env.KEEP_SET_PDF) for(const p of step.document.pdfFiles) await writeFile(join(process.env.KEEP_SET_PDF,p.fileName),await readFile(p.path));
-  step=await f.ok("approve_step",approval(a.batchId,step.document));
-  if(!step.document) step=await f.ok("prepare_step",A);
-  await f.ok("approve_step",approval(a.batchId,step.document));
+  if(process.env.KEEP_SET_PDF) for(const p of step.documents.flatMap(d=>d.pdfFiles)) await writeFile(join(process.env.KEEP_SET_PDF,p.fileName),await readFile(p.path));
+  await f.ok("set_approve",approvalOfSet(a.batchId,step));
+  await f.ok("set_close",transfer(f.pictures(["paid30"])[0],{refId:a.refId,netPayment:"3210.00"}));
   const packet=await f.ok("download_packet",A);
   const bytes=await readFile(packet.path);
   assert.deepEqual([bytes.length,sha(bytes)],[packet.size,packet.sha256]);

@@ -4,6 +4,7 @@
 // A later change of the settings never reaches a document that was already sent.
 const { SIGNER_ROLES } = require("./document-approver.logic.js");
 const { canonicalHash } = require("./data-backend.logic.js");
+const { getDocumentTypeDefinition } = require("./workflow.logic.js");
 
 // Written by the server only. A browser must not claim them.
 const SERVER_FIELDS = ["submittedAt", "submittedBy", "signers", "requesterAccount", "setRef", "payeeAccount"];
@@ -52,9 +53,19 @@ const contentHash = payload => canonicalHash(withoutEmpty(Object.fromEntries(Obj
 // `signerFor(role, kind)` and `accountOf(userId)` read the settings. `accountChange` says
 // whether the requester's account differs from the one of their previous set. A monthly set is
 // refused when one is missing. Any other document is sent, with a warning.
-function createDocumentSigning({ signerFor, accountOf, accountChange = async () => "" }) {
-  return async ({ documentKind, payload, inSet }) => {
-    const warnings = [];
+function createDocumentSigning({ signerFor, accountOf, accountChange = async () => "", hasApprover = async () => true }) {
+  // Shown when a document of a monthly set is sent and again before it is approved.
+  const approverWarnings = async ({ documentKind, payload }) => {
+    if (!payload?.expenseSet && !payload?.setRef) return [];
+    let named;
+    try { named = await hasApprover(documentKind); } catch (error) {
+      console.warn("[document-signing] approver not read", error.code || error.message);
+      return ["ตรวจไม่ได้ว่าตั้งผู้อนุมัติแล้วหรือยัง ให้เจ้าของดูหัวข้อผู้มีสิทธิ์อนุมัติ ในหน้าข้อมูลบริษัท (/company-settings) ก่อนอนุมัติ"];
+    }
+    return named ? [] : [`ยังไม่ได้ตั้งผู้อนุมัติ${getDocumentTypeDefinition(documentKind)?.label || ""} ช่องผู้อนุมัติใน PDF จะว่าง ให้เจ้าของตั้งในหน้าข้อมูลบริษัท (/company-settings) หัวข้อผู้มีสิทธิ์อนุมัติ ก่อนอนุมัติ`];
+  };
+  const sign = async ({ documentKind, payload, inSet }) => {
+    const warnings = await approverWarnings({ documentKind, payload });
     const problems = [];
     const missing = message => (inSet ? problems : warnings).push(message);
     const stopIfMissing = () => {
@@ -90,6 +101,7 @@ function createDocumentSigning({ signerFor, accountOf, accountChange = async () 
     if (change) warnings.push(change);
     return { signers, warnings, ...(account && { requesterAccount: account }) };
   };
+  return Object.assign(sign, { approverWarnings });
 }
 
 const cents = value => Math.round(Number(String(value ?? "").replace(/,/g, "")) * 100) || 0;

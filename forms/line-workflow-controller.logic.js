@@ -445,6 +445,12 @@ function createLineWorkflowController(o) {
     return batch;
   }
   const duplicateRecords = async () => expenseRecords({ batches: await store.listExpenseBatches({}), documents: await (o.expenseDocuments?.() || []) });
+  // The transfer slips already attached to vouchers, on the web or by a set.
+  const webSlips = async () => {
+    const released = new Set((await store.listExpenseBatches({})).filter(b => b.slipReleased).map(b => b.transactionNo));
+    return (await (o.expenseDocuments?.() || [])).map(d => ({ ...d, ...d.payload })).filter(d => d.transferProof && !released.has(d.transactionNo))
+    .map(d => ({ sha256: d.transferProof.sha256, reference: d.transferProof.reference, documentNo: d.documentNo, transactionNo: d.transactionNo, refId: d.setRef?.refId }));
+  };
   // Checks every bill again, as the other side of a repeat may have arrived or been cancelled.
   async function markDuplicates(id, actor, canRead) {
     const batch = await store.get(id);
@@ -846,6 +852,7 @@ function createLineWorkflowController(o) {
     addEvidence,
     sets: { view: setView, create: createSet, saveBill: saveSetBill, edit: editSet, move: moveSetBills, start: startSet },
     duplicateRecords,
+    webSlips,
     api,
     work,
     store,

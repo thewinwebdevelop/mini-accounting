@@ -13,7 +13,7 @@ const COMPLETE_RECEIPT_FIELDS = { vendorName: 'ผู้ขาย', documentNo: 
 const INFO_FIELDS = ['title', 'businessPurpose', 'requesterName', 'requesterRole', 'paymentChannel', 'paymentReference', 'reviewerName', 'reviewerPosition'];
 const BILL_TEXT = ['documentNo', 'vendorName', 'taxId', 'expenseDate', 'category', 'purpose', 'description', 'note'];
 const BILL_MONEY = ['amountBeforeVat', 'vatAmount', 'withholdingTax', 'paidAmount'];
-const LOCKED = 'ใบเบิกส่งขออนุมัติหรืออนุมัติแล้ว แก้บิลไม่ได้ ต้องดึงกลับเป็นร่างก่อน';
+const LOCKED = 'ใบเบิกส่งขออนุมัติหรืออนุมัติแล้ว แก้บิลไม่ได้ ต้องดึงกลับเป็นร่างก่อน ด้วย expense_set_pull_back (ทีมบัญชีหรือเจ้าของ)';
 const fail = (statusCode, message) => {
   throw Object.assign(new Error(message), { statusCode });
 };
@@ -187,6 +187,28 @@ function checkSet(batch) {
   return { errors, warnings };
 }
 
+// ---- The transfer slip. Accounting reads it; the system only compares. ----
+const slipRef = value => (String(value || '').toUpperCase().match(/(?<![A-Z0-9])EXP\d{8,9}(?!\d)/) || [''])[0];
+// A slip is the same when its file is, or when the bank's reference is.
+const slipKeys = ({ sha256, reference }) => [sha256 && `file:${sha256}`, reference && `ref:${String(reference).normalize('NFKC').toUpperCase().replace(/[^\p{L}\p{N}]+/gu, '')}`].filter(k => k && k !== 'ref:');
+const personKey = name => String(name || '').normalize('NFKC').toLowerCase().trim().replace(/^(นางสาว|นาง|นาย|น\.\s*ส\.|mrs\.?|mr\.?|miss|ms\.?)\s*/u, '').replace(/[^\p{L}\p{M}\p{N}]+/gu, '');
+// What on the slip differs from the approved request. The owner may accept a name or a memo
+// that was written differently, never another amount or a payment to the shop.
+function compareSlip(batch, slip, { approvedDate }) {
+  const mismatches = [];
+  const add = (field, expected, found, message, ownerMayAccept = true) => mismatches.push({ field, expected, found, message, ownerMayAccept });
+  const { requesterName } = batch.set;
+  const total = netPayment(batch.bills);
+  if (slip.refId !== batch.refId) add('refId', batch.refId, slip.refId, `Ref ID ในสลิป ${slip.refId || '(ไม่มี)'} ไม่ตรงกับชุด ${batch.refId}`);
+  if (personKey(slip.payeeName) !== personKey(requesterName)) {
+    const shop = batch.bills.some(b => b.vendorName && personKey(b.vendorName) === personKey(slip.payeeName));
+    add('payeeName', requesterName, slip.payeeName, shop ? `ผู้รับเงินในสลิปเป็นร้านค้า ${slip.payeeName} ต้องเป็นผู้ขอเบิก ${requesterName}` : `ผู้รับเงินในสลิป ${slip.payeeName} ไม่ตรงกับผู้ขอเบิก ${requesterName}`, !shop);
+  }
+  if (cents(slip.amount) !== cents(total)) add('amount', total, slip.amount, `ยอดโอน ${slip.amount} บาท ไม่ตรงกับใบเบิก ${total} บาท`, false);
+  if (slip.date < approvedDate) add('date', approvedDate, slip.date, `วันที่โอน ${slip.date} อยู่ก่อนวันที่อนุมัติ ${approvedDate}`);
+  return mismatches;
+}
+
 function billView(batch, bill, numbers = new Map(attachments(batch).map(a => [a.id, a.attachmentNo]))) {
   const { evidenceIds, duplicates, ...data } = bill;
   return { ...data, billAmount: money(billTotal(bill)), claimedAmount: money(paid(bill)), fileCountSaved: evidenceIds.length,
@@ -195,13 +217,15 @@ function billView(batch, bill, numbers = new Map(attachments(batch).map(a => [a.
       steps: batch.templateSnapshot.documentSteps.flatMap((s, i) => batch.evidenceSteps[id].includes(s.stepId) ? [i + 1] : []) })),
     ...(duplicates?.length && { duplicates, duplicatesWaiting: unresolvedDuplicates(bill).length }) };
 }
+const shownSlip = ({ keys, sha256, ...shown }) => shown;
 function setSummary(batch) {
   const numbers = new Map(attachments(batch).map(a => [a.id, a.attachmentNo]));
   const { errors, warnings } = checkSet(batch);
   return { batchId: batch.id, refId: batch.refId, state: batch.state, revision: batch.revision, templateId: batch.templateSnapshot.templateId,
     templateName: batch.templateSnapshot.name, ...batch.set, billCount: batch.bills.length, fileCount: batch.evidenceIds.length,
     netPayment: netPayment(batch.bills), categoryTotals: categoryTotals(batch.bills), submitErrors: errors, warnings,
-    bills: batch.bills.map(b => billView(batch, b, numbers)), transactionNo: batch.transactionNo, steps: batch.steps, error: batch.error };
+    bills: batch.bills.map(b => billView(batch, b, numbers)), transactionNo: batch.transactionNo, steps: batch.steps, error: batch.error,
+    ...(batch.slip && { slip: shownSlip(batch.slip) }), ...(batch.slipHistory?.length && { slipHistory: batch.slipHistory.map(shownSlip) }) };
 }
 
 // ---- Changes. Each works on a copy and returns the fields to store. ----
@@ -314,5 +338,5 @@ function moveBills(from, to, billIds) {
 
 module.exports = {
   SET_MAX_FILES, SET_MAX_BILLS, LOCKED, INFO_FIELDS, isSet, isCompleteDocsTemplate, cleanInfo, attachments, expenseLines, categoryTotals, setContext,
-  setDigest, requestFields, nextRefId, REF_ID, certificateLines, billPeriod, checkSet, setSummary, changeSet, moveBills, fileIdOf
+  setDigest, requestFields, nextRefId, REF_ID, certificateLines, billPeriod, slipRef, slipKeys, compareSlip, checkSet, setSummary, changeSet, moveBills, fileIdOf
 };

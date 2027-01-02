@@ -96,7 +96,7 @@ export async function createSupabaseRuntime({ configPath = process.env.E2E_SUPAB
     if (errors.length) throw new AggregateError(errors, 'E2E cleanup failed');
   }
   const secret = `e2e-secret-${randomUUID()}`;
-  async function startApp({ movementDate, now, role = 'admin' } = {}) {
+  async function startApp({ movementDate, now, role = 'admin', env: more = {} } = {}) {
     const token = createTestSession({ userId, lineUserId: runId, role, secret });
     const rootDir = await mkdtemp(path.join(os.tmpdir(), 'sweet-house-real-supabase-'));
     roots.push(rootDir);
@@ -107,7 +107,7 @@ export async function createSupabaseRuntime({ configPath = process.env.E2E_SUPAB
       LINE_VERIFY_URL: `${mock.baseUrls.line}/oauth2/v2.1/verify`, LINE_CONTENT_BASE_URL: mock.baseUrls.line,
       SWEET_HOUSE_E2E_MOVEMENT_DATE: movementDate || '',
       LINE_REPLY_URL: `${mock.baseUrls.line}/v2/bot/message/reply`, LINE_OCR_PROVIDER: 'http', LINE_OCR_API_KEY: 'e2e-key', LINE_OCR_API_URL: mock.baseUrls.ocr,
-      GOOGLE_API_BASE_URL: mock.baseUrls.google, GOOGLE_SHEETS_API_BASE_URL: mock.baseUrls.google, GOOGLE_OAUTH_TOKEN_URL: `${mock.baseUrls.google}/token` };
+      GOOGLE_API_BASE_URL: mock.baseUrls.google, GOOGLE_SHEETS_API_BASE_URL: mock.baseUrls.google, GOOGLE_OAUTH_TOKEN_URL: `${mock.baseUrls.google}/token`, ...more };
     const app = await createAppServer({ env, rootDir, mockBaseUrl: mock.baseUrls.supabase, supabase: { url: proxyUrl, serviceRoleKey } });
     apps.push(app);
     return { ...app, cookie: `${SESSION_NAME}=${token}`, request: async (route, { method = 'GET', body, headers = {} } = {}) => {
@@ -127,7 +127,7 @@ export async function createSupabaseRuntime({ configPath = process.env.E2E_SUPAB
     await db('app_users', { method: 'POST', body: { id: userId, line_user_id: runId, display_name: runId, status: 'active' } });
     await db('app_user_roles', { method: 'POST', body: { user_id: userId, role_code: 'admin' } });
     mock = await createMockProviders({ profile: 'local', runId });
-    return { runId, userId, db, track, trackExact, startApp, stop, url, mock, async readObject(bucket, objectPath) {
+    return { runId, userId, anonKey: config.ANON_KEY, db, track, trackExact, startApp, stop, url, mock, async readObject(bucket, objectPath) {
       const encodedPath = objectPath.split('/').map(encodeURIComponent).join('/');
       const response = await fetch(`${url}/storage/v1/object/authenticated/${encodeURIComponent(bucket)}/${encodedPath}`, { headers });
       if (!response.ok) throw new Error(`Storage read failed: ${response.status}`);

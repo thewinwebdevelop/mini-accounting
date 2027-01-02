@@ -238,6 +238,12 @@ function createDocumentApprovers({ rootDir, client = null, directory, now = () =
     return read(actor);
   }
 
+  // Without a started approver the role decides who approves, and the PDF shows no name.
+  async function hasApprover(documentKind) {
+    const date = today();
+    return currentApprovers(await store.list()).some(item => item.documentKinds.includes(documentKind) && item.startDate <= date);
+  }
+
   // Called for every approval, in addition to the role check. Returns what the
   // document must keep, or null while no approver has started for this kind.
   async function authorize(actor, documentKind) {
@@ -251,7 +257,7 @@ function createDocumentApprovers({ rootDir, client = null, directory, now = () =
     return { userId: approver.userId, name: approver.name, position: approver.position };
   }
 
-  return { read, saveApprover, saveSigner, signerFor, addPosition, authorize };
+  return { read, saveApprover, saveSigner, signerFor, hasApprover, addPosition, authorize };
 }
 
 module.exports = { SIGNER_ROLES, createDocumentApprovers, createSupabaseDirectory };

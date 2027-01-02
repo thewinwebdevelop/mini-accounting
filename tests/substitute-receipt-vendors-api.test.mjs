@@ -43,7 +43,7 @@ async function requestJson(baseUrl, route, options = {}) {
 
 test("substitute receipt vendor preset APIs create, list, and update payee presets", async () => {
   const rootDir = await mkdtemp(join(tmpdir(), "sweet-house-sr-vendors-api-"));
-  const port = 19191;
+  const port = 19197;
   const baseUrl = `http://localhost:${port}`;
   const child = spawn(process.execPath, ["local-server.mjs"], {
     cwd: new URL("..", import.meta.url),

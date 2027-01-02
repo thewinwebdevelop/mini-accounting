@@ -897,3 +897,107 @@ for(const restart of [false,true]) test(`a cancellation left pending finishes wh
     expect((await ok(draft(again))).transactionNo).not.toBe(old.transactionNo);
   } finally {await page?.context().close();if(app!==cloudRuntime) await app.stop()}
 });
+
+test("a monthly set is approved, pulled back and closed as a whole in Supabase, or not at all", async ({ browser, cloudRuntime }) => {
+  test.setTimeout(150000);
+  const { cloudState } = cloudRuntime;
+  const token = createTestSession({ ...cloudRuntime.users.owner, secret: "e2e-test-session-secret-012345678901234567890123" });
+  const open = async app => {
+    const context = await browser.newContext({ baseURL: app.baseUrl });
+    await context.addCookies([{ name: "sweet_house_session", value: token, url: app.baseUrl }]);
+    return context.newPage();
+  };
+  let app = cloudRuntime;
+  let page = await open(app);
+  await configureSigning(page, app.baseUrl);
+  const raw = data => page.request.post(`${app.baseUrl}api/expense-assistant`, { headers: { "x-expense-key": app.expenseKey }, data });
+  const ok = async data => { const response = await raw(data); expect(response.status(), (await response.text()).slice(0, 800)).toBeLessThan(300); return response.json(); };
+  const image = n => Buffer.concat([Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64"), Buffer.from(String(n))]).toString("base64");
+
+  const { batchId, refId } = await ok({ action: "set_create", templateId: "director_expense_transfer", title: "ชุดคลาวด์", accountingMonth: "2026-09", businessPurpose: "ค่าใช้จ่ายประจำเดือน", requesterName: "Owner" });
+  let set;
+  for (const n of [1, 2]) set = await ok({ action: "set_save_bill", batchId, billId: String(n), files: [{ name: `bill-${n}.png`, dataBase64: image(n), evidenceType: "receipt" }],
+    bill: { documentNo: `CS-${n}`, vendorName: `ร้านคลาวด์ ${n}`, expenseDate: `2026-09-0${n}`, category: "ค่าส่ง/ขนส่ง", purpose: `ส่งของ ${n}`, amountBeforeVat: "100.00", vatAmount: "7.00", paidAmount: "107.00" } });
+  await ok({ action: "set_create_draft", batchId, revision: set.revision, confirmManual: true });
+  let prepared = await ok({ action: "prepare", batchId });
+  const keyOf = doc => stableSourceKey("document", `${doc.documentKind}:${doc.documentNo}`);
+  const [requestKey, certificateKey] = prepared.documents.map(keyOf);
+  const voucherKey = keyOf({ documentKind: "payment_voucher", documentNo: prepared.voucherDraft.documentNo });
+  const payload = key => cloudState.documents.get(key).payload;
+  const states = () => [requestKey, certificateKey, voucherKey].map(key => payload(key).status);
+  expect(states()).toEqual(["pending_approval", "pending_approval", "draft"]);
+
+  // Another server changes the second document while both are being stored.
+  const { documents } = cloudState;
+  const raceOn = (key, change) => {
+    let raced = false;
+    documents.get = name => {
+      const row = Map.prototype.get.call(documents, name);
+      if (name === key && !raced) {
+        raced = true;
+        const next = { ...row.payload, ...change };
+        documents.set(key, { ...row, payload: next, source_hash: canonicalHash(next) });
+      }
+      return Map.prototype.get.call(documents, name);
+    };
+    return () => { delete documents.get; expect(raced).toBe(true); };
+  };
+  const approval = () => ({ action: "set_approve", batchId, setReviewToken: prepared.approval.setReviewToken, netPayment: prepared.approval.netPayment, confirmApproval: true });
+  let settle = raceOn(certificateKey, { title: "แก้จากอีกเครื่อง" });
+  const conflict = await raw(approval());
+  settle();
+  expect(conflict.status(), await conflict.text()).toBe(409);
+  expect(states()).toEqual(["pending_approval", "pending_approval", "draft"]);
+  expect(payload(requestKey).approvedAt || "").toBe("");
+  // What the owner saw is no longer what is stored, so the same approval stays refused.
+  expect((await raw(approval())).status()).toBe(409);
+  const certificate = prepared.documents[1];
+  const changed = (await ok({ action: "review", batchId, documentNo: certificate.documentNo })).document;
+  prepared = await ok({ action: "revise", batchId, documentNo: certificate.documentNo, reviewToken: changed.reviewToken, reason: "หัวข้อผิด", changes: { title: "หัวข้อถูกต้อง" } });
+  await ok(approval());
+  expect(states()).toEqual(["completed", "completed", "draft"]);
+
+  // Pulled back before the transfer: the approved version stays readable on another server.
+  const approvedNames = [...cloudState.documentFiles.values()].filter(f => f.document_source_key === requestKey).length;
+  await ok({ action: "set_pull_back", batchId, reason: "ยอดบิลผิด", confirmNotTransferred: true });
+  expect(states()).toEqual(["draft", "draft", "draft"]);
+  expect([...cloudState.documentFiles.values()].filter(f => f.document_source_key === requestKey).length).toBeGreaterThan(approvedNames);
+  await page.context().close();
+  app = await cloudRuntime.restartApp();
+  page = await open(app);
+  prepared = await ok({ action: "prepare", batchId });
+  expect(prepared.approval.refId).toBe(refId);
+  const earlier = (await ok({ action: "review", batchId, documentNo: prepared.documents[0].documentNo })).document;
+  expect(JSON.stringify(earlier)).toContain("v001_");
+  await ok(approval());
+
+  // The slip: wrong amount closes nothing, a race closes nothing, then it closes once.
+  const today = new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10);
+  const slip = more => ({ action: "set_close", refId, payeeName: "Owner", amount: prepared.approval.netPayment, transferDate: today, bankReference: "CLOUD-BANK-1", files: [{ name: "slip.png", dataBase64: image("slip") }], ...more });
+  const wrong = await ok(slip({ amount: "1.00" }));
+  expect(wrong).toMatchObject({ closed: false, nextAction: "ask_owner_decision", slip: { status: "waiting" } });
+  expect(payload(voucherKey).status).toBe("draft");
+  settle = raceOn(voucherKey, { updatedAt: "2026-12-31T00:00:00.000Z" });
+  const lost = await raw(slip());
+  settle();
+  expect(lost.status(), await lost.text()).toBe(409);
+  expect(payload(voucherKey).status).toBe("draft");
+  expect(payload(voucherKey).transferProof).toBeUndefined();
+  expect(await ok(slip())).toMatchObject({ closed: true, workflowStatus: "completed" });
+  expect(await ok(slip())).toMatchObject({ closed: true, alreadyClosed: true });
+  expect(payload(voucherKey)).toMatchObject({ status: "completed", paymentDate: today, transferProof: { reference: "CLOUD-BANK-1", amount: prepared.approval.netPayment } });
+
+  const voucherPage = new WorkflowDocumentPage(page, "payment_voucher", prepared.voucherDraft.documentNo);
+  await voucherPage.open();
+  await voucherPage.reload();
+  await expect(page.locator("#slipInfo")).toContainText("CLOUD-BANK-1");
+  await expect(page.locator("#slipFields")).toBeHidden();
+  expect(pdfText(await voucherPage.pdfBody())).toContain(refId);
+  const request = new ExpenseRequestPage(page, prepared.documents[0].documentNo);
+  await request.open();
+  await request.reload();
+  expect((await request.detail()).status).toBe("completed");
+  await expect(page.locator("#expenseSetBills")).toContainText("CS-2");
+  expect(app.mock.requests.filter(r => r.provider === "google")).toHaveLength(0);
+  await page.context().close();
+});
