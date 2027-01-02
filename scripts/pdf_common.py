@@ -731,7 +731,7 @@ def append_raw_annexes(writer, payload, annexes, temp_dir):
 
 
 def build_audit_packet_with_annexes(path, payload, raw_dir, form_path, groups=None):
-    """The document and its evidence. Only the workflow packet has a summary page."""
+    """The document and its evidence. Only a workflow packet can have a summary page."""
     annexes = annexes_of(payload, raw_dir, groups)
     with tempfile.TemporaryDirectory() as temp_dir:
         writer = PdfWriter()

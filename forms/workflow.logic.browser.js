@@ -633,8 +633,8 @@ function renderTransactionHeader(transaction) {
   if (templateEl) templateEl.textContent = transaction.templateSnapshot?.name || transaction.workflowTemplateId || "-";
 }
 
-// The packet PDF is a transaction-level summary/index (template, step
-// statuses, every child document with its files) — not a replacement for any
+// The packet PDF holds every child document with its files (and, outside the
+// monthly sets, a summary page in front) — not a replacement for any
 // child document's own PDF. It only exists once refreshWorkflowTransaction
 // has generated it (see forms/local-server.logic.js), so the link stays
 // hidden until transaction.pdfFiles actually carries it, matching how every

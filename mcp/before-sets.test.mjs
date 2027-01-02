@@ -5,7 +5,7 @@ import {readFile,readdir} from "node:fs/promises";
 import {dirname,join,relative} from "node:path";
 import {openBefore} from "./before-sets.fixture.mjs";
 import {fakeGoogle} from "./google.fixture.mjs";
-import {approval,bill,fixture,logic,python,sha,transfer} from "./expense-sets.fixture.mjs";
+import {approval,bill,fixture,logic,pdfText,python,sha,transfer} from "./expense-sets.fixture.mjs";
 
 const COLOURS=["red","green","blue"]; // the receipt, the slip and the photo of every job
 // Which of the three pictures a PDF shows, page by page.
@@ -76,6 +76,7 @@ for(const sets of ["1","0"]) test(`jobs from before the monthly sets go on with 
     for(const name of ["draft-mcp","waiting-mcp","partly-mcp","december","january"]) {
       const packet=await f.ok("download_packet",{batchId:jobs[name].batchId});
       const [seen]=shown(packet.path);
+      assert.match(pdfText(packet.path),/ชุดรวมเอกสาร Workflow/,"only monthly sets lose the summary page");
       for(const c of COLOURS) assert.ok(seen.includes(c),`${name} whole packet ${c}: ${seen}`);
     }
   });

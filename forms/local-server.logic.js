@@ -687,7 +687,7 @@ async function generateWorkflowAuditPacketPdf({ payloadPath, formPath, rawDir, a
 // JSON — {transaction, childDocuments} — into the transaction's data folder
 // (a sibling of outputPath's pdf/ folder) because no persisted record already
 // combines a transaction with its live-resolved child documents.
-async function generateWorkflowPacketPdf({ transaction, childDocuments, outputPath }) {
+async function generateWorkflowPacketPdf({ transaction, childDocuments, summaryPage, outputPath }) {
   const pdfDir = path.dirname(outputPath);
   const dataDir = path.join(path.dirname(pdfDir), "data");
   await mkdir(pdfDir, { recursive: true });
@@ -696,7 +696,7 @@ async function generateWorkflowPacketPdf({ transaction, childDocuments, outputPa
   const payloadPath = path.join(dataDir, "workflow-packet-payload.json");
   await writeFile(
     payloadPath,
-    JSON.stringify({ transaction, childDocuments }, null, 2),
+    JSON.stringify({ transaction, childDocuments, summaryPage }, null, 2),
     "utf8",
   );
 
@@ -5407,6 +5407,8 @@ async function generatePacketPdfSafely(packetGenerator, { rootDir, transaction, 
         evidenceFiles: doc.evidenceFiles,
         company,
       })),
+      // The packet of a monthly set starts with its first document.
+      summaryPage: !childDocuments.some((doc) => doc.expenseSet || doc.setRef),
       outputPath,
     });
     const problemFiles = Array.isArray(made?.problemFiles) ? made.problemFiles : [];

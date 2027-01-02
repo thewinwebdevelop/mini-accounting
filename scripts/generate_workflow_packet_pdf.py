@@ -11,9 +11,11 @@ from generate_workflow_document_pdf import DOCUMENT_KIND_LABELS
 from pdf_common import (
     FORM_PAGES_KEY,
     annexes_of,
+    append_pdf,
     append_raw_annexes,
     attachment_no,
     build_doc,
+    build_note_annex,
     detail_grid,
     document_header,
     opened_pdf,
@@ -144,10 +146,11 @@ def is_audit_packet(file_entry):
     return os.path.basename(file_entry.get("absolutePath") or file_entry.get("name") or "").endswith("_audit-packet.pdf")
 
 
-def append_child(writer, child, temp_dir):
+def append_child(writer, child, temp_dir, mark_gaps=False):
     """Adds one document and its evidence, drawn from the stored files and not from the
     document's own packet: that one may carry an older summary page. Returns every
-    evidence file and the PDF files of the document that could not be added."""
+    evidence file and the PDF files of the document that could not be added. `mark_gaps`
+    puts a page in the place of each of those, for a packet without a summary page."""
     problems = []
     evidence_included = False
     forms = [entry for entry in child.get("pdfFiles") or [] if not is_audit_packet(entry)]
@@ -167,6 +170,11 @@ def append_child(writer, child, temp_dir):
             evidence_included = evidence_included or (child.get("documentKind") == "substitute_receipt" and not form_pages)
         except Exception:
             problems.append({"name": entry.get("name") or os.path.basename(path), "reason": "เปิดไฟล์ PDF ไม่ได้" if os.path.isfile(path) else "ไม่พบไฟล์"})
+    for index, item in enumerate(problems if mark_gaps else []):
+        gap_path = os.path.join(temp_dir, f"gap-{len(writer.pages)}-{index}.pdf")
+        note = f"{item['reason']} หน้านี้ใช้แทนเอกสารที่ขาด ชุดเอกสารนี้ยังไม่สมบูรณ์ กรุณาตรวจสอบไฟล์ {item['name']}"
+        build_note_annex(gap_path, child, item["name"], "", item["reason"], note)
+        append_pdf(writer, gap_path)
 
     annexes = annexes_of(child, "", child.get("annexes") or [])
     evidence = append_raw_annexes(PdfWriter() if evidence_included else writer, child, annexes, temp_dir)
@@ -180,7 +188,9 @@ def append_child(writer, child, temp_dir):
     return files, [{"documentNo": child.get("documentNo"), **item} for item in problems], evidence
 
 
-def build_packet_pdf(transaction, child_documents, output_path):
+def build_packet_pdf(transaction, child_documents, output_path, summary_page=True):
+    """The packet of a monthly set has no summary page: it starts with the first document.
+    What is missing is in the result, and a page in its place says so."""
     packet_payload = {**transaction, "documentNo": transaction.get("transactionNo")}
     step_order = {
         step.get("stepId"): index
@@ -191,24 +201,25 @@ def build_packet_pdf(transaction, child_documents, output_path):
         key=lambda child: (step_order.get(child.get("workflowStepId"), 999999), child.get("documentNo") or ""),
     )
 
-    # One checklist in front, then each document followed by its evidence.
+    # Each document followed by its evidence, with one checklist in front unless told otherwise.
     files, problems = [], []
     with tempfile.TemporaryDirectory() as temp_dir:
         writer = PdfWriter()
         for child in ordered_children:
-            child_files, document_problems, evidence_problems = append_child(writer, child, temp_dir)
+            child_files, document_problems, evidence_problems = append_child(writer, child, temp_dir, mark_gaps=not summary_page)
             files.extend(child_files)
             problems.extend(document_problems + evidence_problems)
 
-        cover_path = os.path.join(temp_dir, "workflow-summary.pdf")
-        build_doc(
-            cover_path,
-            "ชุดรวมเอกสาร Workflow",
-            packet_payload,
-            build_packet_story(transaction, ordered_children, files, problems),
-        )
-        for index, page in enumerate(PdfReader(cover_path).pages):
-            writer.insert_page(page, index)
+        if summary_page:
+            cover_path = os.path.join(temp_dir, "workflow-summary.pdf")
+            build_doc(
+                cover_path,
+                "ชุดรวมเอกสาร Workflow",
+                packet_payload,
+                build_packet_story(transaction, ordered_children, files, problems),
+            )
+            for index, page in enumerate(PdfReader(cover_path).pages):
+                writer.insert_page(page, index)
         page_count = len(writer.pages)
         with replacing(output_path) as part:
             writer.write(part)
@@ -231,7 +242,7 @@ def main():
     if output_dir:
         os.makedirs(output_dir, exist_ok=True)
 
-    metadata = build_packet_pdf(transaction, child_documents, args.output)
+    metadata = build_packet_pdf(transaction, child_documents, args.output, payload.get("summaryPage", True))
 
     result = {
         "name": os.path.basename(args.output),

@@ -62,6 +62,15 @@ test("a January set closed on 4 February goes into the Sheet and Drive of Januar
   }
   assert.ok(printed,"no PDF shows the last 4 digits, so this check proves nothing");
 
+  // The packet for the chat and the one on Drive are the same file, and it starts with the request.
+  const packet=await f.ok("download_packet",{batchId:set.batchId});
+  const text=pdfText(packet.path);
+  const onDrive=google.files().filter(x=>/workflow-transaction\.pdf$/.test(x.path));
+  assert.equal(onDrive.length,1);
+  assert.ok(onDrive[0].content.equals(await readFile(packet.path)));
+  assert.doesNotMatch(text,/ชุดรวมเอกสาร Workflow|รายการไฟล์หลักฐาน/);
+  assert.match(text.slice(0,300),/ใบเบิกจ่ายค่าใช้จ่าย\s+เลขที่ REQ-2027-01-0001/);
+
   // Again: nothing is sent a second time.
   const before=[a.paths(),google.files().map(x=>x.versions),google.calls.length];
   assert.equal((await a.close()).alreadyClosed,true);
@@ -133,7 +142,10 @@ test("a lost or unreadable file is named, and nothing is recorded until it is ba
   assert.deepEqual(status.problemFiles.map(p=>p.name).sort(),[lost,broken].sort());
   const packet=await a.f.ok("download_packet",{batchId:a.set.batchId});
   assert.match(packet.packetProblem,/ไม่สมบูรณ์/);
-  assert.match(pdfText(packet.path),/ไม่สมบูรณ์|ไม่ครบ/);
+  // There is no summary page: a page in the place of each of the two files says so.
+  const text=pdfText(packet.path);
+  assert.doesNotMatch(text,/รายการไฟล์หลักฐาน/);
+  assert.deepEqual([...new Set(text.match(/ยังไม่สมบูรณ์ กรุณาตรวจสอบไฟล์ \S+/g))].map(x=>x.split(" ").pop()).sort(),[lost,broken].sort());
   await rename(join(a.f.root,"lost"),join(raw,lost));
   await writeFile(join(raw,broken),good);
   assert.equal((await a.retry()).record.recorded,true);

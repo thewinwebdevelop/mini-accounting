@@ -50,11 +50,11 @@ class EvidencePacketTests(unittest.TestCase):
                 "pdfFiles": [{"name": file.name, "absolutePath": str(file)} for file in sorted(form.parent.glob("*.pdf"))],
                 "rawFiles": [{"name": file.name, "absolutePath": str(file)} for file in sorted(raw_dir.iterdir())]}
 
-    def workflow(self, *children):
+    def workflow(self, *children, **options):
         path = self.root / "packet.pdf"
         transaction = {"transactionNo": "TXN-2027-01-0001", "title": "ชุดทดสอบ", "status": "completed",
                        "steps": [{"stepId": child["workflowStepId"], "documentKind": child["documentKind"], "workflowStatus": "completed"} for child in children]}
-        return build_packet_pdf(transaction, list(children), str(path)), PdfReader(path).pages
+        return build_packet_pdf(transaction, list(children), str(path), **options), PdfReader(path).pages
 
     def test_attachment_numbers_are_the_ones_the_expense_lines_use(self):
         self.assertEqual(attachment_no("A1_receipt_002.jpg", 7), "A1-002")
@@ -150,6 +150,36 @@ class EvidencePacketTests(unittest.TestCase):
         self.assertFalse(any("สารบัญ" in page or "หน้าถัดไปคือ" in page for page in text))
         found = [name for page in text for name in ("REQUEST BILL 1", "REQUEST BILL 2", "CERTIFICATE BILL", "TRANSFER SLIP") if name in page]
         self.assertEqual(found, ["REQUEST BILL 1", "REQUEST BILL 2", "CERTIFICATE BILL", "TRANSFER SLIP"])
+
+    def test_the_packet_of_a_monthly_set_starts_with_its_first_document(self):
+        request = self.document("purchase_order", "PO-2027-01-0001", ["A1_receipt_001.pdf"])
+        original_pdf(request[2] / "A1_receipt_001.pdf", "REQUEST BILL")
+        voucher = self.document("payment_voucher", "PV-2027-01-0001", ["A4_reimbursement-slip_001.pdf"])
+        original_pdf(voucher[2] / "A4_reimbursement-slip_001.pdf", "TRANSFER SLIP")
+        children = [self.child(*request), self.child(*voucher)]
+        whole, old = self.workflow(*children)
+        old = [words(page) for page in old]
+        summary, pages = self.workflow(*children, summary_page=False)
+        text = [words(page) for page in pages]
+        self.assertEqual(text, old[1:])
+        self.assertEqual(summary, {"pageCount": whole["pageCount"] - 1, "evidenceFileCount": 2, "problemFiles": []})
+        self.assertIn("PO-2027-01-0001", text[0])
+        self.assertFalse(any("ชุดรวมเอกสาร Workflow" in page or "รายการไฟล์หลักฐาน" in page for page in text))
+
+    def test_a_monthly_set_without_a_summary_page_still_names_what_is_missing(self):
+        request = self.document("purchase_order", "PO-2027-01-0001", ["A1_receipt_001.pdf"])
+        voucher = self.document("payment_voucher", "PV-2027-01-0001")
+        children = [self.child(*request), self.child(*voucher), {"documentKind": "goods_receipt", "documentNo": "GR-1", "workflowStepId": "x", "pdfFiles": []}]
+        voucher[1].write_bytes(b"%PDF-1.4 cut off")
+        summary, pages = self.workflow(*children, summary_page=False)
+        names = ["A1_receipt_001.pdf", voucher[1].name, "PDF ของ GR-1"]
+        self.assertEqual(sorted(item["name"] for item in summary["problemFiles"]), sorted(names))
+        text = [words(page) for page in pages]
+        self.assertNotIn("ยังไม่สมบูรณ์", text[0])
+        gaps = [page for page in text if "ยังไม่สมบูรณ์" in page]
+        self.assertEqual(len(gaps), 3)
+        for name, page in zip(names, gaps):
+            self.assertIn(name, page)
 
     def test_a_document_of_a_set_shows_the_files_it_was_given_in_that_order(self):
         # Every file of a monthly set is stored with its request. The list says who shows it.
