@@ -336,6 +336,7 @@ function createLineWorkflowController(o) {
   });
   // Authenticated imports use app ownership; their synthetic storage scope is never a LINE recipient.
   async function importAssistant({
+    stockPlan,
     body,
     actor,
     duplicateDecision
@@ -353,7 +354,7 @@ function createLineWorkflowController(o) {
     if (placed && placed !== files.length) fail(400, 'ระบุขั้นให้ครบทุกไฟล์');
     const digest = createHash('sha256').update(JSON.stringify({
       templateId: body.templateId,
-      extracted,
+      extracted,...(stockPlan && {stockPlan}),
       // Unchanged for files without a category or steps, so earlier imports can still be repeated.
       files: files.map(f => [f.name, f.hash, ...(f.evidenceType ? [f.evidenceType] : []), ...(f.evidenceSteps ? [f.evidenceSteps] : [])])
     })).digest('hex');
@@ -367,7 +368,7 @@ function createLineWorkflowController(o) {
     let b = await store.beginAssistantImport({
       actor,
       requestId: body.requestId,
-      digest,
+      digest,stockPlan,
       template,
       duplicateDecision
     });
@@ -610,7 +611,7 @@ function createLineWorkflowController(o) {
       };
     }
     if (method === 'GET') return view(id, actor);
-    if (expenseSets.isSet(b)) fail(409, 'ชุดหลายบิลแก้ผ่าน MCP เท่านั้น');
+    if (b.stockPlan || expenseSets.isSet(b)) fail(409, 'ชุดหลายบิลแก้ผ่าน MCP เท่านั้น');
     if (action === 'primary') {
       // Data the assistant read belongs to the whole invoice, not to this file, so
       // choosing another file, or none, keeps it. LINE reads its data from the file.
@@ -851,6 +852,20 @@ function createLineWorkflowController(o) {
   }
   return {
     chat,
+    readStockFiles: readFiles,
+    async startStock({id,actor,plan,keys}){
+      let b=await store.getForActor(id,actor);
+      if(b.stockPlan!==plan.token) fail(409,"ตารางเปลี่ยน");
+      if(!b.stock){
+        await assertTemplateUnchanged(b);
+        if(!isDeepStrictEqual(JSON.parse(JSON.stringify(plan.template)),b.templateSnapshot)) fail(409,"แม่แบบเปลี่ยน");
+        b=await store.stockPatch({id,actor,revision:b.revision,keys,patch:{state:"ready",stock:plan.info}});
+      }
+      if(b.state==="ready") await store.confirm({id,actor,mode:"manual",expectedRevision:b.revision,context:plan.context});
+      if(b.state==="paused") await store.resume({id,actor});
+      if(b.state!=="manual") await executeLineWorkflowBatch({batchId:id,store,native:nativeFactory({actor,store})});
+      return store.get(id);
+    },
     importAssistant,
     addEvidence,
     sets: { view: setView, create: createSet, saveBill: saveSetBill, edit: editSet, move: moveSetBills, start: startSet },

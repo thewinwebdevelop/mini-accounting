@@ -98,7 +98,8 @@ const OWNER_ACTIONS = ["review","approve","revise","complete","sync_sheet","sync
 const SET_DECISIONS = ["set_approve","set_pull_back","set_close","set_discard_slip"];
 // The document team prepares and corrects drafts. The rest is for accounting and the owner,
 // whatever the team's own program offers.
-const STOCK_ACTIONS = ["stock_lines","stock_find","stock_vendors","stock_propose","stock_register"];
+const purchases=require("./stock-purchase.logic.js");
+const STOCK_ACTIONS = [...purchases.actions,"stock_lines","stock_find","stock_vendors","stock_propose","stock_register"];
 const NOT_FOR_DOCS_TEAM = [...STOCK_ACTIONS,"approve","revise","complete","sync_sheet","sync_drive","set_duplicate",...SET_DECISIONS];
 const SET_MESSAGE = {
   revise_step:"มีเอกสารในชุดที่ไม่ได้รับอนุมัติ แก้เอกสารเดิมด้วย expense_revise_step ถ้าต้องแก้บิลให้ดึงกลับด้วย expense_set_pull_back แล้วส่ง PDF ทั้งชุดใหม่",
@@ -407,6 +408,7 @@ async function expenseAssistant({actor,body,workflow,templates,profile,approver,
   }
   if (STOCK_ACTIONS.includes(action)) {
     if (!stock) reject(404,"ระบบยังไม่ได้เปิดงานซื้อสต๊อกผ่าน MCP");
+    if(purchases.actions.includes(action)) return purchases.scope.run(true,()=>purchases.purchase({actor,approver,body,workflow,stock,templates}));
     if (["stock_propose","stock_register"].includes(action)) return require("./stock-register.logic.js").registerStock({body,stock,approver});
     if (action === "stock_vendors") return findStockVendors({...body,vendors:await stock.vendors()});
     const [products,stockSkus,categories] = await Promise.all([stock.products(),stock.stockSkus(),stock.categories()]);
@@ -472,6 +474,10 @@ async function expenseAssistant({actor,body,workflow,templates,profile,approver,
   const deciding = OWNER_ACTIONS.includes(action) || sets && SET_DECISIONS.includes(action);
   if (!["status","draft","evidence","packet",...STEP_ACTIONS].includes(action) && !deciding || !ID.test(id)) reject(400,"คำสั่งไม่ถูกต้อง");
   if (deciding && !approver) reject(404,"ระบบยังไม่ได้เปิดการอนุมัติเอกสารผ่าน MCP");
+  if(stock && team!=="docs" && action==="pdf"){
+    const b=await workflow.store.getForActor(id,actor);
+    if(b.stock) return stepAction({actor,approver,body,view:{batch:b},workflow});
+  }
   const owned = b => b.source === "assistant" && b.ownerUserId === actor.userId && allowed(b.templateSnapshot);
   if (action==="packet") {
     // Read from the store: lookup scans a LINE invoice that was never scanned, which is a write.

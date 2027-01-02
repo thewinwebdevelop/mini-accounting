@@ -114,6 +114,20 @@ function transition(state, method, a) {
         String(b.reviewedContext?.documentNo || b.extractedContext?.fields?.documentNo || '').trim().normalize().toUpperCase() === a.documentNo);
     case 'findAssistantImport':
       return Object.values(state.batches).find(b => b.source === 'assistant' && b.ownerUserId === a.actor.userId && b.importRequestId === a.requestId) || null;
+    case 'stockByRef': {
+      const b=Object.values(state.batches).find(x=>x.stock && x.stock.refId===a.refId && x.ownerUserId===a.actor.userId);
+      if(!b) fail(404,'ไม่พบ Ref ID ซื้อสต๊อก');
+      return b;
+    }
+    case 'stockPatch': {
+      const b=owned(a.id,a.actor);
+      if(!b.stockPlan||b.revision!==a.revision) fail(409,'ข้อมูลเปลี่ยน ตรวจสถานะล่าสุด');
+      if(a.keys?.length){
+        transition(state,'assertSlipFree',a);
+        for(const k of a.keys) (state.slips||={})[k]={setId:b.id,refId:b.stock?.refId||a.patch.stock.refId,transactionNo:b.transactionNo};
+      }
+      return update(b,a.patch);
+    }
     case 'beginAssistantImport':
       {
         const old = transition(state, 'findAssistantImport', a);
@@ -130,6 +144,7 @@ function transition(state, method, a) {
           ownerUserId: a.actor.userId,
           importRequestId: a.requestId,
           importDigest: a.digest,
+          ...(a.stockPlan && {stockPlan:a.stockPlan}),
           ...(a.duplicateDecision && { duplicateDecision: a.duplicateDecision }),
           templateSnapshot: a.template,
           state: 'collecting',
@@ -459,7 +474,7 @@ function transition(state, method, a) {
 }
 function bindStore(invoke) {
   const store = {};
-  for (const method of ['get', 'queueScan', 'nextJob', 'appendEvidence', 'findActive', 'findByTransaction', 'findExpenseInvoices', 'findAssistantImport', 'beginAssistantImport', 'begin', 'update', 'confirm', 'reviseContext', 'placeEvidence', 'beginSet', 'findSetByRef', 'changeSet', 'moveSetBills', 'assertSlipFree', 'findSlip', 'recordSlip', 'settleSlip', 'discardSlip', 'listExpenseBatches', 'listSetsThrough', 'acceptEvent', 'finishEvent', 'claimJob', 'checkpoint', 'renew', 'progress', 'finishJob', 'failJob', 'resume']) store[method] = a => invoke(method, a);
+  for (const method of ['stockPatch','stockByRef','get', 'queueScan', 'nextJob', 'appendEvidence', 'findActive', 'findByTransaction', 'findExpenseInvoices', 'findAssistantImport', 'beginAssistantImport', 'begin', 'update', 'confirm', 'reviseContext', 'placeEvidence', 'beginSet', 'findSetByRef', 'changeSet', 'moveSetBills', 'assertSlipFree', 'findSlip', 'recordSlip', 'settleSlip', 'discardSlip', 'listExpenseBatches', 'listSetsThrough', 'acceptEvent', 'finishEvent', 'claimJob', 'checkpoint', 'renew', 'progress', 'finishJob', 'failJob', 'resume']) store[method] = a => invoke(method, a);
   store.get = id => invoke('get', typeof id === 'string' ? {
     id
   } : id);

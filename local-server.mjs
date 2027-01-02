@@ -435,6 +435,7 @@ const lineWorkflow = createLineWorkflowController({
 
 // What a stock purchase through the MCP is checked against. Inactive rows count too: their codes stay taken.
 const assistantStock = {
+  accountOf:id=>paymentAccounts()?.accountOf(id),
   register:(plan,actor)=>cloudDataRepository?cloudDataRepository.registerStock(plan,actor):
     plan.kind==="model"?require("./forms/stock-register.logic.js").insertModel(rootDir,plan):
       require("./forms/vendor.logic.js").registerStockVendor(rootDir,plan,actor),
@@ -533,7 +534,7 @@ if (cloudRun) useStorage({
 // Files of earlier documents leave the memory of a Cloud Run server while nobody else is using it.
 const CLOUD_FILES_KEPT = 60 * 1024 * 1024; // of the 512 MiB that the server has for everything
 // Drawing the PDFs of a large set takes most of that memory, so one set is worked on at a time.
-const SET_ACTIONS = ["set_create_draft", "prepare", "set_approve", "set_close", "packet"];
+const SET_ACTIONS = ["stock_prepare","stock_approve","stock_pay","set_create_draft", "prepare", "set_approve", "set_close", "packet"];
 let lastSetAction = Promise.resolve();
 const oneSetAtATime = (work) => {
   const run = lastSetAction.then(work);
