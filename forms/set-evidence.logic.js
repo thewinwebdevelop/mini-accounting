@@ -27,8 +27,7 @@ function evidenceRef(request, documentKind) {
 // The kind of document that shows a file stored with this request.
 const shownOn = (request, name) => requestEvidence(request).find((entry) => entry.name === name)?.showOn || "expense_request";
 
-// On Drive a monthly set has a folder for every bill under raw/, from this accounting month on.
-const BILL_FOLDERS_FROM = "2027-01";
+// On Drive a monthly set has a folder for every bill under raw/, whatever its accounting month.
 const SHARED_FOLDER = "หลักฐานใช้ร่วมหลายบิล";
 const REFUND_FOLDER = "สลิปโอนคืนผู้เบิก";
 const REFUND_EVIDENCE = ["reimbursementSlip", "transferSlip"];
@@ -94,4 +93,4 @@ function annexesOf(rootDir, document, own) {
   ].filter((group) => group.files.length);
 }
 
-module.exports = { BILL_FOLDERS_FROM, annexesOf, attachmentNoOf, billFolders, evidenceRef, requestEvidence, shownOn };
+module.exports = { annexesOf, attachmentNoOf, billFolders, evidenceRef, requestEvidence, shownOn };

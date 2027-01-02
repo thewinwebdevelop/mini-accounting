@@ -87,7 +87,7 @@ const {
 } = require("./vendor.logic.js");
 
 const storedFiles = require("./stored-files.logic.js");
-const { BILL_FOLDERS_FROM, annexesOf, billFolders, evidenceRef, shownOn } = require("./set-evidence.logic.js");
+const { annexesOf, billFolders, evidenceRef, shownOn } = require("./set-evidence.logic.js");
 const execFileAsync = promisify(execFile);
 const pdfGeneratorPath = path.join(__dirname, "..", "scripts", "generate_expense_pdfs.py");
 const workflowDocumentPdfGeneratorPath = path.join(__dirname, "..", "scripts", "generate_workflow_document_pdf.py");
@@ -5965,7 +5965,7 @@ function driveSyncDocumentName(documentKind, documentNo) {
 // bill has one even when all its evidence is shared, and asks for a check after the upload.
 async function buildWorkflowDriveManifest(rootDir, transaction, orderedChildren) {
   const files = [];
-  const request = transaction.accountingMonth >= BILL_FOLDERS_FROM && orderedChildren.find((doc) => doc.expenseSet);
+  const request = orderedChildren.find((doc) => doc.expenseSet);
   const bills = request ? billFolders(request) : null;
   const problems = [];
   const numberOf = (documentKind) => orderedChildren.filter((doc) => doc.documentKind === documentKind).map((doc) => normalizeDocumentWorkflowStatus(doc).documentNo)[0];
