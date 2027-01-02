@@ -12,7 +12,7 @@ from reportlab.platypus import Paragraph, Table
 
 from generate_expense_pdfs import build_reimbursement_story
 from generate_workflow_document_pdf import build_document_story
-from pdf_common import build_doc, file_names
+from pdf_common import build_doc
 from substitute_receipt_pdf import build_substitute_receipt_story
 
 FOOTER_Y = 9 * mm
@@ -99,12 +99,6 @@ class PdfLayoutTests(unittest.TestCase):
             self.assertIn(f"BILL-{i:02}", "".join(pages))
             self.assertIn(f"A3-{i:03}", "".join(pages))
         self.assertIn("3,210.00", pages[-1])
-
-    def test_many_file_names_stay_within_one_table_row(self):
-        names = [f"A1_receipt_{i:03}.png" for i in range(1, 91)]
-        self.assertEqual(file_names(names[:20]), ", ".join(names[:20]))
-        self.assertIn("และอีก 70 ไฟล์", file_names(names))
-        self.assertNotIn(names[20], file_names(names))
 
     def test_category_column_needs_a_real_category(self):
         def rendered(payload):

@@ -6,6 +6,7 @@ const {paysRequester} = require("./expense-step.logic.js");
 const {EVIDENCE_LABELS,getEvidenceRef} = require("./expense-request.logic.js");
 const {isSet,isCompleteDocsTemplate,cleanInfo,setSummary,LOCKED,REF_ID,slipRef} = require("./expense-set.logic.js");
 const {invoiceRecord,findDuplicates,describe} = require("./expense-duplicates.logic.js");
+const {expenseRound} = require("./expense-round.logic.js");
 const {ACTIONS,assertDocumentAccess} = require("./authorization.logic.js");
 
 const expenseTemplate = t => /^(director|outsource)_expense_(cash|transfer)$/.test(t?.templateId) &&
@@ -86,7 +87,7 @@ const NEXT_MESSAGE = {
 };
 // These only prepare drafts. Accepting a possible repeat is the owner's decision, so it
 // needs the same switch as an approval.
-const SET_ACTIONS = ["set_create","set_update","set_save_bill","set_remove","set_move","set_status","set_duplicate","set_create_draft"];
+const SET_ACTIONS = ["set_round","set_create","set_update","set_save_bill","set_remove","set_move","set_status","set_duplicate","set_create_draft"];
 const STEP_ACTIONS = ["prepare","pdf"];
 const OWNER_ACTIONS = ["review","approve","revise","complete","sync_sheet","sync_drive"];
 // These decide about a whole monthly set. Like the owner's actions they need the switch and
@@ -97,7 +98,9 @@ const SET_DECISIONS = ["set_approve","set_pull_back","set_close","set_discard_sl
 const NOT_FOR_DOCS_TEAM = ["approve","revise","complete","sync_sheet","sync_drive","set_duplicate",...SET_DECISIONS];
 const SET_MESSAGE = {
   revise_step:"มีเอกสารในชุดที่ไม่ได้รับอนุมัติ แก้เอกสารเดิมด้วย expense_revise_step ถ้าต้องแก้บิลให้ดึงกลับด้วย expense_set_pull_back แล้วส่ง PDF ทั้งชุดใหม่",
-  ask_owner_approval:"ส่ง PDF ทุกใบของชุดให้เจ้าของตรวจพร้อมกัน แล้วรออนุมัติครั้งเดียวด้วย expense_set_approve"
+  ask_owner_approval:"ส่ง PDF ทุกใบของชุดให้เจ้าของตรวจพร้อมกัน แล้วรออนุมัติครั้งเดียวด้วย expense_set_approve",
+  retry_record:"ปิดชุดแล้ว แต่ยังลง Google Sheet หรือ Google Drive ไม่ครบ แจ้งทีมบัญชีพร้อมสาเหตุ ห้ามแจ้งว่าลงสำเร็จ แล้วเรียก expense_complete_workflow อีกครั้งเพื่อลงเฉพาะส่วนที่ขาด ไม่ต้องถามเจ้าของซ้ำ",
+  done:"ปิดชุดและลง Google Sheet กับ Google Drive ของเดือนบัญชีแล้ว"
 };
 const TOKEN = /^[a-f0-9]{64}$/;
 
@@ -132,6 +135,16 @@ async function stepAction({actor,approver,body,view,workflow}) {
   // Every document of the set with the one token that approves them together.
   const setReview = () => (owner || worker).reviewSet({batch});
   // Whether the account may approve is only known when the switch is on.
+  // A closed monthly set goes into Google by itself. The set stays closed when that fails:
+  // the reason is reported beside it and the status asks for another try.
+  const recorded = async () => {
+    if (!isSet(batch) || !(await worker.workflowStatus({batch})).completedAt) return {};
+    try {
+      return {record:await owner.recordSet({batch})};
+    } catch (error) {
+      return {record:{recorded:false,problems:[{message:error.statusCode ? error.message : "ลง Google Sheet และ Google Drive ไม่สำเร็จ"}]}};
+    }
+  };
   const reviewed = doc => (owner || worker).reviewDocument({batch,documentNo:doc.documentNo});
 
   if (action === "pdf") {
@@ -171,8 +184,9 @@ async function stepAction({actor,approver,body,view,workflow}) {
       if (flow.nextAction === "complete_workflow") await owner.completeWorkflow({batch});
     } catch (error) {
       closed.continueError = error.statusCode ? error.message : "ปิดใบสำคัญจ่ายแล้ว แต่ปิด Workflow ไม่สำเร็จ อ่านสถานะแล้วทำต่อ";
+      return answer(closed);
     }
-    return answer(closed);
+    return answer({...closed,...await recorded()});
   }
   if (action === "prepare" && isSet(batch)) {
     if (!batch.transactionNo) reject(409,"ชุดนี้ยังไม่ได้สร้างร่าง ให้ใช้ expense_set_create_draft ก่อน");
@@ -218,12 +232,13 @@ async function stepAction({actor,approver,body,view,workflow}) {
       else if (!(await worker.workflowStatus({batch})).completedAt) await owner.completeWorkflow({batch});
     } catch (error) {
       result.continueError = error.statusCode ? error.message : "อนุมัติแล้ว แต่ทำขั้นตอนถัดไปไม่สำเร็จ อ่านสถานะแล้วทำต่อ";
+      return answer(result);
     }
-    return answer(result);
+    return answer({...result,...await recorded()});
   }
   if (action === "complete") {
     await owner.completeWorkflow({batch});
-    return answer({});
+    return answer(await recorded());
   }
   if (body.confirmSync !== true) reject(400,"ต้องถามเจ้าของก่อนซิงก์แต่ละรายการ");
   return answer({sync:await owner.syncWorkflow({batch,target:action === "sync_drive" ? "drive" : "sheet"})});
@@ -286,6 +301,10 @@ async function setAction({actor,approver,body,workflow,list,canRead,signing}) {
       own = await store.findAssistantImport({actor,requestId});
     }
     return own ? answer(own,{existing:true}) : answer(await sets.create({actor,requestId,templateId:body.templateId,set}));
+  }
+  if (action === "set_round") {
+    if (!MONTH.test(body.accountingMonth || "")) reject(400,"ระบุเดือนบัญชีแบบ YYYY-MM");
+    return expenseRound({actor,workflow,signing,accountingMonth:body.accountingMonth});
   }
   if (!ID.test(id)) reject(400,"ระบุชุดที่ต้องการ");
   const batch = await store.getForActor(id,actor);

@@ -363,7 +363,8 @@ test("uploadFilesToGoogleDrive uploads a manifest into a shared remote folder an
     assert.equal(result.drivePath, "หจก.สวีทเฮาส์ เดซี่/2569/02 รายจ่าย/เอกสารจากเว็บ/09/ใบสั่งซื้อ");
     assert.equal(result.uploadedFileCount, 2);
     assert.deepEqual(createdFolderNames, ["หจก.สวีทเฮาส์ เดซี่", "2569", "02 รายจ่าย", "เอกสารจากเว็บ", "09", "ใบสั่งซื้อ", "raw"]);
-    assert.deepEqual(uploadNames, ["PO-2026-09-0001__purchase-order.pdf", "PO-2026-09-0001__evidence.jpg"]);
+    // Files go up side by side, so either may start first.
+    assert.deepEqual(uploadNames.sort(), ["PO-2026-09-0001__evidence.jpg", "PO-2026-09-0001__purchase-order.pdf"]);
     assert.ok(calls.some((call) => call.options.method === "PUT"));
   } finally {
     await rm(rootDir, { recursive: true, force: true });

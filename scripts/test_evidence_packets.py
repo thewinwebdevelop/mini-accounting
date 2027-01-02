@@ -1,0 +1,172 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from PIL import Image
+from pypdf import PdfReader, PdfWriter
+from reportlab.lib.pagesizes import A4
+from reportlab.pdfgen import canvas
+
+from generate_workflow_document_pdf import build_document_pdf
+from generate_workflow_packet_pdf import build_packet_pdf
+from pdf_common import attachment_no, build_audit_packet_with_annexes, evidence_image
+from substitute_receipt_pdf import build_substitute_receipt_outputs
+
+
+def words(page):
+    return " ".join((page.extract_text() or "").split())
+
+
+def original_pdf(path, text="ORIGINAL BILL", pages=1, pagesize=A4):
+    page = canvas.Canvas(str(path), pagesize=pagesize)
+    for number in range(1, pages + 1):
+        page.drawString(60, 300, f"{text} {number}")
+        page.showPage()
+    page.save()
+
+
+class EvidencePacketTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+
+    def document(self, kind, number, raw=(), **more):
+        folder = self.root / number
+        (folder / "raw").mkdir(parents=True)
+        form = folder / f"01_{kind}.pdf"
+        payload = {"documentKind": kind, "documentNo": number, "title": "เอกสารทดสอบ", "rawFiles": list(raw), **more}
+        build_document_pdf(payload, str(form))
+        return payload, form, folder / "raw"
+
+    def packet(self, payload, form, raw_dir):
+        path = form.parent / "02_ชุดรวมเอกสาร_audit-packet.pdf"
+        return build_audit_packet_with_annexes(str(path), payload, str(raw_dir), str(form)), PdfReader(path).pages
+
+    def child(self, payload, form, raw_dir):
+        return {**payload, "workflowStepId": payload["documentKind"], "expectedRawFiles": payload["rawFiles"],
+                "pdfFiles": [{"name": file.name, "absolutePath": str(file)} for file in sorted(form.parent.glob("*.pdf"))],
+                "rawFiles": [{"name": file.name, "absolutePath": str(file)} for file in sorted(raw_dir.iterdir())]}
+
+    def workflow(self, *children):
+        path = self.root / "packet.pdf"
+        transaction = {"transactionNo": "TXN-2027-01-0001", "title": "ชุดทดสอบ", "status": "completed",
+                       "steps": [{"stepId": child["workflowStepId"], "documentKind": child["documentKind"], "workflowStatus": "completed"} for child in children]}
+        return build_packet_pdf(transaction, list(children), str(path)), PdfReader(path).pages
+
+    def test_attachment_numbers_are_the_ones_the_expense_lines_use(self):
+        self.assertEqual(attachment_no("A1_receipt_002.jpg", 7), "A1-002")
+        self.assertEqual(attachment_no("A2_full-tax-invoice_013.pdf", 7), "A2-013")
+        self.assertEqual(attachment_no("slip.jpg", 7), "7")
+
+    def test_original_pages_follow_the_form_directly_and_carry_their_number(self):
+        payload, form, raw = self.document("payment_voucher", "PV-2027-01-0001", ["A1_receipt_001.pdf", "A1_receipt_002.jpg"])
+        original_pdf(raw / "A1_receipt_001.pdf", pages=2)
+        Image.new("RGB", (800, 1200), "white").save(raw / "A1_receipt_002.jpg")
+        result, pages = self.packet(payload, form, raw)
+        evidence = [words(page) for page in pages[result["includedFormPages"]:]]
+        self.assertEqual(len(evidence), 3)
+        for page, text in zip(evidence, ["ORIGINAL BILL 1", "ORIGINAL BILL 2"]):
+            self.assertIn(text, page)
+            self.assertIn("A1-001", page)
+        self.assertIn("A1-002", evidence[2])
+        self.assertEqual(result["problemFiles"], [])
+
+    def test_a_rotated_page_keeps_its_content_and_an_upright_number(self):
+        payload, form, raw = self.document("payment_voucher", "PV-2027-01-0001", ["A1_receipt_001.pdf"])
+        original_pdf(self.root / "flat.pdf")
+        writer = PdfWriter(clone_from=str(self.root / "flat.pdf"))
+        writer.pages[0].rotate(90)
+        writer.write(str(raw / "A1_receipt_001.pdf"))
+        _, pages = self.packet(payload, form, raw)
+        page = pages[-1]
+        self.assertEqual(page.rotation, 0)
+        self.assertGreater(float(page.cropbox.width), float(page.cropbox.height))
+        positions = {}
+        page.extract_text(visitor_text=lambda text, _cm, matrix, *_: positions.update({text.strip(): matrix[:4]}) if "A1-001" in text else None)
+        self.assertTrue(positions)
+        self.assertTrue(all(abs(matrix[1]) < 0.01 for matrix in positions.values()), positions)
+
+    def test_a_phone_photo_is_reduced_and_turned_upright(self):
+        path = self.root / "photo.jpg"
+        exif = Image.Exif()
+        exif[0x0112] = 6
+        Image.effect_noise((4032, 3024), 60).convert("RGB").save(path, quality=90, exif=exif)
+        data, size = evidence_image(str(path))
+        self.assertEqual(max(size), 2000)
+        self.assertGreater(size[1], size[0])
+        self.assertLess(len(data), path.stat().st_size / 2)
+
+    def test_files_that_are_missing_or_do_not_open_are_named(self):
+        names = ["A1_receipt_001.jpg", "A1_receipt_002.pdf", "A1_receipt_003.jpg", "A1_receipt_004.pdf", "A1_receipt_005.heic"]
+        payload, form, raw = self.document("payment_voucher", "PV-2027-01-0001", names)
+        (raw / "A1_receipt_002.pdf").write_bytes(b"%PDF-1.4 cut off")
+        photo = self.root / "photo.jpg"
+        Image.effect_noise((900, 900), 60).save(photo)
+        (raw / "A1_receipt_003.jpg").write_bytes(photo.read_bytes()[:5000])
+        original_pdf(self.root / "open.pdf")
+        locked = PdfWriter(clone_from=str(self.root / "open.pdf"))
+        locked.encrypt("secret", algorithm="RC4-128")
+        locked.write(str(raw / "A1_receipt_004.pdf"))
+        (raw / "A1_receipt_005.heic").write_bytes(b"not a picture")
+        result, pages = self.packet(payload, form, raw)
+        self.assertEqual([(item["name"], item["reason"]) for item in result["problemFiles"]], [
+            (names[0], "ไม่พบไฟล์"), (names[1], "เปิดไฟล์ PDF ไม่ได้"), (names[2], "เปิดไฟล์รูปไม่ได้"),
+            (names[3], "ไฟล์ PDF มีรหัสผ่าน"), (names[4], "เปิดไฟล์รูปไม่ได้"),
+        ])
+        for name, page in zip(names, pages[result["includedFormPages"]:]):
+            self.assertIn(name, words(page))
+
+        # The packets inside the children are not trusted for the checklist.
+        summary, pages = self.workflow(self.child(payload, form, raw))
+        self.assertEqual([item["name"] for item in summary["problemFiles"]], names)
+        cover = words(pages[0])
+        for name in names:
+            self.assertIn(name, cover)
+        self.assertNotIn("หลักฐานอยู่ครบ", cover)
+
+    def test_three_documents_have_one_checklist_and_all_their_evidence(self):
+        request = self.document("purchase_order", "PO-2027-01-0001", ["A1_receipt_001.pdf", "A1_receipt_002.pdf"])
+        for number in (1, 2):
+            original_pdf(request[2] / f"A1_receipt_00{number}.pdf", f"REQUEST BILL {number} PAGE")
+        self.packet(*request)
+        voucher = self.document("payment_voucher", "PV-2027-01-0001", ["A4_reimbursement-slip_001.pdf"])
+        original_pdf(voucher[2] / "A4_reimbursement-slip_001.pdf", "TRANSFER SLIP")
+        self.packet(*voucher)
+
+        folder = self.root / "SR"
+        (folder / "raw").mkdir(parents=True)
+        original_pdf(folder / "raw" / "A1_receipt_001.pdf", "CERTIFICATE BILL")
+        receipt = {"documentKind": "substitute_receipt", "receiptNo": "SR-2027-01-0001", "documentNo": "SR-2027-01-0001", "rawFiles": ["A1_receipt_001.pdf"]}
+        (receipt_path,), _ = build_substitute_receipt_outputs(receipt, str(folder), str(folder / "raw"))
+
+        summary, pages = self.workflow(self.child(*request), self.child(receipt, Path(receipt_path), folder / "raw"), self.child(*voucher))
+        text = [words(page) for page in pages]
+        self.assertEqual(summary, {"pageCount": len(pages), "evidenceFileCount": 4, "problemFiles": []})
+        self.assertEqual(sum("รายการไฟล์หลักฐาน" in page for page in text), 1)
+        self.assertIn("หลักฐานอยู่ครบ 4 ไฟล์", text[0])
+        self.assertFalse(any("สารบัญ" in page or "หน้าถัดไปคือ" in page for page in text))
+        found = [name for page in text for name in ("REQUEST BILL 1", "REQUEST BILL 2", "CERTIFICATE BILL", "TRANSFER SLIP") if name in page]
+        self.assertEqual(found, ["REQUEST BILL 1", "REQUEST BILL 2", "CERTIFICATE BILL", "TRANSFER SLIP"])
+
+    def test_a_certificate_made_before_this_version_is_not_given_its_evidence_twice(self):
+        folder = self.root / "SR"
+        (folder / "raw").mkdir(parents=True)
+        original_pdf(folder / "raw" / "A1_receipt_001.pdf", "CERTIFICATE BILL")
+        original_pdf(folder / "01_old.pdf", "OLD CERTIFICATE WITH CERTIFICATE BILL")
+        receipt = {"documentKind": "substitute_receipt", "documentNo": "SR-2026-09-0001", "rawFiles": ["A1_receipt_001.pdf"]}
+        summary, pages = self.workflow(self.child(receipt, folder / "01_old.pdf", folder / "raw"))
+        self.assertEqual(sum("CERTIFICATE BILL" in words(page) for page in pages), 1)
+        self.assertEqual(summary["problemFiles"], [])
+
+    def test_a_document_without_its_pdf_is_named(self):
+        payload, form, raw = self.document("payment_voucher", "PV-2027-01-0001")
+        child = self.child(payload, form, raw)
+        form.unlink()
+        summary, pages = self.workflow(child, {"documentKind": "purchase_order", "documentNo": "PO-1", "workflowStepId": "x", "pdfFiles": []})
+        self.assertEqual([item["name"] for item in summary["problemFiles"]], [form.name, "PDF ของ PO-1"])
+        self.assertIn("PDF ของ PO-1", words(pages[0]))
+
+
+if __name__ == "__main__":
+    unittest.main()

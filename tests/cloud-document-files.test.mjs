@@ -218,7 +218,7 @@ test("restoring a document skips files it already has, keeps the rest and report
     assert.deepEqual(downloads, [names[3]]);
     await rm(join(rootDir, folderPath, "raw", names[5]));
     broken = names[5];
-    await assert.rejects(files.materialize({ record: document }));
+    await assert.rejects(files.materialize({ record: document }), (error) => error.message.includes("file-5.png") && error.statusCode === 503 && !!error.cause);
   } finally {
     await rm(rootDir, { recursive: true, force: true });
   }

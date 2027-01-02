@@ -40,12 +40,13 @@ class WorkflowAuditPacketPdfTests(unittest.TestCase):
             metadata = build_packet(payload, str(form_path), str(raw_dir), str(packet_path))
 
             text = "\n".join(page.extract_text() or "" for page in PdfReader(packet_path).pages)
-            self.assertIn("ชุดรวมหลักฐาน", text)
+            self.assertNotIn("สารบัญหลักฐาน", text)
             self.assertIn("PO-2026-09-0001", text)
             self.assertIn("quote.txt", text)
-            self.assertIn("delivery.pdf", text)
+            self.assertEqual(metadata["problemFiles"], [])
             self.assertEqual(metadata["annexedRawFiles"], 2)
-            self.assertGreater(len(PdfReader(packet_path).pages), len(PdfReader(form_path).pages))
+            # The form, a page for the file a PDF cannot show, and the original PDF without a page before it.
+            self.assertEqual(len(PdfReader(packet_path).pages), len(PdfReader(form_path).pages) + 2)
 
     def test_annex_names_the_real_evidence_type(self):
         files = {

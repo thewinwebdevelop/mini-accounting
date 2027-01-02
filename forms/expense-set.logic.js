@@ -338,5 +338,5 @@ function moveBills(from, to, billIds) {
 
 module.exports = {
   SET_MAX_FILES, SET_MAX_BILLS, LOCKED, INFO_FIELDS, isSet, isCompleteDocsTemplate, cleanInfo, attachments, expenseLines, categoryTotals, setContext,
-  setDigest, requestFields, nextRefId, REF_ID, certificateLines, billPeriod, slipRef, slipKeys, compareSlip, checkSet, setSummary, changeSet, moveBills, fileIdOf
+  setDigest, requestFields, nextRefId, REF_ID, certificateLines, billPeriod, slipRef, slipKeys, compareSlip, checkSet, setSummary, changeSet, moveBills, fileIdOf, netPayment, billName
 };

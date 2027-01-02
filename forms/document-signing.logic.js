@@ -101,7 +101,7 @@ function createDocumentSigning({ signerFor, accountOf, accountChange = async () 
     if (change) warnings.push(change);
     return { signers, warnings, ...(account && { requesterAccount: account }) };
   };
-  return Object.assign(sign, { approverWarnings });
+  return Object.assign(sign, { approverWarnings, accountOf, accountChange });
 }
 
 const cents = value => Math.round(Number(String(value ?? "").replace(/,/g, "")) * 100) || 0;

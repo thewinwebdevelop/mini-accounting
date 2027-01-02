@@ -72,7 +72,8 @@ Rules the backend enforces:
 - The status history records `via: "mcp"`, the account id and the reviewToken. approvedBy ends with "(ผ่าน AI/MCP)".
 - When the owner has named approvers in /company-settings for a document kind, EXPENSE_MCP_OWNER must be one of them on that date. Otherwise the review has `canApprove: false` with the reason in `approvalBlocked`, and the approval returns 403. The name and position printed on the document are stored in `approverSnapshot` at approval and never change afterwards; approvedBy stays the account name.
 - expense_download_packet takes only `batchId` and returns `transactionNo`, `completedAt`, `fileName`, `sha256`, `size` and `path`. It reads the stored file and renders, approves and syncs nothing. A workflow that is open or cancelled, a file that is missing or incomplete (409), a batch not imported by this account (404) and a file over 23 MiB (413) are refused with the reason. To create a missing file, use the refresh button on the web page. Release the server before this client: an older server answers "คำสั่งไม่ถูกต้อง".
-- Completing through MCP never syncs Google, even when the template has syncGoogleDrive on. The web still follows that setting.
+- Completing through MCP never syncs Google, even when the template has syncGoogleDrive on. The web still follows that setting. The exception is a monthly set, below.
+- A packet that lacks a file or has one that does not open carries `packetProblem` and `problemFiles`, here and in the status. Its first page says so too.
 - Only manual-mode expense batches imported by the same account are covered. Stock documents, cancellation, evidence of existing documents and payment stay on the web.
 
 The backend cannot prove that a person confirmed, so keep expense_approve_step and both sync tools on manual approval in the client.
@@ -89,6 +90,7 @@ One expense request that covers many bills. SETS needs `EXPENSE_SETS=1` on the b
 | expense_set_save_bill | SETS | Adds or corrects one bill and appends its files, at most 20 files and 20 MiB per call and 200 files per set. Files that were not stored are named in `missingFiles` |
 | expense_set_remove, expense_set_move | SETS | Removes a bill or files, or moves bills with their files to another set |
 | expense_set_status | SETS | Bills, attachment numbers, category totals, `submitErrors` and `warnings`. A bill without a file is a submit error. With `paths` it compares every original with what is stored |
+| expense_set_round | SETS | Reads every monthly set of one accounting month, with its bills, problems and what was unpaid at month end, in one call |
 | expense_set_create_draft | SETS | Creates the transaction and the draft request. expense_prepare_step then prepares and submits every document before the voucher, and returns their PDFs with one `approval` |
 | expense_set_duplicate | SETS + APPROVE | Records the owner's decision that a bill is not a repeat |
 | expense_set_approve | SETS + APPROVE | Approves every document before the voucher at once, recorded on each one. Needs `setReviewToken` and `netPayment` from the prepared PDFs |
@@ -96,6 +98,9 @@ One expense request that covers many bills. SETS needs `EXPENSE_SETS=1` on the b
 | expense_set_close | SETS + APPROVE | Closes the voucher with the transfer slip, without a second approval when everything matches |
 | expense_set_discard_slip | SETS + APPROVE | Releases a slip that the owner decided does not belong to the set. Also releases the slip of a set whose workflow was cancelled: until then it counts as used. The reason, date and person stay in `slipHistory` |
 
+- Once a monthly set is closed, here or on the web, the server records it in the Google Drive folder and Sheet of its accounting month without asking. `record` is `{recorded, problems}`. A missing or unreadable file stops both. A failure never reopens the set: `nextAction` stays `retry_record`, and expense_complete_workflow or the same expense_set_close tries the missing part again without doubling rows or files. Nothing else is recorded by itself.
+- From accounting month 2027-01 every recorded item also gets one row per bill in the tab `<month> รายบิล`. Count the month's expenses from that tab only; the summary tab repeats the same money. When the bills do not add up to the request, nothing is written.
+- expense_set_round reads a whole month at once. `complete=false` means `total` is null and `missing` names what could not be read. `unpaidAtMonthEnd` counts sets of that month or earlier without a transfer by its last day, whenever it is read. `total` includes drafts. `totalsByStatus` splits it by status; only the `waiting_transfer` amount is approved and ready to transfer.
 - Tools with SETS alone only prepare, submit and edit drafts. A client without APPROVE has no tool that approves, completes, revises or syncs.
 - Bills change only while the request is a draft. After that every change returns 409 and stores nothing. The web shows such a request read-only, with approval as usual.
 - A set is submitted only when the company page names a reviewer and a payer and the requester has filled in a bank account on the profile page. `submitErrors` names what is missing. Other documents only return `warnings`.

@@ -440,6 +440,8 @@ async function resolveUploadFolder({ config, drivePath, accessToken, fetchImpl }
   return { rootFolder, rootPathParts: [...root.parts, month, ...rest] };
 }
 
+const PARALLEL_UPLOADS = 4;
+
 async function uploadFilesToGoogleDrive({
   rootDir,
   drivePath,
@@ -457,10 +459,10 @@ async function uploadFilesToGoogleDrive({
       relativePath: normalizeManifestRelativePath(file?.relativePath),
     }))
     .sort((a, b) => a.relativePath.localeCompare(b.relativePath));
-  let uploadedFileCount = 0;
+  const folderOf = (file) => (path.posix.dirname(file.relativePath) === "." ? "" : path.posix.dirname(file.relativePath));
 
   for (const file of manifest) {
-    const dirname = path.posix.dirname(file.relativePath) === "." ? "" : path.posix.dirname(file.relativePath);
+    const dirname = folderOf(file);
     if (!directoryCache.has(dirname)) {
       const folder = await ensureDrivePath({
         accessToken,
@@ -470,11 +472,20 @@ async function uploadFilesToGoogleDrive({
       });
       directoryCache.set(dirname, folder.id);
     }
+  }
+
+  // A monthly set can hold close to 200 files. One at a time outlasts a request.
+  // Every name is used once, so files uploaded together never create each other twice.
+  const waiting = [...manifest];
+  const uploadNext = async () => {
+    const file = waiting.shift();
+    if (!file) return;
+    const parentId = directoryCache.get(folderOf(file));
     const existingFile = await findDriveFile({
       accessToken,
       fetchImpl,
       name: path.posix.basename(file.relativePath),
-      parentId: directoryCache.get(dirname),
+      parentId,
     });
     await uploadFileToDrive({
       accessToken,
@@ -484,11 +495,19 @@ async function uploadFilesToGoogleDrive({
         name: path.posix.basename(file.relativePath),
         relativePath: file.relativePath,
       },
-      parentId: directoryCache.get(dirname),
+      parentId,
       fileId: existingFile?.id || "",
     });
-    uploadedFileCount += 1;
-  }
+    return uploadNext();
+  };
+  // Let the uploads that already started finish before a failure is reported, or a
+  // retry could create the same file next to one that is still being written.
+  const uploads = await Promise.allSettled(Array.from({ length: PARALLEL_UPLOADS }, () => uploadNext().catch((error) => {
+    waiting.length = 0;
+    throw error;
+  })));
+  const failed = uploads.find((upload) => upload.status === "rejected");
+  if (failed) throw failed.reason;
 
   return {
     syncStatus: "synced",
@@ -496,7 +515,7 @@ async function uploadFilesToGoogleDrive({
     driveFolderId: rootFolder.id,
     driveFolderUrl: rootFolder.webViewLink || `https://drive.google.com/drive/folders/${rootFolder.id}`,
     drivePath: rootPathParts.join("/"),
-    uploadedFileCount,
+    uploadedFileCount: manifest.length,
     syncedAt: now(),
   };
 }

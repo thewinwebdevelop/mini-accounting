@@ -195,8 +195,10 @@ for i in range(5): Image.new("RGB",(60,60),(40*i,90,200-40*i)).save(f"{sys.argv[
     assert.deepEqual(stored.evidenceFiles[key].map(x=>[x.storedName,x.originalName]),[[name,`${i}.png`]]);
     assert.deepEqual([stored.evidence[key].ref,stored.evidence[key].label,stored.evidence[key].files],[ref,label,[name]]);
     assert.deepEqual(await readFile(join(f.root,stored.folderPath,"raw",name)),await readFile(args.paths[i]));
-    assert.equal(packet.filter(text=>text.includes("เอกสารแนบท้าย")&&text.includes(`${ref}: `)&&text.includes(name)).length,1,`${name}\n${packet.join("\n")}`);
+    // The evidence page itself carries a small number with its category; no cover page comes before it.
+    assert.equal(packet.filter(text=>text.includes(`แนบ ${ref}-001 · ${label} · ${first.document.documentNo}`)).length,1,`${name}\n${packet.join("\n")}`);
   }
+  assert.ok(!packet.some(text=>text.includes("เอกสารแนบท้าย")));
   assert.equal(stored.rawFiles.length,5);
 
   // The substitute receipt has its own categories: the payment slip keeps its place.

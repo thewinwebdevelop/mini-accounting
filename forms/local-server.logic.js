@@ -1060,6 +1060,22 @@ function getFirstExpenseCategory(lines = []) {
   return `${categories[0]} +${categories.length - 1}`;
 }
 
+// One sheet row per expense line. A monthly set has a line for every bill. Another request
+// may have lines without amounts of their own; it is then recorded as a whole.
+function billsOfExpenseRequest(payload) {
+  const cents = (value) => Math.round(Number(value || 0) * 100);
+  const bills = (payload.expenseLines || []).map((line, index) => ({
+    billKey: line.billId || String(index + 1), date: line.date || payload.expenseDate || "", category: line.category || "",
+    title: line.description || payload.requestTitle || "", purpose: line.purpose || payload.businessPurpose || "",
+    payeeName: line.vendor || payload.expenseVendorName || payload.paymentTargetName || "", billNo: line.billNo || "",
+    amountBeforeVat: line.amountBeforeVat, vatAmount: line.vatAmount, withholdingTax: line.withholdingTax,
+    netPayment: (cents(line.amountBeforeVat) + cents(line.vatAmount) - cents(line.withholdingTax)) / 100,
+    attachmentNos: (line.attachmentNos || []).join(", "), note: line.note || "",
+  }));
+  const whole = bills.reduce((sum, bill) => sum + cents(bill.netPayment), 0) === cents(payload.totals?.netPayment);
+  return whole || payload.expenseSet ? bills : [];
+}
+
 function buildExpenseRequestSheetEntry(payload = {}, driveMetadata = {}, approvedAt = "") {
   return {
     sourceKey: `expense_request:${payload.requestNo}`,
@@ -1076,6 +1092,10 @@ function buildExpenseRequestSheetEntry(payload = {}, driveMetadata = {}, approve
     withholdingTax: payload.totals?.withholdingTax || "0.00",
     netPayment: payload.totals?.netPayment || "0.00",
     documentUrl: driveMetadata?.driveFolderUrl || "",
+    documentDate: payload.expenseDate || "",
+    refId: payload.expenseSet?.refId || payload.setRef?.refId || "",
+    transactionNo: payload.transactionNo || "",
+    bills: billsOfExpenseRequest(payload),
   };
 }
 
@@ -1095,6 +1115,8 @@ function buildSubstituteReceiptSheetEntry(payload = {}, driveMetadata = {}, appr
     withholdingTax: "0.00",
     netPayment: payload.totals?.totalAmount || "0.00",
     documentUrl: driveMetadata?.driveFolderUrl || "",
+    documentDate: payload.receiptDate || "",
+    transactionNo: payload.transactionNo || "",
   };
 }
 
@@ -1171,6 +1193,8 @@ function buildWorkflowTransactionSheetEntry(transaction, sourceDocument) {
     accountingMonth: transaction.accountingMonth,
     documentNo: transaction.transactionNo,
     documentUrl: transaction.driveSync?.driveFolderUrl || "",
+    transactionNo: transaction.transactionNo,
+    sourceDocumentNo: sourceEntry.documentNo,
   };
   const emittedAmounts = [
     entry.amountBeforeVat,
@@ -4848,6 +4872,13 @@ async function getWorkflowTransaction(rootDir, transactionNo) {
 // so it is injected here before the record reaches normalizeDocumentWorkflowStatus
 // (in workflow.logic.js). Every kind must reach native "completed" before its
 // workflow step unlocks the next step.
+// The files a document says it has. The folder alone cannot tell that one is missing.
+function rawFileNames(payload) {
+  return (Array.isArray(payload?.rawFiles) ? payload.rawFiles : [])
+    .map((file) => (typeof file === "string" ? file : file?.storedName || file?.name))
+    .filter(Boolean);
+}
+
 async function findLightweightWorkflowDocuments(rootDir, transactionNo) {
   if (!transactionNo) return [];
   const records = await listWorkflowDocuments(rootDir, { transactionNo });
@@ -4867,6 +4898,7 @@ async function findLightweightWorkflowDocuments(rootDir, transactionNo) {
     folderPath: record.folderPath,
     pdfFiles: await listWorkflowDocumentPdfFiles(rootDir, record.folderPath, record.documentKind, record.documentNo),
     rawFiles: await listWorkflowDocumentRawFiles(rootDir, record.folderPath, record.documentKind, record.documentNo),
+    expectedRawFiles: rawFileNames(record.payload),
     workflowStepId: record.workflowStepId,
     completedAt: record.payload?.completedAt || "",
     completedBy: record.payload?.completedBy || "",
@@ -4913,6 +4945,7 @@ async function readExpenseRequestChildDocument(rootDir, record) {
       // payload, the same way substituteReceiptDocs does below.
       pdfFiles: record.pdfFiles,
       rawFiles: record.rawFiles,
+      expectedRawFiles: rawFileNames(payload),
       documentKind: "expense_request",
     };
   } catch (error) {
@@ -4983,6 +5016,7 @@ async function findWorkflowChildDocuments(rootDir, transactionNo) {
     folderPath: record.folderPath,
     pdfFiles: record.pdfFiles,
     rawFiles: record.rawFiles,
+    expectedRawFiles: rawFileNames(record.payload),
     documentKind: "substitute_receipt",
   }));
 
@@ -5163,6 +5197,11 @@ function normalizeWorkflowSheetSyncMetadata(value) {
     if (!isSafeWorkflowSheetId(normalized.spreadsheetId) || !isSafeWorkflowSpreadsheetUrl(value.spreadsheetUrl, normalized.spreadsheetId)
       || !Number.isInteger(value.rowNumber) || value.rowNumber < 1) throw new Error("ข้อมูลการซิงก์ Google Sheets ไม่ถูกต้อง");
     normalized.spreadsheetUrl = value.spreadsheetUrl; normalized.rowNumber = value.rowNumber;
+    if (value.billSheetName !== undefined) {
+      copyText("billSheetName", true);
+      if (!Number.isInteger(value.billRowCount) || value.billRowCount < 1) throw new Error("ข้อมูลการซิงก์ Google Sheets ไม่ถูกต้อง");
+      normalized.billRowCount = value.billRowCount;
+    }
   } else if (status === "blocked_child_rows") {
     copyText("code", true); copyText("error", true); copyEmptyTimestamp(); copyText("updatedAt", true);
     if (normalized.code !== "workflow_child_sheet_rows_exist" || !Array.isArray(value.conflicts)) throw new Error("ข้อมูลการซิงก์ Google Sheets ไม่ถูกต้อง");
@@ -5174,7 +5213,7 @@ function normalizeWorkflowSheetSyncMetadata(value) {
     });
   } else {
     copyText("code", true); copyText("error", true); copyEmptyTimestamp(); copyText("updatedAt", true);
-    if (!["workflow_sheet_preflight_failed", "workflow_sheet_sync_failed"].includes(normalized.code)) throw new Error("ข้อมูลการซิงก์ Google Sheets ไม่ถูกต้อง");
+    if (!["workflow_sheet_preflight_failed", "workflow_sheet_sync_failed", "workflow_sheet_bills_mismatch"].includes(normalized.code)) throw new Error("ข้อมูลการซิงก์ Google Sheets ไม่ถูกต้อง");
     const priorFields = ["sourceKey", "sourceDocumentKind", "sourceDocumentNo", "spreadsheetId", "spreadsheetUrl", "sheetName", "rowNumber"];
     if (priorFields.some((key) => value[key] !== undefined)) {
       copyText("sourceKey", true); copyText("sourceDocumentKind", true); copyText("sourceDocumentNo", true);
@@ -5293,7 +5332,7 @@ async function syncWorkflowTransactionToSheets({ rootDir, transactionNo, conflic
             || !isSafeWorkflowSpreadsheetUrl(recorded.spreadsheetUrl, recorded.spreadsheetId)
             || !isSafeWorkflowSheetText(recorded.sheetName) || recorded.sheetName !== transaction.accountingMonth
             || !Number.isInteger(recorded.rowNumber) || recorded.rowNumber < 1) throw new Error("invalid recorder result");
-          const result = { syncStatus: "synced", sourceKey: entry.sourceKey, sourceDocumentKind: source.documentKind, sourceDocumentNo: source.documentKind === "expense_request" ? source.requestNo : source.receiptNo, sourceWorkflowStepId: source.workflowStepId || "", spreadsheetId: recorded.spreadsheetId || "", spreadsheetUrl: recorded.spreadsheetUrl || "", sheetName: recorded.sheetName || "", rowNumber: recorded.rowNumber || 0, syncedAt: stamp, updatedAt: stamp };
+          const result = { syncStatus: "synced", sourceKey: entry.sourceKey, sourceDocumentKind: source.documentKind, sourceDocumentNo: source.documentKind === "expense_request" ? source.requestNo : source.receiptNo, sourceWorkflowStepId: source.workflowStepId || "", spreadsheetId: recorded.spreadsheetId || "", spreadsheetUrl: recorded.spreadsheetUrl || "", sheetName: recorded.sheetName || "", rowNumber: recorded.rowNumber || 0, ...(recorded.billSheetName && { billSheetName: recorded.billSheetName, billRowCount: recorded.billRowCount }), syncedAt: stamp, updatedAt: stamp };
           await withWorkflowMutationGate(rootDir, transactionNo, async () => {
             await assertWorkflowCancellationBarrier(rootDir, transaction);
             await writeWorkflowSheetSyncMetadata(rootDir, transaction, result);
@@ -5301,16 +5340,19 @@ async function syncWorkflowTransactionToSheets({ rootDir, transactionNo, conflic
           return result;
         } catch (error) {
           if (error?.safeCancellationError) throw error;
+          // Amounts that do not match are ours to explain. Anything else stays on the server.
+          const mismatch = error?.code === "BILL_ROWS_MISMATCH";
+          const reason = mismatch ? error.message : "ไม่สามารถซิงก์ Google Sheets ได้";
           await withWorkflowMutationGate(rootDir, transactionNo, async () => {
             await assertWorkflowCancellationBarrier(rootDir, transaction);
             const prior = await readWorkflowSheetSyncMetadata(rootDir, transaction);
-            await writeWorkflowSheetSyncMetadata(rootDir, transaction, { ...(prior || {}), syncStatus: "sync_failed", code: "workflow_sheet_sync_failed", error: "ไม่สามารถซิงก์ Google Sheets ได้", syncedAt: "", updatedAt: now() });
+            await writeWorkflowSheetSyncMetadata(rootDir, transaction, { ...(prior || {}), syncStatus: "sync_failed", code: mismatch ? "workflow_sheet_bills_mismatch" : "workflow_sheet_sync_failed", error: reason, syncedAt: "", updatedAt: now() });
           });
-          throw new Error("ไม่สามารถซิงก์ Google Sheets ได้");
+          throw Object.assign(new Error(reason), mismatch && { code: error.code });
         }
       });
     } catch (error) {
-      if (error?.safeCancellationError) throw error;
+      if (error?.safeCancellationError || error?.code === "BILL_ROWS_MISMATCH") throw error;
       throw new Error("ไม่สามารถซิงก์ Google Sheets ได้");
     }
   })();
@@ -5333,18 +5375,39 @@ async function syncWorkflowTransactionToSheets({ rootDir, transactionNo, conflic
 async function generatePacketPdfSafely(packetGenerator, { rootDir, transaction, childDocuments, outputPath, companySettingsResolver }) {
   try {
     const company = await resolveWorkflowPacketCompany({ rootDir, transaction, childDocuments, companySettingsResolver });
-    await packetGenerator({
+    const made = await packetGenerator({
       transaction: { ...transaction, company },
-      childDocuments: childDocuments.map(formatWorkflowChildDocumentForResponse),
+      childDocuments: childDocuments.map((doc) => ({
+        ...formatWorkflowChildDocumentForResponse(doc),
+        expectedRawFiles: doc.expectedRawFiles || [],
+        rawDir: path.join(rootDir, doc.folderPath, "raw"),
+        evidence: doc.evidence,
+        evidenceFiles: doc.evidenceFiles,
+        company,
+      })),
       outputPath,
     });
-    return { ok: true };
+    const problemFiles = Array.isArray(made?.problemFiles) ? made.problemFiles : [];
+    return { ok: true, problemFiles };
   } catch (error) {
     console.error(
       `ไม่สามารถสร้าง PDF ชุดรวมเอกสารของ workflow transaction ${transaction.transactionNo} ได้: ${error.message}`,
     );
-    return { ok: false, error: error.message };
+    return { ok: false, error: error.message, problemFiles: [] };
   }
+}
+
+// Kept with the transaction, so whoever reads it later is told that the packet
+// is not complete and which file is the reason, not only the one who made it.
+function recordPacketState(rootDir, transactionNo, childDocuments, { ok, problemFiles }, now) {
+  return withWorkflowMutationGate(rootDir, transactionNo, async () => {
+    const latest = await getWorkflowTransaction(rootDir, transactionNo);
+    if (!latest) throw new Error("ไม่พบธุรกรรม");
+    await assertWorkflowCancellationBarrier(rootDir, latest);
+    const packet = { complete: ok && !problemFiles.length, generated: ok, problemFiles, checkedAt: now() };
+    await persistWorkflowTransaction(rootDir, { ...latest, packet }, childDocuments);
+    return packet;
+  });
 }
 
 // The cover must name the same company as the documents behind it, so it uses
@@ -5446,6 +5509,7 @@ async function refreshWorkflowTransaction({
       companySettingsResolver,
       outputPath: path.join(absoluteFolderPath, "pdf", WORKFLOW_PACKET_PDF_FILE_NAME),
     });
+    updated.packet = await recordPacketState(rootDir, transactionNo, childDocuments, packetResult, now);
   }
 
   const pdfFiles = await listWorkflowTransactionPdfFiles(rootDir, updated.folderPath, updated.transactionNo);
@@ -5595,6 +5659,7 @@ async function completeWorkflowTransaction({
     companySettingsResolver,
     outputPath: path.join(absoluteFolderPath, "pdf", WORKFLOW_PACKET_PDF_FILE_NAME),
   });
+  updated.packet = await recordPacketState(rootDir, transactionNo, childDocuments, packetResult, now);
 
   if (autoSyncDrive && updated.templateSnapshot?.syncGoogleDrive) {
     // syncWorkflowTransactionToDrive never throws past itself (a failed
@@ -5619,6 +5684,14 @@ async function completeWorkflowTransaction({
 // re-opened after already having a child document. The HTTP route for this
 // (GET /api/workflow-transactions/:transactionNo/prefill) is wired in a later
 // task, the same way Task 5's storage functions waited for their route.
+// The evidence files the documents of a workflow say they have but that are not stored.
+async function missingWorkflowFiles(rootDir, transactionNo) {
+  return (await findWorkflowChildDocuments(rootDir, transactionNo)).flatMap((doc) => {
+    const stored = new Set((doc.rawFiles || []).map((file) => file.name));
+    return (doc.expectedRawFiles || []).filter((name) => !stored.has(name));
+  });
+}
+
 async function getWorkflowTransactionPrefill({ rootDir, transactionNo, documentKind, stepId }) {
   const transaction = await getWorkflowTransaction(rootDir, transactionNo);
   if (!transaction) throw new Error("ไม่พบ Workflow transaction");
@@ -6034,6 +6107,7 @@ async function syncWorkflowTransactionToDrive({
 }
 
 module.exports = {
+  missingWorkflowFiles,
   returnDocumentToDraft,
   readRequestRef,
   withWorkflowMutationGate,

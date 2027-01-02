@@ -133,9 +133,10 @@ function assertValidStep(kind, payload) {
 }
 
 // The single place that decides what the assistant may do next.
-function nextAction({ mode, cancelled, completedAt, current, sheet, drive }) {
+function nextAction({ mode, cancelled, completedAt, current, sheet, drive, inSet }) {
   if (cancelled) return 'none';
-  if (completedAt) return sheet === 'synced' && drive === 'synced' ? 'done' : 'ask_sync';
+  // The owner agreed once that a closed monthly set is recorded. Anything else is asked.
+  if (completedAt) return sheet === 'synced' && drive === 'synced' ? 'done' : inSet ? 'retry_record' : 'ask_sync';
   if (mode !== 'manual') return 'open_web';
   if (!current) return 'complete_workflow';
   if (current.status === 'draft') return current.rejected ? 'revise_step' : 'prepare_step';

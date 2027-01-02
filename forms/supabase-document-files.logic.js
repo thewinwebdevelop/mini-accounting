@@ -251,7 +251,11 @@ function createDocumentFileSynchronizer({
       // Reading a large set again and again must not download it each time.
       if (await hasSameBytes(targetPath, String(row.source_sha256 || ""))) return;
       await mkdir(path.dirname(targetPath), { recursive: true });
-      await writeFile(targetPath, Buffer.from(await downloadObject(storageClient, objectPath)));
+      const bytes = await Promise.resolve(downloadObject(storageClient, objectPath)).catch((cause) => {
+        // Say which file it is. Going on without it would leave it out of the packet in silence.
+        throw Object.assign(new Error(`ดึงไฟล์ ${path.basename(relativeToFolder)} จากที่เก็บไฟล์ไม่สำเร็จ`), { code: cause?.code, statusCode: 503, cause });
+      });
+      await writeFile(targetPath, Buffer.from(bytes));
     });
     return { folderPath, folder };
   }

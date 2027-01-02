@@ -198,7 +198,7 @@ test("a matching slip closes the voucher once, with the real transfer date and t
   assert.deepEqual(both.map(x=>[x.closed,x.alreadyClosed]).sort(),[[true,false],[true,true]]);
   assert.equal((await f.ok("set_close",args)).alreadyClosed,true);
   const s=await f.ok("set_status",A);
-  assert.deepEqual([s.workflowStatus,s.slip.status,s.nextAction],["completed","closed","ask_sync"]);
+  assert.deepEqual([s.workflowStatus,s.slip.status,s.nextAction],["completed","closed","retry_record"]);
   const voucher=await payloadOf(f.root,"payment_voucher",voucherNo);
   assert.equal(voucher.statusHistory.filter(h=>h.toStatus==="completed").length,1);
   assert.deepEqual([voucher.transferProof.date,voucher.transferProof.reference,voucher.paymentDate,voucher.completedBy],[today(),args.bankReference,today(),"ทีมบัญชีผ่าน MCP (Fixture Owner)"]);

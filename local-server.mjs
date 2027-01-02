@@ -2736,6 +2736,19 @@ async function handleWorkflowTransactionRefresh(transactionNo, request, response
   }
 }
 
+// A monthly set goes into Google by itself once it is closed, wherever that happened.
+// The set stays closed when it fails. Anything else waits for the owner's answer.
+async function recordClosedSet(transactionNo, actor) {
+  if (!actor || !lineWorkflow.enabled) return null;
+  try {
+    const batch = await lineWorkflow.store.findByTransaction({ transactionNo });
+    return isExpenseSet(batch) ? await lineWorkflow.native(actor).recordSet({ batch }) : null;
+  } catch (error) {
+    console.error(`record closed set ${transactionNo}: ${error.message}`);
+    return { recorded: false, problems: [{ message: error.statusCode ? error.message : "ลง Google Sheet และ Google Drive ไม่สำเร็จ" }] };
+  }
+}
+
 // Refuses unless every step is completed (completeWorkflowTransaction's own
 // check), and auto-syncs Google Drive per the transaction's snapshotted
 // syncGoogleDrive toggle. No sheetsRecorder/syncGoogleSheets anywhere here —
@@ -2758,7 +2771,8 @@ async function handleWorkflowTransactionComplete(transactionNo, request, respons
         companySettingsResolver: resolveCompanySettings,
       }),
     });
-    sendJson(response, 200, omitAbsolutePathsFromWorkflowTransactionResponse(result, request));
+    const record = await recordClosedSet(transactionNo, request.auth);
+    sendJson(response, 200, { ...omitAbsolutePathsFromWorkflowTransactionResponse(result, request), ...(record && { record }) });
   } catch (error) {
     sendWorkflowMutationError(response, error, "ไม่สามารถปิดงานธุรกรรมได้");
   }
@@ -2884,7 +2898,8 @@ async function handleWorkflowTransactionSheetsSync(transactionNo, response) {
       return;
     }
     const safeErrors = new Set(["ไม่พบธุรกรรม", "ข้อมูลธุรกรรมไม่ตรงกับเลขที่ที่ร้องขอ", "ต้องปิดงาน Workflow ให้เสร็จสิ้นก่อนจึงจะซิงก์ Google Sheets ได้", "ไม่สามารถตรวจสอบ Google Sheets ก่อนซิงก์ได้", "ไม่สามารถซิงก์ Google Sheets ได้"]);
-    sendJson(response, 400, { error: safeErrors.has(error.message) ? error.message : "ไม่สามารถซิงก์ธุรกรรมไปยัง Google Sheets ได้", code: "workflow_sheet_sync_failed" });
+    sendJson(response, 400, { error: safeErrors.has(error.message) || error.code === "BILL_ROWS_MISMATCH" ? error.message : "ไม่สามารถซิงก์ธุรกรรมไปยัง Google Sheets ได้",
+      code: error.code === "BILL_ROWS_MISMATCH" ? "workflow_sheet_bills_mismatch" : "workflow_sheet_sync_failed" });
   }
 }
 

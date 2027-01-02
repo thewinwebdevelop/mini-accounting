@@ -1,3 +1,4 @@
+import io
 import logging
 import os
 import re
@@ -7,15 +8,19 @@ from datetime import datetime, timedelta, timezone
 from xml.sax.saxutils import escape, unescape
 from decimal import Decimal, InvalidOperation
 
-from pypdf import PdfReader, PdfWriter
+from PIL import Image as PillowImage, ImageOps
+from pypdf import PdfReader, PdfWriter, Transformation
+from reportlab import rl_config
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER, TA_RIGHT
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
+from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
-from reportlab.platypus import Image, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.pdfgen import canvas
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 
 def _configure_thai_shaping():
@@ -64,7 +69,9 @@ ACCENT = colors.HexColor("#2275a5")
 LINE = colors.HexColor("#dce5ed")
 SOFT = colors.HexColor("#f1f6fa")
 WARN_SOFT = colors.HexColor("#fffbeb")
-IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".heic", ".heif", ".avif"}
+# Binary picture data instead of text: a quarter smaller.
+rl_config.useA85 = 0
 
 logging.getLogger("pypdf").setLevel(logging.CRITICAL)
 
@@ -490,26 +497,6 @@ def totals_table(rows, width=182 * mm, note=""):
     return table
 
 
-def file_names(files):
-    """A table row cannot be taller than a page, and the packet lists every file below."""
-    shown = ", ".join(files[:20])
-    return f"{shown} และอีก {len(files) - 20} ไฟล์ ตามสารบัญไฟล์ raw" if len(files) > 20 else shown
-
-
-def evidence_rows(payload):
-    evidence = payload.get("evidence") or {}
-    rows = []
-    for item in evidence.values():
-        files = item.get("files") or []
-        rows.append([
-            paragraph(item.get("ref")),
-            paragraph(item.get("label")),
-            paragraph(item.get("status")),
-            paragraph(file_names(files) if files else "-"),
-        ])
-    return rows
-
-
 # Evidence categories of the lightweight workflow documents, which store their
 # files by category without a label. The A-codes are the expense request's
 # (EVIDENCE_LABELS in forms/expense-request.logic.js); the last three belong to
@@ -559,110 +546,166 @@ def build_note_annex(path, payload, file_name, raw_path, status, note):
     build_doc(path, f"เอกสารแนบ {file_name}", payload, story, page_size=A4)
 
 
-def build_image_annex(path, payload, file_name, raw_path):
-    story = build_annex_story(payload, file_name, raw_path, "แนบรูปหลักฐานในหน้านี้")
-    image = Image(raw_path)
-    # SimpleDocTemplate's frame adds six points of padding on each edge.
-    max_width = A4[0] - (28 * mm) - 12
-    available_height = A4[1] - (35 * mm) - 12
-    heading_height = sum(item.wrap(max_width, available_height)[1] +
-                         item.getSpaceBefore() + item.getSpaceAfter() for item in story)
-    max_height = max(40 * mm, available_height - heading_height - 12)
-    scale = min(max_width / image.imageWidth, max_height / image.imageHeight, 1)
-    image.drawWidth = image.imageWidth * scale
-    image.drawHeight = image.imageHeight * scale
-    image.hAlign = "CENTER"
-    story.append(image)
-    build_doc(path, f"เอกสารแนบ {file_name}", payload, story, page_size=A4)
+# The longest side an evidence picture needs to stay readable on a printed A4 page.
+# A phone photo is several times larger; 90 of them at full size do not fit in the
+# memory of the server. The original file is never changed.
+EVIDENCE_IMAGE_SIDE = 2000
+EVIDENCE_IMAGE_BYTES = 700 * 1024
+STAMP_HEIGHT = 9 * mm
+# How many pages of a PDF are the document itself, when its evidence follows in the same file.
+FORM_PAGES_KEY = "/SweetHouseFormPages"
 
 
-def append_raw_annex(writer, payload, raw_dir, file_name, temp_dir):
+class EvidenceProblem(Exception):
+    """The evidence cannot be shown. The message is for the reader of the packet."""
+
+
+def attachment_no(file_name, index):
+    """A1_receipt_002.jpg is attachment A1-002, the number the expense lines refer to."""
+    match = re.match(r"^(A\d+)_.*?_(\d{3})(?:\.[^.]+)?$", file_name)
+    return f"{match.group(1)}-{match.group(2)}" if match else str(index)
+
+
+def stamp_text(payload, file_name, index):
+    label = re.sub(r"^A\d+: ", "", raw_file_ref(payload, file_name))
+    return " · ".join(part for part in (f"แนบ {attachment_no(file_name, index)}", label, document_no(payload)) if part and part != "-")
+
+
+def draw_stamp(page_canvas, text, page_width, page_height, scale=1):
+    stamp = Paragraph(escape(text), ParagraphStyle("Stamp", parent=styles["DocSmall"], fontSize=7, leading=9, alignment=TA_RIGHT))
+    width = min(pdfmetrics.stringWidth(text, FONT, 7) + 8, page_width / scale - 8 * mm)
+    _, height = stamp.wrap(width, 20 * mm)
+    page_canvas.saveState()
+    page_canvas.translate(page_width, page_height)
+    page_canvas.scale(scale, scale)
+    page_canvas.translate(-4 * mm - width, -3 * mm - height)
+    page_canvas.setFillColor(colors.white)
+    page_canvas.rect(-2, -1, width + 4, height + 2, stroke=0, fill=1)
+    stamp.drawOn(page_canvas, 0, 0)
+    page_canvas.restoreState()
+
+
+def evidence_image(raw_path):
+    """The picture as JPEG bytes, upright and no larger than a page needs."""
+    try:
+        with PillowImage.open(raw_path) as image:
+            image.draft("RGB", (EVIDENCE_IMAGE_SIDE, EVIDENCE_IMAGE_SIDE))
+            upright = image.getexif().get(0x0112, 1) == 1
+            image.load()
+            size = image.size
+            if (image.format == "JPEG" and image.mode in ("RGB", "L") and upright
+                    and max(size) <= EVIDENCE_IMAGE_SIDE and os.path.getsize(raw_path) <= EVIDENCE_IMAGE_BYTES):
+                with open(raw_path, "rb") as handle:
+                    return handle.read(), size
+            image.thumbnail((EVIDENCE_IMAGE_SIDE, EVIDENCE_IMAGE_SIDE))
+            picture = ImageOps.exif_transpose(image)
+            if picture.mode in ("RGBA", "LA", "PA") or "transparency" in picture.info:
+                picture = picture.convert("RGBA")
+                flat = PillowImage.new("RGB", picture.size, "white")
+                flat.paste(picture, mask=picture.getchannel("A"))
+                picture = flat
+            output = io.BytesIO()
+            picture.convert("RGB").save(output, "JPEG", quality=80, optimize=True)
+            return output.getvalue(), picture.size
+    except Exception as error:
+        raise EvidenceProblem("เปิดไฟล์รูปไม่ได้") from error
+
+
+def image_evidence_page(raw_path, text):
+    data, (width, height) = evidence_image(raw_path)
+    margin = 8 * mm
+    page_width, page_height = A4
+    scale = min((page_width - 2 * margin) / width, (page_height - margin - STAMP_HEIGHT) / height, 1)
+    output = io.BytesIO()
+    page_canvas = canvas.Canvas(output, pagesize=A4)
+    page_canvas.drawImage(ImageReader(io.BytesIO(data)), (page_width - width * scale) / 2,
+                          page_height - STAMP_HEIGHT - height * scale, width * scale, height * scale)
+    draw_stamp(page_canvas, text, page_width, page_height)
+    page_canvas.save()
+    output.seek(0)
+    return output
+
+
+def pdf_evidence_pages(raw_path, text):
+    """The original pages with the attachment number on each, or a problem and no page at all."""
+    try:
+        reader = PdfReader(raw_path)
+        if reader.is_encrypted and not reader.decrypt(""):
+            raise EvidenceProblem("ไฟล์ PDF มีรหัสผ่าน")
+        pages = PdfWriter()
+        for source in reader.pages:
+            page = pages.add_page(source)
+            if page.rotation:
+                page.transfer_rotation_to_content()
+            box = page.cropbox
+            width, height = float(box.width), float(box.height)
+            stamp = io.BytesIO()
+            stamp_canvas = canvas.Canvas(stamp, pagesize=(width, height))
+            draw_stamp(stamp_canvas, text, width, height, scale=max(min(width, height) / A4[0], 0.5))
+            stamp_canvas.save()
+            page.merge_transformed_page(PdfReader(stamp).pages[0], Transformation().translate(float(box.left), float(box.bottom)))
+        if not len(pages.pages):
+            raise EvidenceProblem("ไฟล์ PDF ไม่มีหน้า")
+        output = io.BytesIO()
+        pages.write(output)
+        output.seek(0)
+        return output
+    except EvidenceProblem:
+        raise
+    except Exception as error:
+        raise EvidenceProblem("เปิดไฟล์ PDF ไม่ได้") from error
+
+
+def append_raw_annex(writer, payload, raw_dir, file_name, temp_dir, index=1):
+    """Adds one evidence file. Returns why it could not be shown, or None."""
     raw_path = os.path.join(raw_dir, file_name)
-    annex_path = os.path.join(temp_dir, f"annex-{len(writer.pages) + 1}.pdf")
     extension = os.path.splitext(file_name)[1].lower()
-
-    if not os.path.exists(raw_path):
-        build_note_annex(
-            annex_path,
-            payload,
-            file_name,
-            raw_path,
-            "ไม่พบไฟล์ raw",
-            "ระบบพบชื่อไฟล์ในสารบัญ แต่ไม่พบไฟล์จริงในโฟลเดอร์ raw กรุณาตรวจสอบก่อนส่งตรวจ",
-        )
-        append_pdf(writer, annex_path)
-        return 1
-
-    if extension == ".pdf":
-        build_note_annex(
-            annex_path,
-            payload,
-            file_name,
-            raw_path,
-            "แนบ PDF ต้นฉบับต่อจากหน้านี้",
-            "หน้าถัดไปคือ PDF หลักฐานต้นฉบับตามไฟล์ raw ที่อ้างอิง",
-        )
-        append_pdf(writer, annex_path)
-        try:
-            append_pdf(writer, raw_path)
-        except Exception:
-            fallback_path = os.path.join(temp_dir, f"annex-fallback-{len(writer.pages) + 1}.pdf")
-            build_note_annex(
-                fallback_path,
-                payload,
-                file_name,
-                raw_path,
-                "อ่าน PDF ต้นฉบับไม่ได้",
-                "ระบบเก็บไฟล์ raw ไว้แล้ว แต่ไม่สามารถรวมหน้า PDF ต้นฉบับเข้า packet ได้ กรุณาเปิดตรวจจากโฟลเดอร์ raw",
-            )
-            append_pdf(writer, fallback_path)
-        return 1
-
-    if extension in IMAGE_EXTENSIONS:
-        try:
-            build_image_annex(annex_path, payload, file_name, raw_path)
-        except Exception:
-            build_note_annex(
-                annex_path,
-                payload,
-                file_name,
-                raw_path,
-                "แสดงรูป preview ไม่ได้",
-                "ระบบเก็บไฟล์ raw ไว้แล้ว แต่ไม่สามารถแสดงรูปใน packet ได้ กรุณาเปิดตรวจจากโฟลเดอร์ raw",
-            )
-        append_pdf(writer, annex_path)
-        return 1
-
-    build_note_annex(
-        annex_path,
-        payload,
-        file_name,
-        raw_path,
-        "แนบแบบอ้างอิงไฟล์ raw",
-        "ไฟล์ประเภทนี้ถูกเก็บไว้ในโฟลเดอร์ raw และระบุชื่อไว้ใน packet แต่ยังไม่รองรับการแสดง preview ใน PDF",
-    )
+    text = stamp_text(payload, file_name, index)
+    problem = None
+    try:
+        if not os.path.isfile(raw_path):
+            raise EvidenceProblem("ไม่พบไฟล์")
+        if extension == ".pdf":
+            append_pdf(writer, pdf_evidence_pages(raw_path, text))
+            return None
+        if extension in IMAGE_EXTENSIONS:
+            append_pdf(writer, image_evidence_page(raw_path, text))
+            return None
+        status, note = "แนบแบบอ้างอิงไฟล์ต้นฉบับ", "ไฟล์ประเภทนี้แสดงเป็นหน้า PDF ไม่ได้ ไฟล์ต้นฉบับเก็บอยู่ในโฟลเดอร์ raw"
+    except EvidenceProblem as error:
+        problem = str(error)
+        status, note = problem, f"{problem} หน้านี้ใช้แทนหลักฐานที่ขาด ชุดเอกสารนี้ยังไม่สมบูรณ์ กรุณาตรวจสอบไฟล์ {file_name}"
+    annex_path = os.path.join(temp_dir, f"annex-{len(writer.pages) + 1}.pdf")
+    build_note_annex(annex_path, payload, file_name, raw_path, status, note)
     append_pdf(writer, annex_path)
-    return 1
+    return problem
 
 
-def build_audit_packet_with_annexes(path, payload, raw_dir, form_path, audit_story_builder):
+def append_raw_annexes(writer, payload, raw_dir, raw_files, temp_dir):
+    """Adds every evidence file in order and names the ones that could not be shown."""
+    problems = []
+    for index, file_name in enumerate(raw_files, 1):
+        reason = append_raw_annex(writer, payload, raw_dir, file_name, temp_dir, index)
+        if reason:
+            problems.append({"name": file_name, "attachmentNo": attachment_no(file_name, index), "documentNo": document_no(payload), "reason": reason})
+    return problems
+
+
+def build_audit_packet_with_annexes(path, payload, raw_dir, form_path):
+    """The document and its evidence. Only the workflow packet has a summary page."""
     raw_files = payload.get("rawFiles") or []
     with tempfile.TemporaryDirectory() as temp_dir:
-        summary_path = os.path.join(temp_dir, "audit-summary.pdf")
-        build_doc(summary_path, "ชุดรวมส่งตรวจ", payload, audit_story_builder(payload, raw_dir))
-
         writer = PdfWriter()
-        append_pdf(writer, summary_path)
         append_pdf(writer, form_path)
-        annexed_raw_files = 0
-        for file_name in raw_files:
-            annexed_raw_files += append_raw_annex(writer, payload, raw_dir, file_name, temp_dir)
-
+        form_pages = len(writer.pages)
+        problems = append_raw_annexes(writer, payload, raw_dir, raw_files, temp_dir)
+        page_count = len(writer.pages)
         with open(path, "wb") as handle:
             writer.write(handle)
 
     return {
-        "annexedRawFiles": annexed_raw_files,
-        "includedFormPages": pdf_page_count(form_path),
-        "pageCount": pdf_page_count(path),
+        "annexedRawFiles": len(raw_files),
+        "problemFiles": problems,
+        "includedFormPages": form_pages,
+        "pageCount": page_count,
     }

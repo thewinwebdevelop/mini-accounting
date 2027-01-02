@@ -16,7 +16,7 @@ export async function fakeGoogle(t) {
   const calls=[];
   let ids=0;
   const state={fail:null}; // fail(method,path,body) -> true answers 503
-  const publicFile=f=>({id:f.id,name:f.name,mimeType:f.mimeType,webViewLink:`https://drive.example.test/${f.id}`});
+  const publicFile=f=>({id:f.id,name:f.name,mimeType:f.mimeType,webViewLink:f.mimeType===SHEET?`https://docs.google.com/spreadsheets/d/${f.id}/edit`:`https://drive.example.test/${f.id}`});
   const add=({name,mimeType="application/octet-stream",parents:[parent]=["root"]})=>{
     const f={id:`file-${++ids}`,name,mimeType,parent,versions:0};
     files.set(f.id,f);

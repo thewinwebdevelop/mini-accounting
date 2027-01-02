@@ -510,7 +510,7 @@ test("resolveWorkflowSheetExpenseSource exposes missing and ambiguous source cas
   );
 });
 
-test("buildWorkflowTransactionSheetEntry maps a REQ into the exact 14-column parent row", () => {
+test("buildWorkflowTransactionSheetEntry maps a REQ into the parent row and its bills", () => {
   const entry = buildWorkflowTransactionSheetEntry(workflowTransaction(), workflowExpenseRequest());
   assert.deepEqual(entry, {
     sourceKey: "workflow_transaction:WF-2026-09-0001",
@@ -527,8 +527,13 @@ test("buildWorkflowTransactionSheetEntry maps a REQ into the exact 14-column par
     withholdingTax: "3.00",
     netPayment: "104.00",
     documentUrl: "https://drive.example/workflows/WF-2026-09-0001",
+    // For the tab with one row per bill only.
+    documentDate: "",
+    refId: "",
+    transactionNo: "WF-2026-09-0001",
+    sourceDocumentNo: "REQ-2026-09-0001",
+    bills: [],
   });
-  assert.equal(Object.keys(entry).length, 14);
 });
 
 test("buildWorkflowTransactionSheetEntry maps an SR total without inventing tax values", () => {
@@ -548,6 +553,9 @@ test("buildWorkflowTransactionSheetEntry maps an SR total without inventing tax 
     withholdingTax: "0.00",
     netPayment: "250.50",
     documentUrl: "https://drive.example/workflows/WF-2026-09-0001",
+    documentDate: "",
+    transactionNo: "WF-2026-09-0001",
+    sourceDocumentNo: "SR-2026-09-0001",
   });
 });
 
@@ -2237,7 +2245,9 @@ test("saveExpenseSubmission includes the reimbursement PDF inside the audit pack
     const reimbursementPdf = result.pdfFiles.find((file) => file.name === "01_ใบเบิกจ่าย.pdf");
     const auditPacket = result.pdfFiles.find((file) => file.name === "02_ชุดรวมส่งตรวจ_audit-packet.pdf");
     assert.equal(auditPacket.annexedRawFiles, 0);
-    assert.ok(auditPacket.pageCount > reimbursementPdf.pageCount);
+    // No evidence, so the packet is the form and nothing else.
+    assert.equal(auditPacket.pageCount, reimbursementPdf.pageCount);
+    assert.deepEqual(auditPacket.problemFiles, []);
   } finally {
     await rm(rootDir, { recursive: true, force: true });
   }

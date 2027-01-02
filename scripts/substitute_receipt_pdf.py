@@ -9,11 +9,12 @@ from reportlab.lib.units import mm
 from reportlab.platypus import Spacer
 
 from pdf_common import (
+    FORM_PAGES_KEY,
     document_header, detail_grid, totals_table, signature_table as shared_signatures, approver_role,
     approver_signer, certified_bill_table, prints_signers, set_reference_rows, submitted_signer,
     amount,
     append_pdf,
-    append_raw_annex,
+    append_raw_annexes,
     build_doc,
     company_info,
     money_paragraph,
@@ -213,14 +214,14 @@ def build_substitute_receipt_outputs(payload, output_dir, raw_dir):
 
         writer = PdfWriter()
         append_pdf(writer, body_path)
-        annexed_raw_files = 0
-        for file_name in raw_files:
-            annexed_raw_files += append_raw_annex(writer, payload, raw_dir, file_name, temp_dir)
+        # The workflow packet takes only the certificate itself and adds the evidence once.
+        writer.add_metadata({FORM_PAGES_KEY: str(len(writer.pages))})
+        problems = append_raw_annexes(writer, payload, raw_dir, raw_files, temp_dir)
 
         with open(receipt_path, "wb") as handle:
             writer.write(handle)
 
     metadata_by_path = {
-        receipt_path: {"annexedRawFiles": annexed_raw_files},
+        receipt_path: {"annexedRawFiles": len(raw_files), "problemFiles": problems},
     }
     return [receipt_path], metadata_by_path

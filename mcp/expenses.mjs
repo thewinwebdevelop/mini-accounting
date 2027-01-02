@@ -147,9 +147,11 @@ async function call(action,args) {
   } catch {
     return failure("อ่านไฟล์สิทธิ์ MCP รายจ่ายไม่ได้ ตรวจพาธแบบเต็มและสิทธิ์ 600");
   }
+  // Closing a set also uploads all its files and records it in Google.
+  const timeout = ["set_close","approve","complete","sync_drive","sync_sheet"].includes(action) ? 290000 : 120000;
   const post = body => fetch(origin+"/api/expense-assistant",{method:"POST",redirect:"error",
     headers:{"content-type":"application/json","x-expense-key":key,origin},
-    body:JSON.stringify(body),signal:AbortSignal.timeout(120000)});
+    body:JSON.stringify(body),signal:AbortSignal.timeout(timeout)});
   const body = {...args,action};
   let unread;
   try {
@@ -222,12 +224,15 @@ const batchId=z.string().uuid();
 const money=z.string().regex(/^\d+(\.\d{1,2})?$/);
 register("expense_templates","catalog","List the active workflow templates: id, name, when to use, document steps in order and the inputs to collect, plus the configured requester. Call before starting a workflow, show every entry in templates as a numbered list to the owner and wait for their choice. webOnlyTemplates can only be started on the web. Read-only.",{},true);
 register("expense_status","status","Read an owned invoice review, its workflow steps, current step and nextAction. Call this first to resume after an interrupted chat.",{batchId},true);
-register("expense_download_packet","packet","Download the combined PDF of a completed workflow, the same single file as the packet button on the web page, and save it to path. Attach that file to the owner in chat. Only workflows imported through this MCP account. If the workflow is not completed or the file is not ready, the error says why: tell the owner and never send another PDF instead. Read-only. The local copy is deleted after 24 hours; call again to download it again.",{batchId},true);
+register("expense_download_packet","packet","Download the combined PDF of a completed workflow, the same single file as the packet button on the web page, and save it to path. Attach that file to the owner in chat. Only workflows imported through this MCP account. If the workflow is not completed or the file is not ready, the error says why: tell the owner and never send another PDF instead. When packetProblem is returned, the file is not the complete set: name the problemFiles to the owner. Read-only. The local copy is deleted after 24 hours; call again to download it again.",{batchId},true);
 const lineChange=z.object({description:z.string().min(1),quantity:z.string().regex(/^[1-9]\d*$/),unitCost:money,
   vatAmount:money.optional(),withholdingTax:money.optional()});
 const changes=z.object({title:z.string(),businessPurpose:z.string(),payeeName:z.string(),payeeTaxId:z.string(),requesterName:z.string(),
   requesterRole:z.string(),documentDate:z.string().date(),paymentChannel:z.string(),paymentReference:z.string(),paymentBankName:z.string(),
   paymentAccountNo:z.string(),reviewerName:z.string(),reviewerPosition:z.string(),payerName:z.string(),payerPosition:z.string(),lines:z.array(lineChange).min(1).max(100)}).partial().strict();
+if (sets) register("expense_set_round","set_round","Read a whole monthly round in one call: every set of an accounting month with its status, net payment, payee account, Ref ID, transfer date and problemBills, and unpaidAtMonthEnd, which lists the sets of that month or earlier that were not transferred by its last day, even when read later. complete=false means something could not be read: name what is in missing, never present incompleteTotal as the total of the round. total includes drafts; totalsByStatus splits it into draft, waiting_approval, waiting_transfer (approved, to be transferred) and paid, plus rejected and waiting_decision when there are any: tell the owner to transfer only the waiting_transfer amount. Account numbers are for the payee and for who prepares or approves the request; never copy them to other chats or files. Only sets made here; bills claimed one by one are not in it. Read-only.",{
+  accountingMonth:z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/)
+},true);
 if (process.env.SWEET_HOUSE_MCP_WRITE === "1") {
   const fields=z.object({documentNo:z.string().min(1),vendorName:z.string().min(1),taxId:z.string().optional(),
     expenseDate:z.string().date(),accountingMonth:z.string().regex(/^\d{4}-\d{2}$/),description:z.string(),
@@ -314,7 +319,7 @@ if (process.env.SWEET_HOUSE_MCP_APPROVE === "1") {
     register("expense_set_pull_back","set_pull_back","Take a submitted or approved set that was NOT yet transferred back to drafts so its bills can be corrected. Only when accounting or the owner asked for it, gave the reason and confirmed that no money was transferred. Earlier versions are kept, the Ref ID stays, and the whole set needs a new approval. Refused once a slip is recorded: adjust in the next round instead.",{
       batchId:setId,reason,confirmNotTransferred:z.literal(true)
     },false,true);
-    register("expense_set_close","set_close","Close the payment voucher of an approved set with its bank transfer slip. Read payeeName, amount, transferDate, refId (from the memo) and bankReference (the bank's own transaction number) from the slip exactly as printed; never copy them from the request and never guess. No second approval is needed when everything matches. closed=false with mismatches means nothing was closed: show them to the owner and wait. Give ownerDecision only after the owner saw those mismatches and explicitly accepted them in the current chat; another amount or a payment to the shop is never accepted. One slip closes one set. Repeating with the same slip is safe. Does not pay.",{
+    register("expense_set_close","set_close","Close the payment voucher of an approved set with its bank transfer slip. Read payeeName, amount, transferDate, refId (from the memo) and bankReference (the bank's own transaction number) from the slip exactly as printed; never copy them from the request and never guess. No second approval is needed when everything matches. closed=false with mismatches means nothing was closed: show them to the owner and wait. Give ownerDecision only after the owner saw those mismatches and explicitly accepted them in the current chat; another amount or a payment to the shop is never accepted. One slip closes one set. Once closed, the set is recorded in the Google Sheet and Drive of its accounting month by itself, without asking: record tells whether that worked. record.recorded=false means the set stays closed but is not recorded: tell accounting every problem and never say it was recorded. Repeating with the same slip is safe and tries the missing part again. Does not pay.",{
       batchId:setId.optional().describe("Leave out to find the set by the Ref ID on the slip"),slipPath:z.string().describe("Absolute .codex-attachments path of the slip"),
       refId:z.string().max(200).describe("The Ref ID in the slip's memo, or empty when it has none"),payeeName:z.string().min(1).max(200),amount:money,transferDate:z.string().date(),
       bankReference:z.string().min(1).max(80),ownerDecision:z.object({reason:z.string().min(1).max(500),confirmOwnerDecision:z.literal(true)}).optional()
@@ -323,7 +328,7 @@ if (process.env.SWEET_HOUSE_MCP_APPROVE === "1") {
       batchId:setId,reason,confirmOwnerDecision:z.literal(true)
     },false,true);
   }
-  register("expense_complete_workflow","complete","Complete the workflow when nextAction is complete_workflow. No extra confirmation is needed once every step was approved. Then ask the owner whether to sync Google Sheet and Google Drive. Never syncs by itself.",{batchId},false,true);
+  register("expense_complete_workflow","complete","Complete the workflow when nextAction is complete_workflow. No extra confirmation is needed once every step was approved. Then ask the owner whether to sync Google Sheet and Google Drive; it never syncs those by itself. Only a monthly set is recorded in Google by itself: when its nextAction is retry_record, call this again after the reported problem is solved. Nothing is recorded twice.",{batchId},false,true);
   register("expense_sync_sheet","sync_sheet","Record the completed workflow in Google Sheets. Only after the owner answered in the current chat that they want Google Sheet.",{batchId,confirmSync:z.literal(true)},false,true);
   register("expense_sync_drive","sync_drive","Upload the completed workflow's documents to Google Drive. Only after the owner answered in the current chat that they want Google Drive.",{batchId,confirmSync:z.literal(true)},false,true);
 }
