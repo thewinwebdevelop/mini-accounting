@@ -461,6 +461,8 @@ function createSupabaseDataRepository({ client, now = () => new Date().toISOStri
     getCompanySettings,
     saveCompanySettings,
     saveVendor,
+    stockMembers: () => listTable("stock_shop_members","select=vendor_id,shop_id,shop_name&order=vendor_id.asc"),
+    stockAccounts: () => listTable("stock_shop_accounts","select=vendor_id,bank,account_no,holder&order=bank.asc,account_no.asc"),
     listVendors: query => listTable("vendors", query, value => value),
     listInventoryProducts: query => listTable("inventory_products", query, mapInventoryRecord),
     listInventoryStockSkus: query => listTable("inventory_stock_skus", query, value => value),
