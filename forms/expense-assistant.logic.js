@@ -7,6 +7,7 @@ const {EVIDENCE_LABELS,getEvidenceRef} = require("./expense-request.logic.js");
 const {isSet,attachments,isCompleteDocsTemplate,setTemplate,isCashTemplate,cleanInfo,setSummary,LOCKED,REF_ID,slipRef} = require("./expense-set.logic.js");
 const {invoiceRecord,findDuplicates,describe} = require("./expense-duplicates.logic.js");
 const {expenseRound} = require("./expense-round.logic.js");
+const {findStock,findStockVendors} = require("./stock-lookup.logic.js");
 const {ACTIONS,assertDocumentAccess} = require("./authorization.logic.js");
 
 const expenseTemplate = t => /^(director|outsource)_expense_(cash|transfer)$/.test(t?.templateId) &&
@@ -97,7 +98,8 @@ const OWNER_ACTIONS = ["review","approve","revise","complete","sync_sheet","sync
 const SET_DECISIONS = ["set_approve","set_pull_back","set_close","set_discard_slip"];
 // The document team prepares and corrects drafts. The rest is for accounting and the owner,
 // whatever the team's own program offers.
-const NOT_FOR_DOCS_TEAM = ["approve","revise","complete","sync_sheet","sync_drive","set_duplicate",...SET_DECISIONS];
+const STOCK_READS = ["stock_find","stock_vendors"];
+const NOT_FOR_DOCS_TEAM = [...STOCK_READS,"approve","revise","complete","sync_sheet","sync_drive","set_duplicate",...SET_DECISIONS];
 const SET_MESSAGE = {
   revise_step:"มีเอกสารในชุดที่ไม่ได้รับอนุมัติ แก้เอกสารเดิมด้วย expense_revise_step ถ้าต้องแก้บิลให้ดึงกลับด้วย expense_set_pull_back แล้วส่ง PDF ทั้งชุดใหม่",
   ask_owner_approval:"ส่ง PDF ทุกใบของชุดให้เจ้าของตรวจพร้อมกัน แล้วรออนุมัติครั้งเดียวด้วย expense_set_approve",
@@ -359,7 +361,7 @@ async function setAction({actor,approver,body,workflow,list,canRead,signing}) {
   return answer(await sets.start({id,actor,expectedRevision:body.revision}));
 }
 
-async function expenseAssistant({actor,body,workflow,templates,profile,approver,sets=false,signing,team}) {
+async function expenseAssistant({actor,body,workflow,templates,profile,approver,sets=false,signing,team,stock}) {
   const {action} = body;
   if (team === "docs" && (NOT_FOR_DOCS_TEAM.includes(action) || body.duplicateDecision !== undefined))
     reject(403,"ทีมเอกสารเตรียมและแก้ร่างได้เท่านั้น การอนุมัติ ตีกลับ ดึงกลับ ปิดงาน และลง Google Sheet/Drive เป็นของทีมบัญชีหรือเจ้าของ ให้ส่งร่างให้ทีมบัญชีตรวจ","DOCS_TEAM_DENIED");
@@ -402,6 +404,12 @@ async function expenseAssistant({actor,body,workflow,templates,profile,approver,
         reason:touchesStock(t) ? "มีเอกสารเกี่ยวกับสต็อก ให้เริ่มบนหน้าเว็บ" : "MCP รายจ่ายยังไม่รองรับ ให้เริ่มบนหน้าเว็บ"})),
       nextStep:"แสดงรายการให้เจ้าของเลือกและรอคำตอบ แล้วนำเข้าบิลด้วย templateId ที่เจ้าของเลือก ห้ามเลือกแทน",
       requesterName:[person?.firstName,person?.lastName].filter(Boolean).join(" "),requesterRole:person?.companyPositionLabel};
+  }
+  if (STOCK_READS.includes(action)) {
+    if (!stock) reject(404,"ระบบยังไม่ได้เปิดงานซื้อสต๊อกผ่าน MCP");
+    if (action === "stock_vendors") return findStockVendors({...body,vendors:await stock.vendors()});
+    const [products,stockSkus,categories] = await Promise.all([stock.products(),stock.stockSkus(),stock.categories()]);
+    return findStock({items:body.items,limit:body.limit,products,stockSkus,categories});
   }
   const lookup = id => workflow.api({actor,id,method:"GET"});
   if (SET_ACTIONS.includes(action)) {
