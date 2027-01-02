@@ -98,8 +98,8 @@ const OWNER_ACTIONS = ["review","approve","revise","complete","sync_sheet","sync
 const SET_DECISIONS = ["set_approve","set_pull_back","set_close","set_discard_slip"];
 // The document team prepares and corrects drafts. The rest is for accounting and the owner,
 // whatever the team's own program offers.
-const STOCK_READS = ["stock_find","stock_vendors"];
-const NOT_FOR_DOCS_TEAM = [...STOCK_READS,"approve","revise","complete","sync_sheet","sync_drive","set_duplicate",...SET_DECISIONS];
+const STOCK_ACTIONS = ["stock_find","stock_vendors","stock_propose","stock_register"];
+const NOT_FOR_DOCS_TEAM = [...STOCK_ACTIONS,"approve","revise","complete","sync_sheet","sync_drive","set_duplicate",...SET_DECISIONS];
 const SET_MESSAGE = {
   revise_step:"มีเอกสารในชุดที่ไม่ได้รับอนุมัติ แก้เอกสารเดิมด้วย expense_revise_step ถ้าต้องแก้บิลให้ดึงกลับด้วย expense_set_pull_back แล้วส่ง PDF ทั้งชุดใหม่",
   ask_owner_approval:"ส่ง PDF ทุกใบของชุดให้เจ้าของตรวจพร้อมกัน แล้วรออนุมัติครั้งเดียวด้วย expense_set_approve",
@@ -405,8 +405,9 @@ async function expenseAssistant({actor,body,workflow,templates,profile,approver,
       nextStep:"แสดงรายการให้เจ้าของเลือกและรอคำตอบ แล้วนำเข้าบิลด้วย templateId ที่เจ้าของเลือก ห้ามเลือกแทน",
       requesterName:[person?.firstName,person?.lastName].filter(Boolean).join(" "),requesterRole:person?.companyPositionLabel};
   }
-  if (STOCK_READS.includes(action)) {
+  if (STOCK_ACTIONS.includes(action)) {
     if (!stock) reject(404,"ระบบยังไม่ได้เปิดงานซื้อสต๊อกผ่าน MCP");
+    if (["stock_propose","stock_register"].includes(action)) return require("./stock-register.logic.js").registerStock({body,stock,approver});
     if (action === "stock_vendors") return findStockVendors({...body,vendors:await stock.vendors()});
     const [products,stockSkus,categories] = await Promise.all([stock.products(),stock.stockSkus(),stock.categories()]);
     return findStock({items:body.items,limit:body.limit,products,stockSkus,categories});

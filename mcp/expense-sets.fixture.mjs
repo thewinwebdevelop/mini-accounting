@@ -98,7 +98,7 @@ for i,n in enumerate(sys.argv[3:]): Image.new("RGB",(s,s),(i%250,i//250*40+90,su
     const dir=join(root,s.payload.folderPath||s.folderPath,"raw");
     return Object.fromEntries(await Promise.all((await readdir(dir).catch(()=>[])).sort().map(async n=>[n,sha(await readFile(join(dir,n)))])));
   };
-  return {root,base,log:()=>Buffer.concat(log).toString(),key,docsKey,post,docsTeam,connect,run,ok,refused,pictures,folder,create,web,session,request,rawOf};
+  return {root,base,log:()=>Buffer.concat(log).toString(),key,docsKey,post,docsTeam,connect,tools,run,ok,refused,pictures,folder,create,web,session,request,rawOf};
 }
 export const bill=(n,more={})=>({documentNo:`B-${n}`,vendorName:`ร้าน ${n}`,expenseDate:"2026-09-05",category:"วัสดุแพ็คสินค้า",purpose:`ใช้งาน ${n}`,
   amountBeforeVat:"100.00",vatAmount:"7.00",paidAmount:"107.00",...more});

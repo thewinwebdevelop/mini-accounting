@@ -461,6 +461,7 @@ function createSupabaseDataRepository({ client, now = () => new Date().toISOStri
     getCompanySettings,
     saveCompanySettings,
     saveVendor,
+    registerStock: (plan,actor)=>supabaseRequest(client,"/rest/v1/rpc/register_stock",{method:"POST",body:{p_plan:plan,p_actor:actor}}),
     stockMembers: () => listTable("stock_shop_members","select=vendor_id,shop_id,shop_name&order=vendor_id.asc"),
     stockAccounts: () => listTable("stock_shop_accounts","select=vendor_id,bank,account_no,holder&order=bank.asc,account_no.asc"),
     listVendors: query => listTable("vendors", query, value => value),
