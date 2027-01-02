@@ -26,6 +26,10 @@ const isDate = value => /^\d{4}-\d{2}-\d{2}$/.test(value || '') && !Number.isNaN
 const isCompleteDocsTemplate = template => template?.documentSteps?.length === 2 &&
   template.documentSteps[0].documentKind === 'expense_request' && template.documentSteps[1].documentKind === 'payment_voucher' &&
   template.documentSteps.every(s => s.receiptType !== 'stock_purchase');
+// A cash set certifies its bills with the substitute receipt alone. The template keeps the cash
+// declaration for single bills and for jobs started with it.
+const setTemplate = template => ({ ...template, documentSteps: template.documentSteps.filter(s => s.documentKind !== 'cash_spend_declaration') });
+const isCashTemplate = template => template.documentSteps.some(s => s.documentKind === 'cash_spend_declaration');
 const billTotal = bill => cents(bill.amountBeforeVat) + cents(bill.vatAmount) - cents(bill.withholdingTax);
 const paid = bill => bill.paidAmount ? cents(bill.paidAmount) : billTotal(bill);
 const billName = bill => `บิล ${bill.billId}${bill.documentNo ? ` (เลขที่ ${bill.documentNo})` : ''}`;
@@ -394,6 +398,6 @@ function moveBills(from, to, billIds) {
 }
 
 module.exports = {
-  SET_MAX_FILES, SET_MAX_BILLS, LOCKED, INFO_FIELDS, isSet, isCompleteDocsTemplate, cleanInfo, attachments, expenseLines, categoryTotals, setContext,
+  SET_MAX_FILES, SET_MAX_BILLS, LOCKED, INFO_FIELDS, isSet, isCompleteDocsTemplate, setTemplate, isCashTemplate, cleanInfo, attachments, expenseLines, categoryTotals, setContext,
   setDigest, requestFields, nextRefId, REF_ID, certificateLines, billPeriod, slipRef, slipKeys, compareSlip, placeWarnings, checkSet, setSummary, changeSet, moveBills, fileIdOf, netPayment, billName
 };

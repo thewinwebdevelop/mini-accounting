@@ -186,7 +186,8 @@ test("a set shows its bills read-only, can be sent back, corrected and submitted
   await expect(table.locator("tbody tr")).toHaveCount(2);
   await expect(table).toContainText("2026-09-05");
   await expect(table).toContainText("SET-6");
-  await expect(table).toContainText("A1-002");
+  // No file is attached to the request itself yet.
+  await expect(table.locator("tbody tr td:last-child")).toHaveText(["-", "-"]);
   // The approver reads here which document shows the evidence, as in the PDFs.
   const evidence = page.locator("#expenseSetEvidence");
   await expect(evidence).toHaveText("หลักฐานแนบกับ: ใบรับรองแทนใบเสร็จรับเงิน 2 ไฟล์");
@@ -194,6 +195,7 @@ test("a set shows its bills read-only, can be sent back, corrected and submitted
   expect((await place("6", 1)).status).toBe(200);
   await request.reload();
   await expect(evidence).toHaveText("หลักฐานแนบกับ: ใบรับรองแทนใบเสร็จรับเงิน 1 ไฟล์ · ใบเบิกนี้ 1 ไฟล์ (A1-002)");
+  await expect(table.locator("tbody tr td:last-child")).toHaveText(["-", "A1-002"]);
   await expect(page.locator("#saveDraft")).toBeHidden();
   await expect(page.locator("#submitRequest")).toBeHidden();
   await expect(page.locator("#addLine")).toBeHidden();

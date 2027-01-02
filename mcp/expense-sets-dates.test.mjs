@@ -29,7 +29,7 @@ const printed=async(f,p)=>{
 };
 const inMonth=p=>assert.deepEqual([p.accountingMonth,p.documentNo.slice(-12,-5),p.folderPath.includes("2027/01"),p.folderPath.includes("2027/02")],[MONTH,MONTH,true,false],JSON.stringify([p.documentNo,p.folderPath]));
 
-for(const [templateId,certificates] of [["director_expense_transfer",["substitute_receipt"]],["director_expense_cash",["cash_spend_declaration","substitute_receipt"]],["complete_docs",[]]])
+for(const [templateId,certificates] of [["director_expense_transfer",["substitute_receipt"]],["director_expense_cash",["substitute_receipt"]],["complete_docs",[]]])
   test(`${templateId}: certificates have the day they were sent last, the voucher the day of the slip`,{timeout:300000},async t=>{
     const google=await fakeGoogle(t);
     let f=await fixture(t,{clock:at(1),google});

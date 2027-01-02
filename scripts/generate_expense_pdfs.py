@@ -102,6 +102,9 @@ def build_reimbursement_story(payload):
 
 def bill_tables(payload):
     """One row per bill of a set, then the total of each category."""
+    # Files shown with another document of the set are numbered there, not here.
+    here = {item.get("attachmentNo") for item in payload["expenseSet"].get("evidence") or []
+            if item.get("showOn") == "expense_request"}
     rows = [[paragraph(label) for label in (
         "ลำดับ", "วันที่", "หมวด", "จุดประสงค์", "ผู้ขาย", "เลขบิล", "ยอดจ่าย", "หมายเหตุ", "ไฟล์แนบ")]]
     for index, line in enumerate(payload.get("expenseLines") or [], 1):
@@ -114,7 +117,7 @@ def bill_tables(payload):
             paragraph(line.get("billNo") or "-"),
             money_paragraph(line.get("paidAmount")),
             paragraph(line.get("note") or "-"),
-            paragraph(", ".join(line.get("attachmentNos") or []) or "-"),
+            paragraph(", ".join(no for no in line.get("attachmentNos") or [] if no in here) or "-"),
         ])
     totals = [[paragraph("หมวด"), paragraph("จำนวนบิล"), paragraph("ยอดจ่าย")]] + [
         [paragraph(row.get("category")), paragraph(row.get("billCount")), money_paragraph(row.get("amount"))]

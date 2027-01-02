@@ -4,7 +4,7 @@ const {buildReviewedWorkflowContext,validateReviewedWorkflowContext,evidenceIdsF
 const {getDocumentTypeDefinition} = require("./workflow.logic.js");
 const {paysRequester} = require("./expense-step.logic.js");
 const {EVIDENCE_LABELS,getEvidenceRef} = require("./expense-request.logic.js");
-const {isSet,attachments,isCompleteDocsTemplate,cleanInfo,setSummary,LOCKED,REF_ID,slipRef} = require("./expense-set.logic.js");
+const {isSet,attachments,isCompleteDocsTemplate,setTemplate,isCashTemplate,cleanInfo,setSummary,LOCKED,REF_ID,slipRef} = require("./expense-set.logic.js");
 const {invoiceRecord,findDuplicates,describe} = require("./expense-duplicates.logic.js");
 const {expenseRound} = require("./expense-round.logic.js");
 const {ACTIONS,assertDocumentAccess} = require("./authorization.logic.js");
@@ -394,7 +394,9 @@ async function expenseAssistant({actor,body,workflow,templates,profile,approver,
   if (action === "catalog") {
     const person = await profile();
     const all = await active();
-    return {templates:all.filter(allowed).map(describeTemplate),
+    return {templates:all.filter(allowed).map(t=>({...describeTemplate(t),
+      // The steps above are those of a single bill. A set of a cash template has fewer.
+      ...(sets && isCashTemplate(t) && {setDocumentSteps:describeTemplate(setTemplate(t)).documentSteps})})),
       // Named so the owner knows the list is not everything on the web. No id: these cannot start here.
       webOnlyTemplates:all.filter(t=>!allowed(t)).map(t=>({name:t.name,description:t.description || "",
         reason:touchesStock(t) ? "มีเอกสารเกี่ยวกับสต็อก ให้เริ่มบนหน้าเว็บ" : "MCP รายจ่ายยังไม่รองรับ ให้เริ่มบนหน้าเว็บ"})),
