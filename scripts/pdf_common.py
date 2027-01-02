@@ -11,6 +11,7 @@ from decimal import Decimal, InvalidOperation
 
 from PIL import Image as PillowImage, ImageOps
 from pypdf import PdfReader, PdfWriter, Transformation
+from pypdf.generic import ArrayObject, DecodedStreamObject, DictionaryObject, FloatObject, NameObject
 from reportlab import rl_config
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER, TA_RIGHT
@@ -567,8 +568,10 @@ def build_annex_story(payload, file_name, raw_path, status):
     ]
 
 
-def build_note_annex(path, payload, file_name, raw_path, status, note):
+def build_note_annex(path, payload, file_name, raw_path, status, note, heading=None):
     story = build_annex_story(payload, file_name, raw_path, status)
+    if heading:
+        story.insert(0, Paragraph(escape(heading), HEADING_STYLE))
     story.append(Paragraph(note, styles["DocBody"]))
     build_doc(path, f"เอกสารแนบ {file_name}", payload, story, page_size=A4)
 
@@ -579,6 +582,9 @@ def build_note_annex(path, payload, file_name, raw_path, status, note):
 EVIDENCE_IMAGE_SIDE = 2000
 EVIDENCE_IMAGE_BYTES = 700 * 1024
 STAMP_HEIGHT = 9 * mm
+# The heading of an evidence page of a monthly set: the name of its folder on Drive.
+HEADING_STYLE = ParagraphStyle("EvidenceHeading", parent=styles["DocHeader"], fontSize=12, leading=17, textColor=colors.black)
+HEADING_LINE_STYLE = ParagraphStyle("EvidenceHeadingLine", parent=styles["DocSmall"], fontSize=8, leading=12)
 # How many pages of a PDF are the document itself, when its evidence follows in the same file.
 FORM_PAGES_KEY = "/SweetHouseFormPages"
 
@@ -612,6 +618,66 @@ def draw_stamp(page_canvas, text, page_width, page_height, scale=1):
     page_canvas.restoreState()
 
 
+def page_heading(heading, text, page_width, page_height):
+    """The band above the evidence as (height, draw). The evidence starts below it."""
+    lines = [Paragraph(escape(heading), HEADING_STYLE), Paragraph(escape(text), HEADING_LINE_STYLE)]
+    # On a small page the letters stay as large as the page allows.
+    scale = min(1, max(min(page_width, page_height) / A4[0], 0.7))
+    while True:
+        width = page_width / scale - 12 * mm
+        heights = [line.wrap(width, page_height)[1] for line in lines]
+        band = (sum(heights) + 5 * mm) * scale
+        if band <= page_height / 4:
+            break
+        scale *= 0.85
+
+    def draw(page_canvas):
+        page_canvas.saveState()
+        page_canvas.translate(0, page_height)
+        page_canvas.scale(scale, scale)
+        y = -3 * mm
+        for line, height in zip(lines, heights):
+            y -= height
+            line.drawOn(page_canvas, 6 * mm, y)
+        page_canvas.restoreState()
+
+    return band, draw
+
+
+def make_room(writer, page, band):
+    """Shrinks what a page shows, so that `band` at its top is empty. The page keeps its size."""
+    box = page.cropbox
+    left, bottom, width, height = float(box.left), float(box.bottom), float(box.width), float(box.height)
+    scale = (height - band) / height
+    x, y = left + width * (1 - scale) / 2 - left * scale, bottom - bottom * scale
+    content = page.get_contents()
+    if content is not None:
+        # The old page becomes one picture inside the new one. What its crop box hid stays hidden.
+        form = DecodedStreamObject()
+        form.set_data(content.get_data())
+        form = form.flate_encode()
+        form.update({
+            NameObject("/Type"): NameObject("/XObject"),
+            NameObject("/Subtype"): NameObject("/Form"),
+            NameObject("/BBox"): ArrayObject([FloatObject(value) for value in (left, bottom, left + width, bottom + height)]),
+            NameObject("/Resources"): page.get("/Resources") or DictionaryObject(),
+        })
+        if "/Group" in page:
+            form[NameObject("/Group")] = page["/Group"]
+        reference = writer._add_object(form)
+        outer = DecodedStreamObject()
+        outer.set_data(f"q {scale:.6f} 0 0 {scale:.6f} {x:.4f} {y:.4f} cm /Evidence Do Q".encode())
+        page[NameObject("/Contents")] = writer._add_object(outer)
+        page[NameObject("/Resources")] = DictionaryObject({NameObject("/XObject"): DictionaryObject({NameObject("/Evidence"): reference})})
+    # Filled-in fields and remarks are not part of the content, but lie on top of it.
+    for annotation in page.get("/Annots") or []:
+        annotation = annotation.get_object()
+        for key in ("/Rect", "/QuadPoints"):
+            if key in annotation:
+                annotation[NameObject(key)] = ArrayObject([
+                    FloatObject(float(value) * scale + (y if index % 2 else x)) for index, value in enumerate(annotation[key])])
+
+
 def evidence_image(raw_path):
     """The picture as JPEG bytes, upright and no larger than a page needs."""
     try:
@@ -642,23 +708,27 @@ def evidence_image(raw_path):
         raise EvidenceProblem("เปิดไฟล์รูปไม่ได้") from error
 
 
-def image_evidence_page(raw_path, text):
+def image_evidence_page(raw_path, text, heading=None):
     data, (width, height) = evidence_image(raw_path)
     margin = 8 * mm
     page_width, page_height = A4
-    scale = min((page_width - 2 * margin) / width, (page_height - margin - STAMP_HEIGHT) / height, 1)
+    band, draw = page_heading(heading, text, page_width, page_height) if heading else (STAMP_HEIGHT, None)
+    scale = min((page_width - 2 * margin) / width, (page_height - margin - band) / height, 1)
     output = io.BytesIO()
     page_canvas = canvas.Canvas(output, pagesize=A4)
     page_canvas.drawImage(ImageReader(io.BytesIO(data)), (page_width - width * scale) / 2,
-                          page_height - STAMP_HEIGHT - height * scale, width * scale, height * scale)
-    draw_stamp(page_canvas, text, page_width, page_height)
+                          page_height - band - height * scale, width * scale, height * scale)
+    if heading:
+        draw(page_canvas)
+    else:
+        draw_stamp(page_canvas, text, page_width, page_height)
     page_canvas.save()
     output.seek(0)
     return output
 
 
-def pdf_evidence_pages(raw_path, text):
-    """The original pages with the attachment number on each, or a problem and no page at all."""
+def pdf_evidence_pages(raw_path, text, heading=None):
+    """The original pages with the heading or the attachment number on each, or a problem and no page at all."""
     try:
         reader = PdfReader(raw_path)
         if reader.is_encrypted and not reader.decrypt(""):
@@ -672,7 +742,12 @@ def pdf_evidence_pages(raw_path, text):
             width, height = float(box.width), float(box.height)
             stamp = io.BytesIO()
             stamp_canvas = canvas.Canvas(stamp, pagesize=(width, height))
-            draw_stamp(stamp_canvas, text, width, height, scale=max(min(width, height) / A4[0], 0.5))
+            if heading:
+                band, draw = page_heading(heading, text, width, height)
+                make_room(pages, page, band)
+                draw(stamp_canvas)
+            else:
+                draw_stamp(stamp_canvas, text, width, height, scale=max(min(width, height) / A4[0], 0.5))
             stamp_canvas.save()
             page.merge_transformed_page(PdfReader(stamp).pages[0], Transformation().translate(float(box.left), float(box.bottom)))
         if not len(pages.pages):
@@ -687,7 +762,7 @@ def pdf_evidence_pages(raw_path, text):
         raise EvidenceProblem("เปิดไฟล์ PDF ไม่ได้") from error
 
 
-def append_raw_annex(writer, payload, raw_dir, file_name, temp_dir, index=1, label=None):
+def append_raw_annex(writer, payload, raw_dir, file_name, temp_dir, index=1, label=None, heading=None):
     """Adds one evidence file. Returns why it could not be shown, or None."""
     raw_path = os.path.join(raw_dir, file_name)
     extension = os.path.splitext(file_name)[1].lower()
@@ -697,34 +772,34 @@ def append_raw_annex(writer, payload, raw_dir, file_name, temp_dir, index=1, lab
         if not os.path.isfile(raw_path):
             raise EvidenceProblem("ไม่พบไฟล์")
         if extension == ".pdf":
-            append_pdf(writer, pdf_evidence_pages(raw_path, text))
+            append_pdf(writer, pdf_evidence_pages(raw_path, text, heading))
             return None
         if extension in IMAGE_EXTENSIONS:
-            append_pdf(writer, image_evidence_page(raw_path, text))
+            append_pdf(writer, image_evidence_page(raw_path, text, heading))
             return None
         status, note = "แนบแบบอ้างอิงไฟล์ต้นฉบับ", "ไฟล์ประเภทนี้แสดงเป็นหน้า PDF ไม่ได้ ไฟล์ต้นฉบับเก็บอยู่ในโฟลเดอร์ raw"
     except EvidenceProblem as error:
         problem = str(error)
         status, note = problem, f"{problem} หน้านี้ใช้แทนหลักฐานที่ขาด ชุดเอกสารนี้ยังไม่สมบูรณ์ กรุณาตรวจสอบไฟล์ {file_name}"
     annex_path = os.path.join(temp_dir, f"annex-{len(writer.pages) + 1}.pdf")
-    build_note_annex(annex_path, payload, file_name, raw_path, status, note)
+    build_note_annex(annex_path, payload, file_name, raw_path, status, note, heading)
     append_pdf(writer, annex_path)
     return problem
 
 
 def annexes_of(payload, raw_dir, groups=None):
-    """The evidence after a document as (folder, file, label). The server names the folders,
-    because a document of a monthly set can show files that are stored with its request."""
+    """The evidence after a document as (folder, file, label, heading). The server names the
+    folders, because a document of a monthly set can show files that are stored with its request."""
     if groups is None:
-        return [(raw_dir, name, None) for name in payload.get("rawFiles") or []]
-    return [(group["dir"], item["name"], item.get("label")) for group in groups for item in group["files"]]
+        return [(raw_dir, name, None, None) for name in payload.get("rawFiles") or []]
+    return [(group["dir"], item["name"], item.get("label"), item.get("heading")) for group in groups for item in group["files"]]
 
 
 def append_raw_annexes(writer, payload, annexes, temp_dir):
     """Adds every evidence file in order and names the ones that could not be shown."""
     problems = []
-    for index, (raw_dir, file_name, label) in enumerate(annexes, 1):
-        reason = append_raw_annex(writer, payload, raw_dir, file_name, temp_dir, index, label)
+    for index, (raw_dir, file_name, label, heading) in enumerate(annexes, 1):
+        reason = append_raw_annex(writer, payload, raw_dir, file_name, temp_dir, index, label, heading)
         if reason:
             problems.append({"name": file_name, "attachmentNo": attachment_no(file_name, index), "documentNo": document_no(payload), "reason": reason})
     return problems

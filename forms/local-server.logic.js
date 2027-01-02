@@ -57,7 +57,7 @@ const {
   RECEIVABLE_PREFILL_GROUPS,
 } = require("./workflow-prefill.logic.js");
 const { getCompanySettings } = require("./company-settings.logic.js");
-const { uploadFilesToGoogleDrive } = require("./google-drive.logic.js");
+const { sanitizeDriveName, uploadFilesToGoogleDrive } = require("./google-drive.logic.js");
 const { recordMonthlyExpense, findMonthlyExpenseSourceKeyConflicts, deleteMonthlyExpenseRowsBySourceKey } = require("./google-sheets.logic.js");
 const {
   createPurchaseInMovement,
@@ -87,7 +87,7 @@ const {
 } = require("./vendor.logic.js");
 
 const storedFiles = require("./stored-files.logic.js");
-const { annexesOf, evidenceRef, shownOn } = require("./set-evidence.logic.js");
+const { BILL_FOLDERS_FROM, annexesOf, billFolders, evidenceRef, shownOn } = require("./set-evidence.logic.js");
 const execFileAsync = promisify(execFile);
 const pdfGeneratorPath = path.join(__dirname, "..", "scripts", "generate_expense_pdfs.py");
 const workflowDocumentPdfGeneratorPath = path.join(__dirname, "..", "scripts", "generate_workflow_document_pdf.py");
@@ -970,15 +970,6 @@ async function writeDriveSyncMetadata(rootDir, folderPath, metadata) {
 }
 
 const GOOGLE_DRIVE_LAYOUT_VERSION = 2;
-
-function sanitizeDriveName(value, fallback = "เอกสาร") {
-  const sanitized = String(value || fallback)
-    .replace(/[\\/\u0000-\u001f\u007f]/g, "-")
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/[. ]+$/g, "");
-  return sanitized || fallback;
-}
 
 function documentTypeDriveFolderName(documentKind) {
   return sanitizeDriveName(getDocumentTypeDefinition(documentKind)?.label || documentKind);
@@ -5970,8 +5961,13 @@ function driveSyncDocumentName(documentKind, documentNo) {
   return `${getDocumentTypeDefinition(documentKind)?.label || documentKind} ${documentNo || ""}`.trim();
 }
 
+// The files of a workflow and where each goes. A monthly set also names its folders, so a
+// bill has one even when all its evidence is shared, and asks for a check after the upload.
 async function buildWorkflowDriveManifest(rootDir, transaction, orderedChildren) {
   const files = [];
+  const request = transaction.accountingMonth >= BILL_FOLDERS_FROM && orderedChildren.find((doc) => doc.expenseSet);
+  const bills = request ? billFolders(request) : null;
+  const problems = [];
   const numberOf = (documentKind) => orderedChildren.filter((doc) => doc.documentKind === documentKind).map((doc) => normalizeDocumentWorkflowStatus(doc).documentNo)[0];
   for (const doc of orderedChildren) {
     const { documentNo } = normalizeDocumentWorkflowStatus(doc);
@@ -5980,15 +5976,22 @@ async function buildWorkflowDriveManifest(rootDir, transaction, orderedChildren)
       listPdfFiles(rootDir, doc.folderPath),
       listRawFiles(rootDir, doc.folderPath),
     ]);
+    if (bills) {
+      const names = rawFiles.map((file) => file.name);
+      problems.push(...(doc.expectedRawFiles || []).filter((name) => !names.includes(name)).map((name) => `${documentNo}: ไม่พบไฟล์ ${name}`),
+        ...(doc === request ? bills.problems(names) : []));
+    }
     for (const file of pdfFiles) {
       files.push({ absolutePath: file.absolutePath, relativePath: driveFileName(documentNo, file.name) });
     }
     for (const file of rawFiles) {
       // Named after the document that shows it.
       const shownAt = doc.expenseSet && numberOf(shownOn(doc, file.name)) || documentNo;
-      files.push({ absolutePath: file.absolutePath, relativePath: `raw/${driveFileName(shownAt, file.name)}` });
+      const folder = ["raw", bills?.placeOfOwn(doc, file.name).folder].filter(Boolean).join("/");
+      files.push({ absolutePath: file.absolutePath, relativePath: `${folder}/${driveFileName(shownAt, file.name)}` });
     }
   }
+  if (problems.length) throw new Error(`หลักฐานของชุดไม่ครบหรือไม่ตรงกับบิล จึงยังไม่ส่งขึ้น Google Drive: ${problems.join(", ")}`);
 
   const [packetFiles, transactionRawFiles] = await Promise.all([
     listPdfFiles(rootDir, transaction.folderPath),
@@ -6001,12 +6004,13 @@ async function buildWorkflowDriveManifest(rootDir, transaction, orderedChildren)
     files.push({ absolutePath: file.absolutePath, relativePath: `raw/${driveFileName(transaction.transactionNo, file.name)}` });
   }
   if (!files.length) throw new Error(`ไม่พบไฟล์สำหรับ workflow ${transaction.transactionNo}`);
-  return files;
+  return { files, ...(bills && { folders: bills.folders.map((folder) => `raw/${folder}`), checkAfterwards: true }) };
 }
 
 // Upload a workflow as one Drive bundle. This is intentionally independent of
 // standalone sync: a workflow has one root folder containing every child PDF,
-// every evidence file under raw/, and the packet PDF.
+// every evidence file under raw/, and the packet PDF. In a monthly set raw/ has a folder
+// for every bill.
 async function runWorkflowTransactionDriveSync({ rootDir, transactionNo, driveUploader, now }) {
   if (!transactionNo) throw new Error("ไม่มีเลขที่ธุรกรรม");
 
@@ -6035,11 +6039,11 @@ async function runWorkflowTransactionDriveSync({ rootDir, transactionNo, driveUp
     let uploadResult;
     let errorInfo = null;
     try {
-      const files = await buildWorkflowDriveManifest(rootDir, transaction, orderedChildren);
+      const manifest = await buildWorkflowDriveManifest(rootDir, transaction, orderedChildren);
       uploadResult = await driveUploader({
         rootDir,
         drivePath: workflowDrivePath(transaction),
-        files,
+        ...manifest,
         layoutVersion: GOOGLE_DRIVE_LAYOUT_VERSION,
         now,
       });

@@ -18,7 +18,7 @@ export async function fakeGoogle(t,saved) {
   let ids=saved?.ids||0;
   for(const f of saved?.files||[]) files.set(f.id,f);
   for(const [id,sheets] of saved?.books||[]) books.set(id,sheets);
-  const state={fail:null}; // fail(method,path,body) -> true answers 503
+  const state={fail:null}; // fail(method,path,body,query) -> true answers 503
   const publicFile=f=>({id:f.id,name:f.name,mimeType:f.mimeType,webViewLink:f.mimeType===SHEET?`https://docs.google.com/spreadsheets/d/${f.id}/edit`:`https://drive.example.test/${f.id}`});
   const add=({name,mimeType="application/octet-stream",parents:[parent]=["root"]})=>{
     const f={id:`file-${++ids}`,name,mimeType,parent,versions:0};
@@ -101,7 +101,7 @@ export async function fakeGoogle(t,saved) {
     const send=(status,data,headers={})=>{response.writeHead(status,{"content-type":"application/json",...headers});response.end(JSON.stringify(data))};
     const path=decodeURIComponent(url.pathname);
     calls.push({method:request.method,path});
-    if(state.fail?.(request.method,path,body)) return send(503,{error:{message:"fake outage"}});
+    if(state.fail?.(request.method,path,body,url.searchParams.get("q")||"")) return send(503,{error:{message:"fake outage"}});
     try {
       const {headers,...data}=await handle(request.method,url,body,`http://${request.headers.host}`);
       send(200,data,headers);
@@ -111,7 +111,12 @@ export async function fakeGoogle(t,saved) {
   const base=`http://127.0.0.1:${server.address().port}`;
   t.after(()=>new Promise(resolve=>{server.closeAllConnections();server.close(resolve)}));
   const pathOf=f=>f?[pathOf(files.get(f.parent)),f.name].filter(Boolean).join("/"):"";
+  const at=path=>[...files.values()].find(f=>pathOf(f).endsWith(path));
   return {base,state,calls,
+    // What a person can do in Drive: put a file in another folder, or delete it.
+    move(path,folder){at(path).parent=at(folder).id},
+    remove(path){files.delete(at(path).id)},
+    folders:()=>[...files.values()].filter(f=>f.mimeType==="application/vnd.google-apps.folder").map(pathOf),
     env:{GOOGLE_API_BASE_URL:base,GOOGLE_SHEETS_API_BASE_URL:base,GOOGLE_OAUTH_TOKEN_URL:`${base}/token`},
     // The app asks for its own credentials, so the folder gets made-up ones.
     async connect(root) {

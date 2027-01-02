@@ -184,7 +184,7 @@ def append_child(writer, child, temp_dir, mark_gaps=False):
         "attachmentNo": attachment_no(name, index),
         "documentNo": child.get("documentNo"),
         "reason": reasons.get(name),
-    } for index, (_, name, _) in enumerate(annexes, 1)]
+    } for index, (_, name, *_) in enumerate(annexes, 1)]
     return files, [{"documentNo": child.get("documentNo"), **item} for item in problems], evidence
 
 
