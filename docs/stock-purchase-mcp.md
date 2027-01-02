@@ -11,7 +11,7 @@
 1. เปิดต้นฉบับทุกไฟล์ ยึดรายการที่เจ้าของส่ง ระบุจุดที่อ่านไม่ออก ถามเมื่อยอดไม่ตรง ของขาด ชำรุด หักคืน หรือไม่ทราบบัญชีปลายทาง แยกบิลขนส่ง ราคาต่อชิ้นรวมภาษีแล้ว ใช้เฉพาะการโอน
 2. ค้นด้วย expense_find_stock_sku และ expense_find_stock_vendor รหัสกำกวมหรือชื่อคล้ายให้ถามเสมอ รุ่นที่พักไว้ให้หยุด ชื่อเล่นใช้ชื่อที่เจ้าของยืนยันไว้ บริษัทบนบิลและบัญชีรับเงินต่างกันได้เมื่ออยู่ร้านเดียวกัน เลือก vendorId ตามบิล ถ้าไม่มีชื่อใช้ชื่อผู้รับและชื่อร้าน ตรวจใบกำกับภาษีกับชื่อและเลขภาษีให้ตรง
 3. เสนอรุ่นใหม่พร้อมหมวดหรือสีเพิ่มด้วย expense_propose_stock รายบริษัทใช้ vendorId ของเดิมหรือกรอกชื่อใหม่ บริษัทถัดไปส่ง shopId ที่ลงทะเบียนแล้ว ขอเจ้าของยืนยันบัญชีใหม่ครั้งแรกและใช้ chatRef อ้างข้อความร้านแจ้งบัญชี เก็บต้นฉบับกับงาน ใช้ expense_register_stock หลังยืนยันตารางเท่านั้น หากงานขาดตอนให้ค้นซ้ำก่อนสร้าง
-4. ทำตารางสินค้าและหลักฐานร่วมกันก่อนสร้างเอกสาร ส่ง expense_stock_preview ด้วย purchaseKey เดิมทั้งงาน ใช้ราคาเป็นข้อความทศนิยม ส่ง paths ตามลำดับที่ต้องการ พร้อม evidenceTypes และ evidenceSteps ให้ตรงกันทุกไฟล์ ครั้งละไม่เกิน 20 ไฟล์ รวม 20 MiB เผื่อที่สำหรับรูปตอนรับของ แก้ลำดับหรือย้ายขั้นด้วยการส่ง preview ใหม่ก่อน prepare
+4. ทำตารางสินค้าและหลักฐานร่วมกันก่อนสร้างเอกสาร ส่ง expense_stock_preview ด้วย purchaseKey เดิมทั้งงาน ใช้ราคาเป็นข้อความทศนิยม ส่ง paths ตามลำดับที่ต้องการ พร้อม evidenceTypes และ evidenceSteps ให้ตรงกันทุกไฟล์ ครั้งละไม่เกิน 20 ไฟล์ รวม 20 MiB ต่อครั้ง รูปรับของที่ตามมาส่งแยกได้อีกครั้ง แก้ลำดับหรือย้ายขั้นด้วยการส่ง preview ใหม่ก่อน prepare
    - บริษัทจ่ายใช้ PO 1, SR 2, PV 3, GR 4 เจ้าของจ่ายใช้ PO 1, SR 2, REQ 3, PV 4, GR 5
    - แชทสั่งซื้อที่ PO บิลและ vendorPaymentSlip ที่ SR สลิปบริษัท reimbursementSlip ที่ PV รูปรับของ businessEvidence ที่ GR ปกติ REQ อ้าง SR ผ่าน Ref ID ไม่แนบซ้ำ
    - กรอก merchantSlips ตามลำดับสลิปเจ้าของจ่ายร้าน และ payments ตามลำดับสลิปบริษัท ตรวจชื่อ ธนาคาร บัญชี เลขอ้างอิง วันที่และยอดจากภาพเอง ระบบเทียบข้อมูลที่กรอกกับยอดสินค้าและบัญชีที่ยืนยัน ตรวจไฟล์และเลขอ้างอิงซ้ำ ไม่มีการตรวจธุรกรรมกับธนาคาร
@@ -25,7 +25,7 @@
 ใช้ Node 22 ขึ้นไป ติดตั้ง dependencies ของ root และ mcp รวม Chromium สำหรับ Playwright และ Python ตาม CI แล้วรัน
 
 ```sh
-node --test --test-concurrency=1 mcp/stock-lookup.test.mjs mcp/stock-purchase.test.mjs tests/stock-lookup.logic.test.mjs tests/inventory-cloud-read.logic.test.mjs
+node --test --test-concurrency=1 mcp/stock-cloud.test.mjs mcp/stock-lookup.test.mjs mcp/stock-purchase.test.mjs tests/stock-lookup.logic.test.mjs tests/inventory-cloud-read.logic.test.mjs
 NODE_PATH=/path/to/test-only/node_modules node scripts/stock/verify.cjs
 ```
 

@@ -2523,7 +2523,11 @@ async function handleWorkflowDocumentGet(documentKind, documentNo, response) {
     });
     const record = await documentDataAdapter.get({ localResult: localRecord, documentKind, documentNo });
     if (!record) throw new Error("ไม่พบเอกสาร");
-    if (cloudRun && record.transferProof && (localRecord?.payload?.transferProof?.sha256 !== record.transferProof.sha256 ||
+    if (cloudRun && record.transferProof?.transfers?.length) {
+      // A stock voucher can have several transfers, including slips placed on other steps.
+      // Its manifest, not a single storedName, identifies the files to restore.
+      await documentFileSynchronizer.materialize({record});
+    } else if (cloudRun && record.transferProof?.storedName && (localRecord?.payload?.transferProof?.sha256 !== record.transferProof.sha256 ||
         !await require("node:fs/promises").stat(path.join(rootDir,record.folderPath,"raw",record.transferProof.storedName)).catch(()=>null))) {
       await documentFileSynchronizer.materialize({record});
     }

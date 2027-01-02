@@ -13,7 +13,7 @@ export async function createCloudRuntimeMock(options = {}) {
     restartApp: async () => {
       await first.stop();
       const next = await createE2EEnvironment({ ...options, providerState: cloudState, profile: "cloud-runtime-mocked" });
-      return { ...next, cloudState, sessionToken: createTestSession({ ...next.users.employeeA, secret: SECRET }) };
+      return { ...next, cloudState, ownerToken:createTestSession({ ...next.users.owner, secret: SECRET }), sessionToken: createTestSession({ ...next.users.employeeA, secret: SECRET }) };
     },
   };
 }

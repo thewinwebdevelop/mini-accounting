@@ -421,7 +421,8 @@ function createLineWorkflowController(o) {
         const ofBill = inSet && files.find(f => batch.bills.some(x => x.evidenceIds.includes(batch.evidenceIds[batch.evidenceHashes.indexOf(f.hash)])));
         if (ofBill) fail(409, `ไฟล์ ${ofBill.name} เป็นหลักฐานของบิลในชุดนี้แล้ว ย้ายไปแสดงกับเอกสารใบอื่นด้วย expense_set_arrange`);
         const placed = files.map(({ hash, name, evidenceType, evidenceSteps }) => ({ hash, name, evidenceType, stepIds: stepIdsOf(batch.templateSnapshot, evidenceSteps) }));
-        const limit = inSet ? expenseSets.SET_MAX_FILES : maxFiles;
+        // One later delivery may add another request of photos even if the initial table was full.
+        const limit = inSet ? expenseSets.SET_MAX_FILES : batch.stock ? 2*maxFiles : maxFiles;
         // Refuse before anything is stored. The store checks again when it writes.
         placeEvidence(batch, { files: placed, lockedStepIds, maxFiles: limit });
         for (const [i, f] of files.entries()) {
@@ -451,7 +452,9 @@ function createLineWorkflowController(o) {
   const webSlips = async () => {
     const released = new Set((await store.listExpenseBatches({})).filter(b => b.slipReleased).map(b => b.transactionNo));
     return (await (o.expenseDocuments?.() || [])).map(d => ({ ...d, ...d.payload })).filter(d => d.transferProof && !released.has(d.transactionNo))
-    .map(d => ({ sha256: d.transferProof.sha256, reference: d.transferProof.reference, documentNo: d.documentNo, transactionNo: d.transactionNo, refId: d.setRef?.refId }));
+    .flatMap(d => (d.transferProof.transfers || [d.transferProof]).map(p => ({
+      sha256: p.sha256, reference: p.reference, documentNo: d.documentNo, transactionNo: d.transactionNo, refId: d.setRef?.refId
+    })));
   };
   // Checks every bill again, as the other side of a repeat may have arrived or been cancelled.
   async function markDuplicates(id, actor, canRead) {

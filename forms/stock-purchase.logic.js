@@ -31,6 +31,8 @@ function checkSlips(slips,files,expected,total){
     if(keys.length!==2) fail("ตรวจเลขอ้างอิงธนาคาร");
     return {bank:a.bank,last4:a.number.slice(-4),holder:a.holder,date:date(s.date),reference,amount:money(cents(s.amount)),sha256,keys};
   });
+  if(expected.some(a=>!slips.some(s=>a.number===s.number && a.bank===text(s.bank).toLowerCase())))
+    fail("บัญชีผู้รับเงินในตารางไม่ตรงกับสลิป");
   if(proofs.reduce((sum,p)=>sum+cents(p.amount),0)!==cents(total)) fail("ยอดสลิปรวมไม่ตรงกับยอดสินค้า");
   return proofs;
 }
@@ -62,6 +64,7 @@ async function preview({stock,actor,body,workflow,templates}){
   const accounts=vendors.filter(v=>v.shopId===vendor.shopId).flatMap(v=>v.accounts||[]);
   if(!o.destinations?.length) fail("ถามร้านว่าจะโอนบัญชีไหนก่อน");
   const destinations=o.destinations.map(d=>accounts.find(a=>a.bank===text(d.bank).toLowerCase()&&a.number===d.number)||fail("ขอแชทร้านและยืนยันบัญชีก่อน"));
+  if(new Set(destinations).size!==destinations.length) fail("ระบุบัญชีปลายทางซ้ำ");
   const files=await workflow.readStockFiles(body.files);
   if(new Set(files.map(f=>f.hash)).size!==files.length) fail("ไฟล์ซ้ำ");
   const evidence=files.map(f=>{
@@ -85,11 +88,11 @@ async function preview({stock,actor,body,workflow,templates}){
   const merchant=owner?checkSlips(o.merchantSlips,merchantFiles,destinations,total):[];
   const paid=paidFiles.length||o.payments?.length?checkSlips(o.payments,paidFiles,repayment,total):[];
   const requestId=idFor(actor,o.purchaseKey),refId=refFor(requestId);
-  const seller=o.billName?text(o.billName):destinations.map(d=>d.holder).join(", ")+" ("+vendor.shopName+")";
+  const seller=o.billName?text(o.billName):[...new Set(destinations.map(d=>d.holder))].join(", ")+" ("+vendor.shopName+")";
   if(o.billName && seller!==vendor.name) fail("เลือกบริษัทที่ตรงกับบิล");
   const orderDate=date(o.orderDate);
   const received=o.delivery?delivery(o.delivery,o.items,files.filter((f,i)=>evidence[i].kind===goods && f.evidenceType==="businessEvidence"),orderDate):null;
-  const info={received,items:o.items,refId,owner,orderDate,total,merchant,paid,repayment,payee:repayment.map(a=>a.holder).join(", "),evidence};
+  const info={received,items:o.items,refId,owner,orderDate,total,merchant,paid,repayment,payee:[...new Set(repayment.map(a=>a.holder))].join(", "),evidence};
   const title=refId+" "+text(o.title);
   const context={invoice:{accountingMonth:orderDate.slice(0,7),expenseDate:orderDate,documentNo:refId,paymentChannel:"โอนเงิน",paymentReference:refId},
     payee:{name:seller,taxId:vendor.taxId||"",vendorSnapshot:{name:seller,taxId:vendor.taxId||"",address:vendor.address||""}},
@@ -141,6 +144,7 @@ async function purchase({actor,approver,body,workflow,stock,templates}){
     const received=delivery(body.delivery,s.items,files,s.orderDate);
     if(s.received && hash(s.received)!==hash(received)) fail("ข้อมูลรับสินค้าไม่ตรงกับครั้งก่อน");
     if(!s.received){
+      if(received.photos.some(h=>batch.stockPaymentHashes?.includes(h))) fail("รูปซ้ำกับสลิป");
       if(new Set([...batch.evidenceHashes,...received.photos]).size!==batch.evidenceHashes.length+files.length) fail("รูปซ้ำ");
       batch=await store.stockPatch({actor,id:batch.id,revision:batch.revision,patch:{stock:{...s,received}}});
     }
@@ -179,6 +183,7 @@ async function purchase({actor,approver,body,workflow,stock,templates}){
   }else if(action==="stock_pay"){
     if(!batch.stockApproval||s.paid.length) fail("ตรวจสถานะใบสำคัญจ่าย");
     const files=await workflow.readStockFiles(body.files);
+    if(files.some(f=>batch.evidenceHashes.includes(f.hash)||s.received?.photos.includes(f.hash))) fail("สลิปซ้ำกับหลักฐานที่ส่งแล้ว");
     const proofs=checkSlips(body.payments,files,s.repayment,s.total);
     const keys=await reserve(workflow,[...s.merchant,...proofs],batch.transactionNo);
     const token=hash(proofs);

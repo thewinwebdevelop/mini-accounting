@@ -41,6 +41,10 @@ async function setup(t,owner=false){
 for(const owner of [false,true]) test("purchase approval and transfer "+(owner?"reimbursement":"split"),{timeout:120000},async t=>{
   const {args,payment,refund,ok,refused,root}=await setup(t,owner);
   await refused(/ยอดบิล/,"stock_preview",{...args,order:{...args.order,billTotal:"19"}});
+  if(!owner){
+    const [first,second]=args.order.payments;
+    await refused(/บัญชี/,"stock_preview",{...args,order:{...args.order,payments:[first,{...first,amount:second.amount,reference:second.reference}]}});
+  }
   const {table,token}=await ok("stock_preview",args);
   const {refId,total}=table;
   await refused(/ตาราง/,"stock_prepare",{...args,token:"old",confirmed:true});
@@ -56,6 +60,7 @@ for(const owner of [false,true]) test("purchase approval and transfer "+(owner?"
   let status=await ok("stock_approve",approve);
   if(owner){
     assert.equal(status.currentStep.status,"approved");
+    await refused(/ซ้ำ/,"stock_pay",{refId,paths:[args.paths[0]],payments:[payment]});
     await refused(/บัญชี/,"stock_pay",{refId,paths:[refund],payments:[{...payment,number:"00000004"}]});
     status=await ok("stock_pay",{refId,paths:[refund],payments:[payment]});
   }
