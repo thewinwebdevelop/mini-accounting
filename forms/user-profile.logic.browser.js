@@ -78,7 +78,7 @@ window.addEventListener("DOMContentLoaded", () => {
 
   async function load() {
     try {
-      if (!await requireSession()) return;
+      if (!await requireSession()) return false;
       const [{ profile }, { positions }] = await Promise.all([
         api("/api/auth/profile"),
         api("/api/company-positions"),
@@ -89,6 +89,7 @@ window.addEventListener("DOMContentLoaded", () => {
     } catch (error) {
       setMessage(error.message || "ไม่สามารถโหลดข้อมูลส่วนตัวได้", "error");
     }
+    return true;
   }
 
   form.addEventListener("submit", async (event) => {
@@ -110,5 +111,54 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  load();
+  const accountForm = document.querySelector("#paymentAccountForm");
+  const accountMessage = document.querySelector("#paymentAccountMessage");
+  const accountHistory = document.querySelector("#paymentAccountHistory");
+  let accountRevision = null;
+
+  function setAccountMessage(text, kind = "") {
+    accountMessage.className = `message ${kind}`.trim();
+    accountMessage.textContent = text;
+  }
+
+  function fillAccount({ revision, account, history = [] }) {
+    accountRevision = revision;
+    for (const name of ["bankName", "accountNo", "accountName"]) accountForm.elements[name].value = account?.[name] || "";
+    accountHistory.hidden = history.length < 1;
+    accountHistory.querySelector("ol").replaceChildren(...history.map((row) => Object.assign(document.createElement("li"), {
+      textContent: `${new Date(row.changedAt).toLocaleString("th-TH", { timeZone: "Asia/Bangkok" })} · ${row.bankName} · ${row.accountName} · ลงท้าย ${row.last4}`,
+    })));
+  }
+
+  async function loadAccount() {
+    try {
+      const result = await api("/api/auth/payment-account");
+      fillAccount(result);
+      accountForm.querySelector("button").disabled = false;
+      setAccountMessage(result.account ? "" : "ยังไม่ได้กรอกบัญชีรับเงิน ใบเบิกชุดรายเดือนส่งขออนุมัติไม่ได้จนกว่าจะกรอก");
+    } catch (error) {
+      setAccountMessage(error.message || "โหลดบัญชีรับเงินไม่ได้", "error");
+    }
+  }
+
+  accountForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = accountForm.querySelector("button");
+    button.disabled = true;
+    setAccountMessage("กำลังบันทึกบัญชีรับเงิน...");
+    try {
+      const { bankName, accountNo, accountName } = accountForm.elements;
+      fillAccount(await api("/api/auth/payment-account", {
+        method: "POST",
+        body: JSON.stringify({ revision: accountRevision, account: { bankName: bankName.value, accountNo: accountNo.value, accountName: accountName.value } }),
+      }));
+      setAccountMessage("บันทึกบัญชีรับเงินแล้ว");
+    } catch (error) {
+      setAccountMessage(error.message || "บันทึกบัญชีรับเงินไม่สำเร็จ", "error");
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  load().then((ready) => { if (ready && accountForm) loadAccount(); });
 });

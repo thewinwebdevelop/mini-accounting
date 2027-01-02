@@ -4,18 +4,16 @@ import { WorkflowTransactionsPage, WorkflowTransactionPage } from "../pages/work
 import { WorkflowDocumentPage } from "../pages/workflow-document.page.mjs";
 import { ExpenseRequestPage } from "../pages/expense-request.page.mjs";
 import { checkCompletedStockCostVoucher, checkStockCostPaymentVoucher } from "../pages/stock-cost-payment-voucher.flow.mjs";
+import { configureSigning, REVIEWER } from "../fixtures/signing.fixture.mjs";
 import { createTestSession } from "../fixtures/auth.fixture.mjs";
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
+import { pdfText } from "../fixtures/pdf-text.mjs";
 
 const require = createRequire(import.meta.url);
 const { canonicalHash, stableSourceKey } = require("../../forms/data-backend.logic.js");
 const workflowLogic = require("../../forms/workflow.logic.js");
 
-const pdfText = (bytes) => execFileSync(process.env.SWEET_HOUSE_PYTHON || process.env.SWEET_HOUSE_PYTHON_BIN || "python3", ["-c",
-  "import io,sys; from pypdf import PdfReader; sys.stdout.buffer.write('\\n'.join(p.extract_text() or '' for p in PdfReader(io.BytesIO(sys.stdin.buffer.read())).pages).encode())"],
-{ input: bytes, encoding: "utf8" });
 
 async function openCloudWorkflow(page, transactionNo) {
   const openingRefresh = page.waitForResponse((response) => response.url().endsWith(`/api/workflow-transactions/${encodeURIComponent(transactionNo)}/refresh`) && response.request().method() === "POST");
@@ -397,6 +395,70 @@ test.describe("workflow cloud runtime mocked", () => {
     await second.context.close();
     await restarted.stop();
   });
+});
+
+test("the names, the account and the review are kept in Supabase, and the full number is not shown to others", async ({ browser, cloudRuntime }) => {
+  test.setTimeout(150000);
+  const pageOf = async (persona) => {
+    const context = await browser.newContext({ baseURL: cloudRuntime.baseUrl });
+    await context.addCookies([{ name: "sweet_house_session", value: createTestSession({ ...cloudRuntime.users[persona], secret: "e2e-test-session-secret-012345678901234567890123" }), url: cloudRuntime.baseUrl }]);
+    return context.newPage();
+  };
+  const owner = await pageOf("owner");
+  await configureSigning(owner, cloudRuntime.baseUrl);
+  const request = new ExpenseRequestPage(owner);
+  await request.open();
+  await request.fill({ title: "Cloud signing", purpose: "Signing", vendor: "Fixture Supplies", beforeVat: "100" });
+  await owner.locator("#requesterName").fill("Owner");
+  await request.addEvidence("receipt", "cloud.pdf", "%PDF-1.4 cloud");
+  await request.saveDraft();
+  await request.submit();
+  const stored = () => cloudRuntime.cloudState.documents.get(`document:expense_request:${request.requestNo}`).payload;
+  expect(stored().signers.reviewer).toEqual({ userId: "accounting-1", name: REVIEWER.name, position: REVIEWER.position });
+  expect(stored().requesterAccount).toMatchObject({ userId: "owner-1", last4: "1234" });
+  expect(stored().submittedAt).toBeTruthy();
+
+  const accounting = await pageOf("accounting");
+  await accounting.goto(`/expense-request?requestNo=${request.requestNo}`);
+  await accounting.getByRole("button", { name: "ตรวจแล้ว" }).click();
+  await expect(accounting.locator("#signerStatus")).toContainText("· ตรวจแล้ว ");
+  await accounting.reload();
+  await expect(accounting.locator("#signerStatus")).toContainText("· ตรวจแล้ว ");
+  await expect(accounting.locator("#signerAccount")).toContainText("0000001234");
+  const { reviewedAt } = stored().signers.reviewer;
+  expect(reviewedAt).toBeTruthy();
+
+  // Saved without a change it is the same submission. A changed one is sent and reviewed again.
+  const sentAt = stored().submittedAt;
+  const save = async (title) => {
+    await request.open();
+    await expect(owner.locator("#saveStatus")).toContainText("โหลดใบเบิกจ่ายแล้ว");
+    await owner.locator("#requestTitle").fill(title);
+    const saved = owner.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith("/api/expense-requests"));
+    await owner.locator("#saveDraft").click();
+    expect((await saved).ok()).toBe(true);
+  };
+  await save("Cloud signing");
+  expect(stored()).toMatchObject({ submittedAt: sentAt, signers: { reviewer: { reviewedAt } } });
+  await save("Cloud signing changed");
+  expect(stored().submittedAt > sentAt).toBe(true);
+  expect(stored().signers.reviewer.reviewedAt).toBeUndefined();
+  expect(stored().statusHistory.map((entry) => [entry.note, entry.previousSubmittedAt])).toEqual([["submitted", undefined], ["resubmitted", sentAt]]);
+  await accounting.reload();
+  await expect(accounting.locator("#requestTitle")).toHaveValue("Cloud signing changed");
+  await accounting.getByRole("button", { name: "ตรวจแล้ว" }).click();
+  await expect(accounting.locator("#signerStatus")).toContainText("· ตรวจแล้ว ");
+
+  await request.approve();
+  expect(stored()).toMatchObject({ signers: { reviewer: { name: REVIEWER.name, reviewedAt: expect.any(String) } }, requesterAccount: { last4: "1234" } });
+  const text = pdfText(await (await owner.request.get((await request.detail()).pdfFiles[0].url)).body());
+  for (const part of [REVIEWER.name, REVIEWER.position, "ลงท้าย 1234"]) expect(text).toContain(part);
+  expect(text).not.toContain("0000001234");
+
+  const employee = await pageOf("employeeA");
+  const lists = await Promise.all(["/api/expense-requests", `/api/expense-requests/${request.requestNo}`].map(async (path) => (await employee.request.get(path)).text()));
+  for (const body of lists) expect(body).not.toContain("0000001234");
+  for (const page of [owner, accounting, employee]) await page.context().close();
 });
 
 test("stock cost voucher retains signed payment evidence in Supabase", async ({ browser, cloudRuntime }) => {

@@ -4,7 +4,7 @@ const {buildReviewedWorkflowContext,validateReviewedWorkflowContext,evidenceIdsF
 const {getDocumentTypeDefinition} = require("./workflow.logic.js");
 const {paysRequester} = require("./expense-step.logic.js");
 const {EVIDENCE_LABELS,getEvidenceRef} = require("./expense-request.logic.js");
-const {isSet,isCompleteDocsTemplate,cleanInfo,setSummary,LOCKED} = require("./expense-set.logic.js");
+const {isSet,isCompleteDocsTemplate,cleanInfo,setSummary,LOCKED,REF_ID} = require("./expense-set.logic.js");
 const {invoiceRecord,findDuplicates,describe} = require("./expense-duplicates.logic.js");
 const {ACTIONS,assertDocumentAccess} = require("./authorization.logic.js");
 
@@ -168,21 +168,32 @@ async function batchStatus({workflow,actor,batch}) {
 const ID = /^[a-f0-9-]{36}$/;
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
 // The set's bills and, once it has started, the same progress as any other workflow.
-async function setAnswer({batch,workflow,actor}) {
+async function setAnswer({batch,workflow,actor,signing}) {
   const flow = await statusView({view:workflow.sets.view(batch),workflow,actor});
   const data = setSummary(batch);
   const request = flow.steps?.[0];
   const open = !request || ["draft","not_started"].includes(request.status);
+  if (open && signing) {
+    // The same check as at submission, so what is missing shows while bills are still added.
+    const payload = {ownerUserId:batch.ownerUserId,requesterName:batch.set.requesterName,expenseSet:{setId:batch.id},
+      signerNames:batch.set.reviewerName && batch.set.reviewerPosition ? {reviewer:{name:batch.set.reviewerName,position:batch.set.reviewerPosition}} : {}};
+    try {
+      data.warnings = [...data.warnings,...(await signing({documentKind:"expense_request",payload,inSet:true})).warnings];
+    } catch (error) {
+      if (error.code !== "SIGNING_SETTINGS_MISSING") throw error;
+      data.submitErrors = [...data.submitErrors,...error.message.split("\n")];
+    }
+  }
   if (!open) delete data.submitErrors;
   const nextStep = !batch.transactionNo ? "เพิ่มบิลให้ครบ ตรวจ submitErrors และ warnings กับเจ้าของ แล้วสร้างร่างด้วย expense_set_create_draft"
     : open && data.submitErrors.length ? "แก้ submitErrors ให้ครบก่อน แล้วเรียก expense_prepare_step" : flow.nextStep;
   return {...data,...flow,billsLocked:!open,...(!open && {billsLockedReason:LOCKED}),
     ...(!batch.transactionNo && {nextAction:"edit_set"}),nextStep,workflowUrl:workflow.sets.view(batch).workflowUrl};
 }
-async function setAction({actor,approver,body,workflow,list,canRead}) {
+async function setAction({actor,approver,body,workflow,list,canRead,signing}) {
   const {action,batchId:id} = body;
   const {sets,store} = workflow;
-  const answer = async (batch,more = {}) => ({...(await setAnswer({batch,workflow,actor})),...more});
+  const answer = async (batch,more = {}) => ({...(await setAnswer({batch,workflow,actor,signing})),...more});
   if (action === "set_create") {
     const set = {...cleanInfo(body),accountingMonth:body.accountingMonth};
     if (!MONTH.test(set.accountingMonth || "")) reject(400,"ระบุเดือนบัญชีแบบ YYYY-MM");
@@ -242,8 +253,12 @@ async function setAction({actor,approver,body,workflow,list,canRead}) {
   return answer(await sets.start({id,actor,expectedRevision:body.revision}));
 }
 
-async function expenseAssistant({actor,body,workflow,templates,profile,approver,sets=false}) {
-  const {action,batchId:id} = body;
+async function expenseAssistant({actor,body,workflow,templates,profile,approver,sets=false,signing}) {
+  const {action} = body;
+  // A set can be named by the Ref ID that is printed on its documents and bank slip.
+  const byRef = sets && REF_ID.test(body.batchId || "");
+  const id = byRef ? (await workflow.store.findSetByRef({refId:body.batchId,actor})).id : body.batchId;
+  if (byRef) body = {...body,batchId:id};
   const allowed = t => expenseTemplate(t) || sets && isCompleteDocsTemplate(t);
   const canRead = record => {
     try {
@@ -268,7 +283,7 @@ async function expenseAssistant({actor,body,workflow,templates,profile,approver,
   const lookup = id => workflow.api({actor,id,method:"GET"});
   if (SET_ACTIONS.includes(action)) {
     if (!sets) reject(404,"ระบบยังไม่ได้เปิดชุดหลายบิลผ่าน MCP");
-    return setAction({actor,approver,body,workflow,list,canRead});
+    return setAction({actor,approver,body,workflow,list,canRead,signing});
   }
   if (action === "import") {
     const {templateId,extraction,files} = body;
@@ -340,8 +355,8 @@ async function expenseAssistant({actor,body,workflow,templates,profile,approver,
   const stored = sets && await workflow.store.getForActor(id,actor);
   if (stored && isSet(stored)) {
     if (!owned(stored)) reject(403,"ไม่มีสิทธิ์");
-    if (action==="status") return setAnswer({batch:stored,workflow,actor});
-    if (action==="evidence") return setAnswer({batch:(await workflow.addEvidence({id,actor,files:body.files})).batch,workflow,actor});
+    if (action==="status") return setAnswer({batch:stored,workflow,actor,signing});
+    if (action==="evidence") return setAnswer({batch:(await workflow.addEvidence({id,actor,files:body.files})).batch,workflow,actor,signing});
     if (action==="draft") reject(409,"ชุดหลายบิลให้สร้างร่างด้วย expense_set_create_draft");
     let batch = stored;
     if (action==="prepare" && batch.transactionNo) {

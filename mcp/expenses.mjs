@@ -223,7 +223,7 @@ const lineChange=z.object({description:z.string().min(1),quantity:z.string().reg
   vatAmount:money.optional(),withholdingTax:money.optional()});
 const changes=z.object({title:z.string(),businessPurpose:z.string(),payeeName:z.string(),payeeTaxId:z.string(),requesterName:z.string(),
   requesterRole:z.string(),documentDate:z.string().date(),paymentChannel:z.string(),paymentReference:z.string(),paymentBankName:z.string(),
-  paymentAccountNo:z.string(),lines:z.array(lineChange).min(1).max(100)}).partial().strict();
+  paymentAccountNo:z.string(),reviewerName:z.string(),reviewerPosition:z.string(),payerName:z.string(),payerPosition:z.string(),lines:z.array(lineChange).min(1).max(100)}).partial().strict();
 if (process.env.SWEET_HOUSE_MCP_WRITE === "1") {
   const fields=z.object({documentNo:z.string().min(1),vendorName:z.string().min(1),taxId:z.string().optional(),
     expenseDate:z.string().date(),accountingMonth:z.string().regex(/^\d{4}-\d{2}$/),description:z.string(),
@@ -249,14 +249,15 @@ if (process.env.SWEET_HOUSE_MCP_WRITE === "1") {
   register("expense_create_draft","draft","Only after explicit manual mode confirmation. Creates transaction and first expense draft, locks manual mode. For automatic mode leave review open. Cannot approve or pay. Continue with expense_prepare_step.",{
     batchId,revision:z.number().int(),documentNo:z.string(),confirmManual:z.literal(true)
   },false);
-  register("expense_prepare_step","prepare","Fill the workflow's current step from the confirmed invoice, submit it for approval and save its PDF to document.pdfFiles[].path. Attach the file marked sendToOwner to the owner in chat with document number and net payment, then wait. Repeating returns the same document and downloads its PDF again; local copies are deleted after 24 hours. Use changes only for values the owner gave, before the step's document exists.",{
+  register("expense_prepare_step","prepare","Fill the workflow's current step from the confirmed invoice, submit it for approval and save its PDF to document.pdfFiles[].path. Attach the file marked sendToOwner to the owner in chat with document number and net payment, then wait. Repeating returns the same document and downloads its PDF again; local copies are deleted after 24 hours. Use changes only for values the owner gave, before the step's document exists. Reviewer, payer, dates and the requester's bank account come from the web settings; warnings in the answer name what is not set there. Never fill in a date or a name yourself.",{
     batchId,changes:changes.optional()
   },false);
   if (sets) {
     const billId=z.string().regex(/^[A-Za-z0-9\u0E00-\u0E7F._-]{1,40}$/).describe("A short name for the bill inside the set, such as 1 or KFC-06. The same billId always means the same bill.");
     const amount=money.or(z.literal(""));
     const text=z.string().max(500);
-    const info=z.object({title:text,businessPurpose:text,requesterName:text,requesterRole:text,paymentChannel:text,paymentReference:text}).partial().strict();
+    const info=z.object({title:text,businessPurpose:text,requesterName:text,requesterRole:text,paymentChannel:text,paymentReference:text,
+      reviewerName:text.describe("Only to print another reviewer than the one set on the company page, with reviewerPosition"),reviewerPosition:text}).partial().strict();
     const bill=z.object({documentNo:text.describe("เลขบิล"),vendorName:text.describe("ผู้ขาย"),taxId:text,expenseDate:z.string().date().or(z.literal("")).describe("วันที่จริงบนบิล"),
       category:text.describe("หมวด: วัสดุแพ็คสินค้า, ค่าส่ง/ขนส่ง, ค่าโฆษณา, ค่าเช่า, ค่าบริการ, ซื้อสินค้าเพื่อขาย, อื่น ๆ"),purpose:text.describe("จุดประสงค์ของบิลนี้"),description:text.describe("รายการที่ซื้อ"),
       amountBeforeVat:amount,vatAmount:amount,withholdingTax:amount,paidAmount:amount.describe("ยอดจ่ายจริง"),
@@ -277,8 +278,8 @@ if (process.env.SWEET_HOUSE_MCP_WRITE === "1") {
     register("expense_set_move","set_move","Move bills with all their files to another set, then check both totals in the answer. Both requests must still be drafts. No approval, no payment.",{
       batchId,billIds:z.array(billId).min(1).max(100),toBatchId:batchId
     },false);
-    register("expense_set_status","set_status","Read a set: bills, files with attachment numbers, totals per category, submitErrors that block submission, warnings and nextAction. Give paths of every original to compare them with what is saved: missingFiles names the ones that are not. Read-only.",{
-      batchId,paths:z.array(z.string()).min(1).max(300).optional()
+    register("expense_set_status","set_status","Read a set: bills, files with attachment numbers, totals per category, submitErrors that block submission, warnings and nextAction. Give paths of every original to compare them with what is saved: missingFiles names the ones that are not. batchId may also be the Ref ID printed on the documents, such as EXP20270101. Read-only.",{
+      batchId:batchId.or(z.string().regex(/^EXP\d{8,9}$/)),paths:z.array(z.string()).min(1).max(300).optional()
     },true);
     register("expense_set_create_draft","set_create_draft","Create the transaction and the draft expense request of a set. Bills can still be added, corrected, moved or removed afterwards. Continue with expense_prepare_step, which submits it, only when submitErrors is empty and the owner has checked the bills. Cannot approve or pay.",{
       batchId,revision:z.number().int(),confirmManual:z.literal(true)

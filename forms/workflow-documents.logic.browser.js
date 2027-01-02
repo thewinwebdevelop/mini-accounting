@@ -118,10 +118,13 @@
     createLink.textContent = `สร้าง${label}ใหม่`;
   }
 
+  const refIdOf = (doc) => doc.setRef?.refId || doc.payload?.setRef?.refId || "";
+
   function matchesSearch(doc, term) {
     if (!term) return true;
     const haystack = [
       doc.documentNo,
+      refIdOf(doc),
       doc.title,
       doc.payeeName,
       doc.requesterName,
@@ -206,7 +209,7 @@
       const row = document.createElement("tr");
       row.innerHTML = `
         <td data-column="status"><span class="mobile-label">สถานะ</span><span class="status ${escapeHtml(doc.status)}">${escapeHtml(statusLabel(doc))}</span></td>
-        <td data-column="documentNo"><span class="mobile-label">เลขเอกสาร</span><div><div class="title">${escapeHtml(doc.documentNo || "-")}</div>${transactionBadge(doc)}</div></td>
+        <td data-column="documentNo"><span class="mobile-label">เลขเอกสาร</span><div><div class="title">${escapeHtml(doc.documentNo || "-")}</div>${refIdOf(doc) ? `<div class="muted">Ref ${escapeHtml(refIdOf(doc))}</div>` : ""}${transactionBadge(doc)}</div></td>
         <td data-column="documentDate"><span class="mobile-label">วันที่เอกสาร</span>${escapeHtml(doc.documentDate || "-")}</td>
         <td data-column="title">
           <span class="mobile-label">รายการ</span>

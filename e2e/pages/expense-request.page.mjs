@@ -69,7 +69,7 @@ export class ExpenseRequestPage {
 
   async saveDraft() {
     await this.page.locator("#saveDraft").click();
-    await expect(this.page.locator("#saveStatus")).toContainText("บันทึก");
+    await expect(this.page.locator("#saveStatus")).toContainText(/บันทึก.*แล้ว/);
     this.requestNo = await this.page.locator("#docNo").textContent();
     return this.detail();
   }

@@ -3,6 +3,7 @@ import os
 import re
 import tempfile
 from copy import copy
+from datetime import datetime, timedelta, timezone
 from xml.sax.saxutils import escape, unescape
 from decimal import Decimal, InvalidOperation
 
@@ -321,7 +322,68 @@ def kv_table(rows):
     return table
 
 
-def signature_cell(role, name="", compact=False):
+# The status names of a document that was sent for approval.
+SENT_STATUSES = {"pending_approval", "submitted", "approved", "received", "completed"}
+
+
+def prints_signers(payload):
+    """False for documents sent before names and dates were printed. They keep their layout."""
+    return payload.get("signers") is not None or payload.get("status") not in SENT_STATUSES
+
+
+def signature_date(value):
+    """The day in Thailand. Plain dates stay as they are; an unknown date stays blank."""
+    value = text(value, "")
+    if "T" not in value:
+        return value
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone(timedelta(hours=7))).date().isoformat()
+
+
+def submitted_signer(payload, role, name, position):
+    """Who wrote the document signs on the day it was sent for approval."""
+    return (role, name, position, signature_date(payload.get("submittedAt")))
+
+
+def configured_signer(payload, role, key, date=""):
+    signer = (payload.get("signers") or {}).get(key) or {}
+    return (role, signer.get("name"), signer.get("position"), signature_date(date or signer.get("reviewedAt")))
+
+
+def approver_signer(payload):
+    return (*approver_role(payload), signature_date(payload.get("approvedAt")))
+
+
+def set_reference_rows(payload):
+    """The request of a monthly set, as repeated on its later documents."""
+    ref = payload.get("setRef") or {}
+    return [(label, value) for label, value in [
+        ("อ้างอิงใบเบิก", ref.get("requestNo")), ("Ref ID", ref.get("refId")),
+    ] if value]
+
+
+def account_rows(account):
+    if not account:
+        return []
+    return [("บัญชีรับเงินของผู้เบิก", f"{account.get('bankName')} · {account.get('accountName')} · ลงท้าย {account.get('last4')}")]
+
+
+def certified_bill_table(bills):
+    """One row per bill of a set: when it was paid, to whom, for what and the evidence."""
+    rows = [[paragraph(label) for label in (
+        "ลำดับ", "วันที่", "ผู้รับเงิน", "จุดประสงค์", "เลขบิล", "ยอดจ่าย", "หมายเหตุ", "หลักฐาน")]]
+    for index, bill in enumerate(bills, 1):
+        rows.append([
+            paragraph(index), paragraph(bill.get("date")), paragraph(bill.get("vendor")), paragraph(bill.get("purpose")),
+            paragraph(bill.get("billNo") or "-"), money_paragraph(bill.get("paidAmount")), paragraph(bill.get("note") or "-"),
+            paragraph(", ".join(bill.get("attachmentNos") or []) or "-"),
+        ])
+    table = styled_table(rows, col_widths=[width * mm for width in (10, 19, 36, 39, 23, 19, 18, 18)],
+                         align_right_cols=[5], compact=True)
+    table.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 3), ("RIGHTPADDING", (0, 0), (-1, -1), 3)]))
+    return table
+
+
+def signature_cell(role, name="", compact=False, date=""):
     signer = text(name, "")
     name_line = f"({signer})" if signer else "(........................................)"
     return [
@@ -329,7 +391,7 @@ def signature_cell(role, name="", compact=False):
         paragraph("........................................", "DocCaptionCenter"),
         blank_paragraph(name_line, "DocCaptionCenter"),
         paragraph(f"ลงชื่อ{role}", "DocCenter"),
-        paragraph("วันที่ ........../........../..........", "DocCaptionCenter"),
+        paragraph(f"วันที่ {date or '........../........../..........'}", "DocCaptionCenter"),
     ]
 
 
@@ -340,10 +402,13 @@ def approver_role(payload):
 
 
 def signature_table(roles, width=182 * mm, preparer_position=False, preparer_position_value="", compact=False):
-    """Each role is (role, name) or (role, name, position)."""
-    cells = [signature_cell(role, name, compact=compact) for role, name, *_ in roles]
+    """Each role is (role, name), (role, name, position) or (role, name, position, date).
+    With a date, even an unknown one, a missing position is left to be written by hand."""
+    cells = [signature_cell(role, name, compact, *rest[1:]) for role, name, *rest in roles]
     for cell, (_, _, *position) in zip(cells, roles):
-        if position and position[0]:
+        if len(position) == 2 and not position[0]:
+            cell.append(paragraph("ตำแหน่ง........................................", "DocCaptionCenter"))
+        elif position and position[0]:
             cell.append(paragraph(f"ตำแหน่ง: {position[0]}", "DocCaptionCenter"))
     if preparer_position:
         position = text(preparer_position_value, "")

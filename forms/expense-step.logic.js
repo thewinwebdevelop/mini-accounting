@@ -26,24 +26,33 @@ const CHANGE_FIELDS = {
   paymentChannel: ['substitute_receipt'],
   paymentReference: ['substitute_receipt'],
   paymentBankName: ['expense_request'],
-  paymentAccountNo: ['expense_request']
+  paymentAccountNo: ['expense_request'],
+  reviewerName: ['expense_request'],
+  reviewerPosition: ['expense_request'],
+  payerName: ['payment_voucher'],
+  payerPosition: ['payment_voucher']
 };
+// Later documents of a set repeat its request, so these come from there.
+const SET_FIELDS = ['lines', 'payeeName', 'payeeTaxId', 'requesterName', 'businessPurpose'];
 const LINE_FIELDS = ['description', 'quantity', 'unitCost', 'vatAmount', 'withholdingTax'];
 
-// The reimbursement voucher pays the requester, not the merchant.
-const paysRequester = (kind, templateId) => kind === 'payment_voucher' && templateId === 'director_expense_transfer';
+// The reimbursement voucher pays the requester, not the merchant. A set always does, however
+// its bills were paid.
+const paysRequester = (kind, templateId, inSet) => kind === 'payment_voucher' && (inSet || templateId === 'director_expense_transfer');
 
-function normalizeChanges(changes, kind, templateId) {
+function normalizeChanges(changes, kind, templateId, inSet = false) {
   if (!changes || typeof changes !== 'object' || Array.isArray(changes)) bad('ระบุข้อมูลที่ต้องการแก้ไข');
   const result = {};
   for (const [name, value] of Object.entries(changes)) {
     if (value === undefined) continue;
+    if (inSet && kind !== 'expense_request' && SET_FIELDS.includes(name)) bad(`ช่อง ${name} ของชุดหลายบิลมาจากใบเบิก แก้ที่เอกสารนี้ไม่ได้`);
     if (name === 'lines') continue;
     if (!Object.hasOwn(CHANGE_FIELDS, name)) bad(`แก้ไขช่อง ${name} ผ่านคำสั่งนี้ไม่ได้`);
     if (CHANGE_FIELDS[name] && !CHANGE_FIELDS[name].includes(kind)) bad(`เอกสารประเภทนี้ไม่มีช่อง ${name}`);
     if (typeof value !== 'string' || !value.trim() || value.length > 500) bad(`ตรวจสอบค่า ${name}`);
     result[name] = value.trim();
   }
+  for (const role of ['reviewer', 'payer']) if (!result[role + 'Name'] !== !result[role + 'Position']) bad('ระบุทั้งชื่อและตำแหน่งของผู้ลงชื่อ');
   if (result.payeeName && paysRequester(kind, templateId)) bad('ใบสำคัญจ่ายนี้จ่ายคืนผู้เบิก ให้แก้ requesterName แทน payeeName');
   const date = result.documentDate;
   if (date && (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date)) bad('ตรวจสอบวันที่เอกสาร');
@@ -80,7 +89,8 @@ function changesToContext(c) {
     invoice: pick({ expenseDate: c.documentDate, paymentChannel: c.paymentChannel, paymentReference: c.paymentReference }),
     payee: pick({ name: c.payeeName, taxId: c.payeeTaxId, bankName: c.paymentBankName, accountNo: c.paymentAccountNo }),
     purpose: pick({ title: c.title, businessPurpose: c.businessPurpose }),
-    parties: pick({ requesterName: c.requesterName, requesterRole: c.requesterRole }),
+    parties: pick({ requesterName: c.requesterName, requesterRole: c.requesterRole, reviewerName: c.reviewerName, reviewerPosition: c.reviewerPosition,
+      payerName: c.payerName, payerPosition: c.payerPosition }),
     lines: c.lines
   }) || {};
 }
@@ -98,12 +108,18 @@ function carriedContext(partial, kind) {
   const { lines, ...rest } = partial;
   return rest;
 }
+// Names typed for one document instead of the people in the settings.
+function signerNamesOf(parties = {}) {
+  return Object.fromEntries(['reviewer', 'payer'].filter(role => parties[role + 'Name'])
+    .map(role => [role, { name: parties[role + 'Name'], position: parties[role + 'Position'] }]));
+}
 function documentPatch(changes, kind, templateId) {
   const partial = changesToContext(changes);
   const patch = applyWorkflowPrefillGroups(partial, kind, ['payee', 'purpose', 'lines']);
   if (changes.requesterName) patch.requesterName = changes.requesterName;
   if (changes.requesterRole) patch.requesterRole = changes.requesterRole;
   if (changes.requesterName && paysRequester(kind, templateId)) patch.payeeName = changes.requesterName;
+  if (changes.reviewerName || changes.payerName) patch.signerNames = signerNamesOf(changes);
   if (changes.paymentChannel) patch.paymentChannel = changes.paymentChannel;
   if (changes.paymentReference) patch.paymentReference = changes.paymentReference;
   if (changes.documentDate) patch[kind === 'expense_request' ? 'expenseDate' : kind === 'substitute_receipt' ? 'receiptDate' : 'documentDate'] = changes.documentDate;
@@ -126,4 +142,4 @@ function nextAction({ mode, cancelled, completedAt, current, sheet, drive }) {
   return current.status === 'not_started' ? 'prepare_step' : 'ask_owner_approval';
 }
 
-module.exports = { normalizeChanges, changesToContext, mergeContext, carriedContext, documentPatch, assertValidStep, nextAction, paysRequester };
+module.exports = { normalizeChanges, changesToContext, mergeContext, carriedContext, documentPatch, assertValidStep, nextAction, paysRequester, signerNamesOf };

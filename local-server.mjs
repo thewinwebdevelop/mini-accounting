@@ -20,6 +20,8 @@ const {
   saveGoogleDriveConfig,
 } = require("./forms/google-drive.logic.js");
 const { createDocumentApprovers, createSupabaseDirectory } = require("./forms/document-approver.logic.js");
+const { SERVER_FIELDS, createDocumentSigning } = require("./forms/document-signing.logic.js");
+const { createPaymentAccounts, hideAccountNo } = require("./forms/payment-account.logic.js");
 const {
   getCompanySettings,
   saveCompanySettings,
@@ -27,6 +29,7 @@ const {
 } = require("./forms/company-settings.logic.js");
 const {
   approveExpenseRequest,
+  reviewExpenseRequest,
   approveSubstituteReceipt,
   approveWorkflowDocument,
   completeExpenseRequest,
@@ -297,6 +300,20 @@ function documentApprovers() {
   return createDocumentApprovers({ rootDir, client, directory: createSupabaseDirectory(client) });
 }
 const authorizeApproval = async (actor, documentKind) => await documentApprovers()?.authorize(actor, documentKind) || null;
+// Kept in the same place as the accounts. Without a sign-in nobody owns one.
+function paymentAccounts() {
+  return sessionAuthMode ? createPaymentAccounts({ rootDir, client: authMode === "mock" ? null : createSupabaseAdminClient() }) : null;
+}
+const documentSigning = sessionAuthMode ? createDocumentSigning({
+  signerFor: (role, documentKind) => documentApprovers().signerFor(role, documentKind),
+  accountOf: userId => paymentAccounts().accountOf(userId),
+  accountChange: async ({ userId, setId }) => {
+    const sets = (await lineWorkflow.store.listExpenseBatches({})).filter(batch => batch.set && batch.ownerUserId === userId);
+    const startedAt = sets.find(batch => batch.id === setId)?.createdAt || "";
+    const previous = sets.filter(batch => batch.id !== setId && batch.createdAt < startedAt).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+    return previous ? paymentAccounts().changeSince(userId, previous.createdAt) : "";
+  },
+}) : undefined;
 const sessionSecret = String(runtimeEnv.SWEET_HOUSE_SESSION_SECRET || "");
 const sessionTtlSeconds = Math.max(300, Number(runtimeEnv.SWEET_HOUSE_SESSION_TTL_SECONDS || 43200));
 const cookieSecure = /^(1|true|yes)$/i.test(String(runtimeEnv.SWEET_HOUSE_COOKIE_SECURE || ""))
@@ -407,7 +424,7 @@ const lineWorkflow = createLineWorkflowController({
     }, hydrateTransaction: ensureLocalCloudWorkflowTransaction,
     persistTransaction: persistCloudWorkflowTransactionMutation, persistDocument: persistCloudDocumentMutation,
     companySettingsResolver: resolveCompanySettings, vendorResolver, inventoryCloudRepository, validateStock: assertKnownStockSkuReferences,
-    syncSheets: syncTransactionSheets, syncDrive: syncTransactionDrive, authorizeApproval }),
+    syncSheets: syncTransactionSheets, syncDrive: syncTransactionDrive, authorizeApproval, signing: documentSigning }),
 });
 
 // Web documents a new expense may repeat.
@@ -1597,7 +1614,7 @@ async function withSavedEvidence(payload, save) {
 // Fields only the server writes. A browser must not claim them.
 function dropServerFields(payload) {
   const confirmed = payload.confirmedDuplicateIds;
-  for (const name of ["expenseSet", "duplicateCheck", "confirmedDuplicateIds", "removedEvidence"]) delete payload[name];
+  for (const name of ["expenseSet", "duplicateCheck", "confirmedDuplicateIds", "removedEvidence", "statusHistory", ...SERVER_FIELDS]) delete payload[name];
   return Array.isArray(confirmed) ? confirmed.map(String) : [];
 }
 
@@ -1668,6 +1685,8 @@ async function handleExpenseSubmission(request, response) {
         vendorResolver,
         numberAllocator: cloudDocumentNumberAllocator,
         companySettingsResolver: resolveCompanySettings,
+        onServerFields: fields => Object.assign(payload, fields),
+        signing: documentSigning,
       })),
     });
 
@@ -1713,6 +1732,8 @@ async function handleSubstituteReceiptSubmission(request, response) {
         vendorResolver,
         numberAllocator: cloudDocumentNumberAllocator,
         companySettingsResolver: resolveCompanySettings,
+        onServerFields: fields => Object.assign(payload, fields),
+        signing: documentSigning,
       })),
     });
 
@@ -1757,6 +1778,7 @@ async function handleSubstituteReceiptDraftSave(request, response) {
         vendorResolver,
         numberAllocator: cloudDocumentNumberAllocator,
         companySettingsResolver: resolveCompanySettings,
+        onServerFields: fields => Object.assign(payload, fields),
       })),
     });
 
@@ -1815,6 +1837,27 @@ async function handleExpenseRequestApprove(requestNo, request, response) {
     sendJson(response, 200, result);
   } catch (error) {
     sendWorkflowMutationError(response, error, "Cannot approve expense request");
+  }
+}
+
+// "ตรวจแล้ว" by the account named as the reviewer. It is not an approval.
+async function handleExpenseRequestReview(requestNo, request, response) {
+  try {
+    await ensureLocalCloudDocument({
+      documentKind: "expense_request",
+      documentNo: requestNo,
+      localLoad: () => getSubmittedExpenseRequest(rootDir, requestNo),
+    });
+    const result = await reviewExpenseRequest({ rootDir, requestNo, userId: request.auth?.userId, reviewedBy: actorForRequest(request) });
+    await persistCloudDocumentMutation({
+      documentKind: "expense_request",
+      documentNo: requestNo,
+      result,
+      localLoad: () => getSubmittedExpenseRequest(rootDir, requestNo),
+    });
+    sendJson(response, 200, result);
+  } catch (error) {
+    sendWorkflowMutationError(response, error, "Cannot review expense request");
   }
 }
 
@@ -2241,7 +2284,7 @@ async function handleWorkflowDocumentSubmission(request, response) {
     const company = await resolveCompanySettings();
     const payload = buildWorkflowDocumentPayload({ ...data, company, ...serverOwnedFields });
     files.push(...await lineWorkflowEvidenceUploads(request,payload,payload.documentKind,files,!existingDocument));
-    const { payload: savedPayload, ...saved } = await saveWorkflowDocument({ rootDir, payload, uploads: files, removedEvidenceFiles, vendorResolver });
+    const { payload: savedPayload, ...saved } = await saveWorkflowDocument({ rootDir, payload, uploads: files, removedEvidenceFiles, vendorResolver, signing: documentSigning });
     const result = await documentDataAdapter.save({
       documentKind: payload.documentKind,
       documentNo: payload.documentNo,
@@ -2286,8 +2329,10 @@ async function handleWorkflowDocumentAction(action, documentKind, documentNo, re
   try {
     const body = await readJsonBody(request);
     await loadReceiptWithTransaction(documentKind, documentNo, () => getWorkflowDocument(rootDir, documentKind, documentNo));
+    // A document that is sent repeats values of its workflow's request.
+    if (action === "submit") await loadParentWorkflow((await getWorkflowDocument(rootDir, documentKind, documentNo))?.payload);
     const actions = {
-      submit: () => submitWorkflowDocument({ rootDir, documentKind, documentNo, submittedBy: actorForRequest(request, body.submittedBy) }),
+      submit: () => submitWorkflowDocument({ rootDir, documentKind, documentNo, submittedBy: actorForRequest(request, body.submittedBy), signing: documentSigning }),
       approve: async () => approveWorkflowDocument({ rootDir, documentKind, documentNo, approverSnapshot: await authorizeApproval(request.auth, documentKind), approvedBy: actorForRequest(request, body.approvedBy) }),
       reject: () => rejectWorkflowDocument({ rootDir, documentKind, documentNo, rejectedBy: actorForRequest(request, body.rejectedBy), reason: body.reason }),
     };
@@ -3108,6 +3153,7 @@ async function handleDraftSave(request, response) {
         vendorResolver,
         numberAllocator: cloudDocumentNumberAllocator,
         companySettingsResolver: resolveCompanySettings,
+        onServerFields: fields => Object.assign(payload, fields),
       })),
     });
 
@@ -3148,7 +3194,7 @@ async function handleExpenseRequestList(request, response) {
       numberField: "requestNo",
       load: (requestNo) => getSubmittedExpenseRequest(rootDir, requestNo),
     });
-    sendJson(response, 200, { requests: visible });
+    sendJson(response, 200, { requests: visible.map((record) => hideAccountNo(record, request.auth)) });
   } catch (error) {
     sendJson(response, 400, {
       error: error.message || "Cannot list expense requests",
@@ -3172,14 +3218,15 @@ async function handleSubstituteReceiptList(request, response) {
   }
 }
 
-async function handleSubmittedExpenseRequestGet(requestNo, response) {
+async function handleSubmittedExpenseRequestGet(requestNo, request, response) {
   try {
     const localResult = await ensureLocalCloudDocument({
       documentKind: "expense_request",
       documentNo: requestNo,
       localLoad: () => getSubmittedExpenseRequest(rootDir, requestNo),
     });
-    const result = await documentDataAdapter.get({ localResult, documentKind: "expense_request", documentNo: requestNo });
+    const result = sessionAuthMode ? hideAccountNo(await documentDataAdapter.get({ localResult, documentKind: "expense_request", documentNo: requestNo }), request.auth)
+      : await documentDataAdapter.get({ localResult, documentKind: "expense_request", documentNo: requestNo });
     sendJson(response, 200, result && localResult?.pdfFiles?.length ? { ...result, pdfFiles: localResult.pdfFiles } : result);
   } catch (error) {
     sendJson(response, error.statusCode || (error.code === "INVALID_DOCUMENT_NUMBER" ? 400 : 404), { ...(error.code ? { code: error.code } : {}), error: error.message || "Cannot load expense request" });
@@ -3200,10 +3247,10 @@ async function handleSubmittedSubstituteReceiptGet(receiptNo, response) {
   }
 }
 
-async function handleDraftGet(draftId, response) {
+async function handleDraftGet(draftId, request, response) {
   try {
     if (/^REQ-\d{4}-(0[1-9]|1[0-2])-\d{4}$/.test(draftId)) {
-      return handleSubmittedExpenseRequestGet(draftId, response);
+      return handleSubmittedExpenseRequestGet(draftId, request, response);
     }
     if (cloudRun) throw new Error("ไม่พบแบบร่างเก่าใน Supabase");
     const result = await getExpenseDraft(rootDir, draftId);
@@ -4728,7 +4775,7 @@ const server = createServer(async (request, response) => {
       const actor = {userId,role:"employee",displayName:"MCP รายจ่าย"};
       // Off by default. Approvals use the account's current role, never one granted by configuration.
       const approver = runtimeEnv.EXPENSE_MCP_APPROVE === "1" ? account || actor : null;
-      const result = await expenseAssistant({actor,approver,body:await readJsonBody(request),workflow:lineWorkflow,
+      const result = await expenseAssistant({actor,approver,body:await readJsonBody(request),workflow:lineWorkflow,signing:documentSigning,
         sets:runtimeEnv.EXPENSE_SETS === "1",
         templates:listRuntimeWorkflowTemplates,profile:()=>cloudRun ? getLineConfirmationProfile({auth:actor}) : null});
       sendJson(response,200,result);
@@ -4770,7 +4817,8 @@ const server = createServer(async (request, response) => {
       const input = request.method === "POST" ? await readJsonBody(request) : undefined;
       sendJson(response, 200, !input ? await approvers.read(request.auth)
         : url.pathname === "/api/company-positions" ? await approvers.addPosition(request.auth, input)
-          : await approvers.saveApprover(request.auth, input));
+          : Object.hasOwn(input, "signer") ? await approvers.saveSigner(request.auth, input)
+            : await approvers.saveApprover(request.auth, input));
     } catch (error) {
       sendJson(response, error.statusCode || 500, { error: error.statusCode ? error.message : "โหลดหรือบันทึกผู้มีสิทธิ์อนุมัติไม่สำเร็จ" });
     }
@@ -4876,6 +4924,20 @@ const server = createServer(async (request, response) => {
 
   if (request.method === "POST" && url.pathname === "/api/auth/logout") {
     handleAuthLogout(response);
+    return;
+  }
+
+  // A user's own bank account for repayments. Nobody else can read or change it here.
+  if (url.pathname === "/api/auth/payment-account") {
+    try {
+      response.setHeader("Cache-Control", "no-store");
+      const accounts = paymentAccounts();
+      if (!accounts) return sendJson(response, 404, { error: "ต้องเปิดการเข้าสู่ระบบก่อนกรอกบัญชีรับเงิน" });
+      if (!["GET", "POST"].includes(request.method)) return sendJson(response, 405, {});
+      sendJson(response, 200, request.method === "GET" ? await accounts.read(request.auth) : await accounts.save(request.auth, await readJsonBody(request)));
+    } catch (error) {
+      sendJson(response, error.statusCode || 500, { error: error.statusCode ? error.message : "โหลดหรือบันทึกบัญชีรับเงินไม่สำเร็จ" });
+    }
     return;
   }
 
@@ -5240,6 +5302,14 @@ const server = createServer(async (request, response) => {
     return;
   }
 
+  const reviewedRequest = request.method === "POST" && url.pathname.match(/^\/api\/expense-requests\/([^/]+)\/review$/);
+  if (reviewedRequest) {
+    const requestNo = decodeURIComponent(reviewedRequest[1]);
+    if (!await ensureLifecycleAccess(request, response, ACTIONS.DOCUMENT_READ, () => loadDocumentForAuthorization({ documentKind: "expense_request", documentNo: requestNo, localLoad: () => getSubmittedExpenseRequest(rootDir, requestNo) }))) return;
+    await handleExpenseRequestReview(requestNo, request, response);
+    return;
+  }
+
   if (request.method === "POST" && url.pathname.startsWith("/api/expense-requests/") && url.pathname.endsWith("/reject")) {
     const requestNo = decodeURIComponent(url.pathname
       .replace("/api/expense-requests/", "")
@@ -5544,7 +5614,7 @@ const server = createServer(async (request, response) => {
         documentNo: requestNo,
         localLoad: () => getSubmittedExpenseRequest(rootDir, requestNo),
       }))) return;
-      await handleSubmittedExpenseRequestGet(requestNo, response);
+      await handleSubmittedExpenseRequestGet(requestNo, request, response);
       return;
     }
 
@@ -5662,7 +5732,7 @@ const server = createServer(async (request, response) => {
 
     if (url.pathname.startsWith("/api/expense-drafts/")) {
       const draftId = decodeURIComponent(url.pathname.replace("/api/expense-drafts/", ""));
-      await handleDraftGet(draftId, response);
+      await handleDraftGet(draftId, request, response);
       return;
     }
 

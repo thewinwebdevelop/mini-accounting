@@ -1,4 +1,5 @@
 import os
+from copy import copy
 import tempfile
 from decimal import Decimal
 
@@ -9,6 +10,7 @@ from reportlab.platypus import Spacer
 
 from pdf_common import (
     document_header, detail_grid, totals_table, signature_table as shared_signatures, approver_role,
+    approver_signer, certified_bill_table, prints_signers, set_reference_rows, submitted_signer,
     amount,
     append_pdf,
     append_raw_annex,
@@ -83,6 +85,8 @@ def baht_text(value):
 def _substitute_signature_table(payload):
     prepared_by = payload.get("preparedBy") or payload.get("requesterName") or ""
     prepared_role = payload.get("preparedByRole") or payload.get("requesterRole") or ""
+    if prints_signers(payload):
+        return shared_signatures([submitted_signer(payload, "ผู้จ่ายเงิน/ผู้รับรอง", prepared_by, prepared_role), approver_signer(payload)])
     return shared_signatures(
         [("ผู้จ่ายเงิน/ผู้รับรอง", prepared_by), approver_role(payload)],
         preparer_position=bool(prepared_role),
@@ -94,7 +98,10 @@ def paragraph_text(value):
     return "" if value is None else str(value).strip()
 
 
-def _payee_table(payload):
+def _payee_table(payload, bills):
+    if bills:
+        # Every bill has its own payee, in the table below.
+        return detail_grid([*set_reference_rows(payload), ("จำนวนบิล", f"{len(bills)} บิล"), ("ช่องทางชำระเงิน", payload.get("paymentChannel"))])
     return detail_grid([
         ("ชื่อผู้รับเงิน/ผู้ขาย", payload.get("payeeName")),
         ("เลขประจำตัวผู้เสียภาษี", payload.get("payeeTaxId")),
@@ -114,13 +121,21 @@ def build_substitute_receipt_story(payload):
     receipt_type = payload.get("receiptType") or "stock_purchase"
     is_stock_purchase = receipt_type == "stock_purchase"
 
+    set_ref = payload.get("setRef") or {}
+    bills = set_ref.get("bills") or []
+    business_purpose = set_ref.get("businessPurpose") or payload.get("businessPurpose")
+
     story = [
         document_header(payload, "ใบรับรองแทนใบเสร็จรับเงิน", date=payload.get("receiptDate")),
-        _payee_table(payload),
+        _payee_table(payload, bills),
         paragraph("รายการ", "DocHeading"),
     ]
 
-    if is_stock_purchase:
+    if bills:
+        # Kept with a table longer than a page, the heading would leave the first page empty.
+        story[-1].style = copy(story[-1].style)
+        story[-1].style.keepWithNext = 0
+    elif is_stock_purchase:
         item_rows = [[
             paragraph("ลำดับ"), paragraph("รายละเอียด"), paragraph("จำนวน"),
             paragraph("ต้นทุน/หน่วย"), paragraph("ยอดรวม"), paragraph("หมายเหตุ"),
@@ -147,16 +162,16 @@ def build_substitute_receipt_story(payload):
         col_widths = [14 * mm, 60 * mm, 18 * mm, 27 * mm, 33 * mm, 30 * mm]
         align_right_cols = [2, 3, 4]
 
-    total_amount = totals.get("totalAmount")
+    total_amount = set_ref.get("amount") if bills else totals.get("totalAmount")
     note = paragraph_text(payload.get("paymentNote") or payload.get("additionalNote"))
     story.extend([
-        styled_table(item_rows, col_widths=col_widths, align_right_cols=align_right_cols, header_shade=True),
+        certified_bill_table(bills) if bills else styled_table(item_rows, col_widths=col_widths, align_right_cols=align_right_cols, header_shade=True),
         Spacer(1, 4),
         _totals_box(total_amount),
         Spacer(1, 6),
         paragraph(f"หมายเหตุเพิ่มเติม: {note or '-'}"),
         Spacer(1, 10),
-        paragraph(f"วัตถุประสงค์ทางธุรกิจ: {paragraph_text(payload.get('businessPurpose')) or '-'}"),
+        paragraph(f"วัตถุประสงค์ทางธุรกิจ: {paragraph_text(business_purpose) or '-'}"),
     ])
 
     prepared_by = paragraph_text(payload.get("preparedBy") or payload.get("requesterName"))
@@ -170,6 +185,9 @@ def build_substitute_receipt_story(payload):
 
     certification_start = text(payload.get("certificationStartDate") or payload.get("receiptDate"))
     certification_end = text(payload.get("certificationEndDate") or payload.get("receiptDate"))
+    if bills:
+        # From the first bill to the last one.
+        certification_start, certification_end = min(b["date"] for b in bills), max(b["date"] for b in bills)
     story.extend([
         Spacer(1, 6),
         paragraph(

@@ -1,13 +1,10 @@
-import { execFileSync } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { test, expect } from "@playwright/test";
 import { createE2EEnvironment } from "../fixtures/app-server.fixture.mjs";
 import { createTestSession, sessionCookie } from "../fixtures/auth.fixture.mjs";
+import { pdfText } from "../fixtures/pdf-text.mjs";
 
 const SECRET = "e2e-test-session-secret-012345678901234567890123";
-const pdfText = bytes => execFileSync(process.env.SWEET_HOUSE_PYTHON || "python3", ["-c",
-  "import io,sys; from pypdf import PdfReader; sys.stdout.buffer.write('\\n'.join(p.extract_text() or '' for p in PdfReader(io.BytesIO(sys.stdin.buffer.read())).pages).encode())"],
-{ input: bytes, encoding: "utf8" });
 
 // The setting applies to the whole app, so this test has its own.
 let app;

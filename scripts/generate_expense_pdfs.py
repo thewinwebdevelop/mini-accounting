@@ -9,6 +9,7 @@ from reportlab.platypus import Paragraph, Spacer, TableStyle
 
 from pdf_common import (
     document_header, detail_grid, totals_table, signature_table as shared_signatures, approver_role,
+    account_rows, approver_signer, configured_signer, prints_signers, submitted_signer,
     amount,
     baht,
     build_audit_packet_with_annexes,
@@ -24,6 +25,11 @@ from substitute_receipt_pdf import build_substitute_receipt_outputs
 
 
 def signature_table(payload):
+    if prints_signers(payload):
+        return shared_signatures([
+            submitted_signer(payload, "ผู้ขอเบิก", payload.get("requesterName"), payload.get("requesterRole")),
+            configured_signer(payload, "ผู้ตรวจเอกสารบัญชี", "reviewer"), approver_signer(payload),
+        ], compact=True)
     return shared_signatures([
         ("ผู้ขอเบิก", payload.get("requesterName")),
         ("ผู้ตรวจเอกสารบัญชี", ""), approver_role(payload), ("ผู้จ่ายเงิน", ""),
@@ -42,7 +48,9 @@ def build_reimbursement_story(payload):
             *([
                 ("ชื่อชุด", payload.get("requestTitle")),
                 ("เดือนบัญชี / จำนวนบิล", f"{payload.get('accountingMonth') or '-'} / {len(lines)} บิล"),
+                *([("Ref ID", payload["expenseSet"]["refId"])] if payload["expenseSet"].get("refId") else []),
             ] if payload.get("expenseSet") else []),
+            *account_rows(payload.get("requesterAccount")),
         ]),
         paragraph("รายการค่าใช้จ่าย", "DocHeading"),
     ]

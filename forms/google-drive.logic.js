@@ -1,4 +1,4 @@
-const { mkdir, readdir, readFile, stat, writeFile } = require("node:fs/promises");
+const { mkdir, readdir, readFile, writeFile } = require("node:fs/promises");
 const path = require("node:path");
 const { isCloudRunEnvironment } = require("./cloud-run.logic.js");
 const { createSupabaseAdminClient, supabaseRequest } = require("./supabase.logic.js");
@@ -351,8 +351,17 @@ function assertManifestFileInsideRoot(rootDir, absolutePath) {
   return file;
 }
 
+// The full number of a requester's account stays in the system. Drive gets the last 4 digits.
+async function driveContent(file) {
+  const content = await readFile(file.absolutePath);
+  if (!file.name?.endsWith(".json") || !content.includes('"requesterAccount"')) return content;
+  const record = JSON.parse(content);
+  if (record.requesterAccount) delete record.requesterAccount.accountNo;
+  return Buffer.from(`${JSON.stringify(record, null, 2)}\n`);
+}
+
 async function uploadFileToDrive({ accessToken, fetchImpl = fetch, file, parentId, fileId = "" }) {
-  const fileStat = await stat(file.absolutePath);
+  const fileBuffer = await driveContent(file);
   const mimeType = getMimeType(file.absolutePath);
   const endpoint = fileId
     ? `${googleApiBaseUrl()}/upload/drive/v3/files/${encodeURIComponent(fileId)}?uploadType=resumable&fields=id,name,webViewLink`
@@ -363,7 +372,7 @@ async function uploadFileToDrive({ accessToken, fetchImpl = fetch, file, parentI
       authorization: `Bearer ${accessToken}`,
       "content-type": "application/json; charset=UTF-8",
       "x-upload-content-type": mimeType,
-      "x-upload-content-length": String(fileStat.size),
+      "x-upload-content-length": String(fileBuffer.length),
     },
     body: JSON.stringify({
       name: file.name,
@@ -377,7 +386,6 @@ async function uploadFileToDrive({ accessToken, fetchImpl = fetch, file, parentI
   const uploadUrl = session.headers?.get("location");
   if (!uploadUrl) throw new Error("Google Drive did not return an upload URL");
 
-  const fileBuffer = await readFile(file.absolutePath);
   const upload = await fetchImpl(uploadUrl, {
     method: "PUT",
     headers: {

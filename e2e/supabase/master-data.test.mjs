@@ -82,3 +82,23 @@ test('named approvers and new positions are stored by the real database, and a s
     assert.equal(removed.history[0].before.name, runtime.runId);
   } finally { await runtime.stop(); }
 });
+
+test('a bank account and its history are stored by the real database, and a stale change stores nothing', { skip: !process.env.E2E_SUPABASE_CONFIG }, async () => {
+  const runtime = await createSupabaseRuntime();
+  const route = '/api/auth/payment-account';
+  const post = (app, revision, accountNo) => app.request(route, { method: 'POST', body: { revision, account: { bankName: 'E2E bank', accountNo, accountName: runtime.runId } }, headers: { origin: new URL(app.baseUrl).origin } });
+  try {
+    const app = await runtime.startApp();
+    assert.deepEqual(await app.request(route), { revision: 0, account: null, history: [] });
+    await post(app, 0, '000-0-00123-4');
+    await assert.rejects(post(app, 0, '0000005678'), /409/);
+    await assert.rejects(post(app, 1, '123'), /400/);
+    await post(app, 1, '0000005678');
+    const again = await runtime.startApp();
+    const saved = await again.request(route);
+    assert.deepEqual([saved.revision, saved.account.accountNo, saved.history.map(row => row.last4)], [2, '0000005678', ['5678', '1234']]);
+    // Rows are only ever added, also with the server key.
+    for (const [method, body] of [['PATCH', { account_no: '0000000000' }], ['DELETE']])
+      await assert.rejects(runtime.db(`user_payment_accounts?user_id=eq.${runtime.userId}`, { method, ...(body && { body }) }), /permission denied/);
+  } finally { await runtime.stop(); }
+});

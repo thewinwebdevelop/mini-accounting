@@ -6,6 +6,9 @@
   const fields = form.elements;
   let state;
   let editingId = "";
+  const signerForm = $("#signerForm");
+  const signerFields = signerForm.elements;
+  let editingSignerId = "";
 
   function show(target, text, error = false) {
     target.className = `message${error ? " error" : ""}`;
@@ -24,14 +27,15 @@
   }
 
   const kindLabels = kinds => kinds.map(kind => state.documentKinds.find(item => item.kind === kind)?.label || kind).join(", ");
+  const personLabel = type => state.signerRoles.find(item => item.role === type)?.label || "ผู้อนุมัติ";
   const period = approver => `ตั้งแต่ ${approver.startDate}${approver.endDate ? ` ถึง ${approver.endDate}` : " ไม่มีวันสิ้นสุด"}`;
   const describe = approver => `${approver.name} ตำแหน่ง ${approver.position} (บัญชี ${approver.accountName}) ${period(approver)} สำหรับ ${kindLabels(approver.documentKinds)}`;
 
   function historyText(entry) {
     const change = entry.type === "position" ? `เพิ่มตำแหน่ง "${entry.label}"`
-      : !entry.before ? `เพิ่มผู้อนุมัติ: ${describe(entry.after)}`
-        : !entry.after ? `ลบผู้อนุมัติ: ${describe(entry.before)}`
-          : `แก้ผู้อนุมัติ จาก ${describe(entry.before)} เป็น ${describe(entry.after)}`;
+      : !entry.before ? `เพิ่ม${personLabel(entry.type)}: ${describe(entry.after)}`
+        : !entry.after ? `ลบ${personLabel(entry.type)}: ${describe(entry.before)}`
+          : `แก้${personLabel(entry.type)} จาก ${describe(entry.before)} เป็น ${describe(entry.after)}`;
     return `${new Date(entry.changedAt).toLocaleString("th-TH", { timeZone: "Asia/Bangkok" })} ${entry.changedByName}: ${change}`;
   }
 
@@ -70,8 +74,53 @@
         })));
   }
 
+  // The accounts and document kinds on offer depend on the chosen duty.
+  function fillSignerRole(role, signer) {
+    const duty = state.signerRoles.find(item => item.role === role);
+    signerFields.role.value = duty.role;
+    signerFields.userId.replaceChildren(element("option", { value: "", textContent: "เลือกบัญชี" }),
+      ...duty.users.map(user => element("option", { value: user.userId, textContent: `${user.displayName || user.userId} (${user.role})` })));
+    signerFields.userId.value = signer?.userId || "";
+    $("#signerKinds").replaceChildren(...duty.documentKinds.map(({ kind, label }) => element("label", { className: "check" },
+      element("input", { type: "checkbox", name: "signerKinds", value: kind, checked: !signer?.documentKinds || signer.documentKinds.includes(kind) }), label)));
+  }
+  function fillSignerForm(signer) {
+    editingSignerId = signer?.id || "";
+    for (const name of ["name", "position", "endDate"]) signerFields[name].value = signer?.[name] || "";
+    signerFields.startDate.value = signer?.startDate || state.today;
+    fillSignerRole(signer?.role || "reviewer", signer);
+    signerFields.role.disabled = Boolean(editingSignerId);
+    $("#signerFormTitle").textContent = editingSignerId ? `แก้ไข${personLabel(signer.role)}: ${signer.name}` : "เพิ่มผู้ตรวจหรือผู้จ่ายเงิน";
+    $("#cancelSignerEdit").hidden = !editingSignerId;
+  }
+  const signerInput = () => ({
+    ...Object.fromEntries(["name", "position", "userId", "startDate", "endDate"].map(name => [name, signerFields[name].value])),
+    documentKinds: [...signerForm.querySelectorAll('[name="signerKinds"]')].filter(input => input.checked).map(input => input.value),
+  });
+  function signerCard(signer) {
+    const label = personLabel(signer.role);
+    const status = signer.startDate > state.today ? "ยังไม่เริ่ม" : signer.endDate && signer.endDate < state.today ? "สิ้นสุดแล้ว" : "ใช้อยู่";
+    const button = (textContent, onclick) => element("button", { className: "button secondary", type: "button", textContent, ariaLabel: `${textContent}${label} ${signer.name}`, onclick });
+    return element("div", { className: "approver signer" },
+      element("strong", { textContent: `${label}: ${signer.name}` }),
+      element("p", { textContent: `ตำแหน่ง ${signer.position}` }),
+      element("p", { textContent: `บัญชี ${signer.accountName}` }),
+      element("p", { textContent: kindLabels(signer.documentKinds) }),
+      element("p", { textContent: `${period(signer)} (${status})` }),
+      element("div", { className: "actions" },
+        button("แก้ไข", () => { fillSignerForm(signer); signerFields.name.focus(); }),
+        button("ลบ", () => {
+          if (confirm(`ลบ ${signer.name} ออกจาก${label}? เอกสารชุดรายเดือนจะส่งอนุมัติไม่ได้จนกว่าจะตั้ง${label}ใหม่`)) {
+            save("/api/document-approvers", { id: signer.id, role: signer.role, signer: null }, $("#signerMessage"), `ลบ${label}แล้ว`);
+          }
+        })));
+  }
+
   function render(next) {
     state = next;
+    $("#signerList").replaceChildren(...(state.signers.length ? state.signers.map(signerCard)
+      : [element("p", { textContent: "ยังไม่ได้กำหนดผู้ตรวจและผู้จ่ายเงิน" })]));
+    signerFields.role.replaceChildren(...state.signerRoles.map(({ role, label }) => element("option", { value: role, textContent: label })));
     $("#approverList").replaceChildren(...(state.approvers.length ? state.approvers.map(approverCard)
       : [element("p", { textContent: "ยังไม่ได้กำหนดผู้อนุมัติ ระบบใช้สิทธิ์ตามบทบาทและเว้นชื่อผู้อนุมัติไว้" })]));
     fields.userId.replaceChildren(element("option", { value: "", textContent: "เลือกบัญชี" }),
@@ -83,7 +132,7 @@
     $("#positionList").replaceChildren(...positions.map(item => element("li", { textContent: item.label })));
     $("#approverHistory").replaceChildren(...(state.history.length ? state.history.map(entry => element("li", { textContent: historyText(entry) }))
       : [element("li", { textContent: "ยังไม่มีการแก้ไข" })]));
-    for (const id of ["#approverPanel", "#positionPanel", "#approverHistoryPanel"]) $(id).hidden = false;
+    for (const id of ["#approverPanel", "#signerPanel", "#positionPanel", "#approverHistoryPanel"]) $(id).hidden = false;
   }
 
   const approverInput = () => ({
@@ -95,10 +144,12 @@
     show(target, "กำลังบันทึก...");
     try {
       const next = await request(url, { revision: state.revision, ...body });
-      // Adding a position keeps what was typed in the approver form.
-      const typed = url === "/api/company-positions" ? { ...approverInput(), id: editingId } : null;
+      // Only the form that was saved is emptied. What was typed in the other stays.
+      const typed = "approver" in body ? null : { ...approverInput(), id: editingId };
+      const typedSigner = "signer" in body ? null : { ...signerInput(), role: signerFields.role.value, id: editingSignerId };
       render(next);
       fillForm(typed);
+      fillSignerForm(typedSigner);
       show(target, done);
       return true;
     } catch (error) {
@@ -111,6 +162,13 @@
     event.preventDefault();
     save("/api/document-approvers", { ...(editingId ? { id: editingId } : {}), approver: approverInput() }, $("#approverMessage"), "บันทึกผู้อนุมัติแล้ว");
   });
+  signerForm.addEventListener("submit", event => {
+    event.preventDefault();
+    const role = signerFields.role.value;
+    save("/api/document-approvers", { ...(editingSignerId ? { id: editingSignerId } : {}), role, signer: signerInput() }, $("#signerMessage"), `บันทึก${personLabel(role)}แล้ว`);
+  });
+  signerFields.role.addEventListener("change", () => fillSignerRole(signerFields.role.value, { userId: signerFields.userId.value }));
+  $("#cancelSignerEdit").addEventListener("click", () => fillSignerForm(null));
   $("#approverKinds").addEventListener("change", countKinds);
   $("#checkAllKinds").addEventListener("click", () => checkKinds(() => true));
   $("#clearKinds").addEventListener("click", () => checkKinds(() => false));
@@ -121,7 +179,7 @@
     if (await save("/api/company-positions", { label: input.value }, $("#positionMessage"), "เพิ่มตำแหน่งแล้ว")) input.value = "";
   });
 
-  request("/api/document-approvers").then(next => { render(next); fillForm(null); }).catch(error => {
+  request("/api/document-approvers").then(next => { render(next); fillForm(null); fillSignerForm(null); }).catch(error => {
     if ([401, 403, 404].includes(error.status)) return;
     $("#approverPanel").hidden = false;
     form.hidden = true;
