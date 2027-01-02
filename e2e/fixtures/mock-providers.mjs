@@ -4,6 +4,8 @@ import { redactE2ELog } from "../support/redaction.mjs";
 
 const ENDPOINTS = {
   supabase: [
+    ["GET", "/rest/v1/stock_shop_members", "query"], ["GET", "/rest/v1/stock_shop_accounts", "query"],
+    ["POST", "/rest/v1/rpc/allocate_inventory_source_id", "none"], ["POST", "/rest/v1/rpc/apply_inventory_stock_movements", "none"],
     ["GET", "/rest/v1/line_workflow_state", "query"], ["POST", "/rest/v1/rpc/line_workflow_state_cas", "none"],
     ["GET", "/rest/v1/line_intake_items", "intake"], ["POST", "/rest/v1/line_intake_items", "none"], ["PATCH", "/rest/v1/line_intake_items", "intake"],
     ["GET", "/rest/v1/fixture_probe", "none"], ["GET", "/rest/v1/e2e_documents", "none"], ["POST", "/rest/v1/e2e_documents", "none"],
@@ -42,6 +44,7 @@ function matchEndpoint(provider, method, pathname, search) {
         const keys = [...new URLSearchParams(search).keys()];
         const allowed = queryRule === "drive" ? ["fields", "pageSize", "q"] : queryRule === "drive-create" ? ["fields"] : ["upload", "upload-init"].includes(queryRule) ? ["fields", "uploadType"] : queryRule === "sheets" ? ["fields"] : queryRule === "sheets-values" ? ["valueInputOption", "insertDataOption"] : ["source_key", "document_source_key", "limit", "offset", "owner_user_id", "status", "document_kind", "accounting_month", "order", "or", "select", "user_id", "id", "setting_key"];
         if (pathname === "/rest/v1/storage_migration_records" && queryRule === "query") allowed.push("migration_name");
+        if (pathname === "/rest/v1/inventory_stock_movements" && queryRule === "query") allowed.push("reference_type", "reference_no");
         if (keys.some(key => !allowed.includes(key) && !(queryRule === "sheets-values" && key === "valueRenderOption"))) continue;
       }
     }
@@ -81,6 +84,8 @@ function validBody(provider, method, pathname, body, endpoint, headers = {}) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   if (provider === "line" && pathname.endsWith("/reply")) return exactKeys(value, ["replyToken", "messages"], ["replyToken", "messages"]);
   if (provider === "line" && pathname.endsWith("/push")) return exactKeys(value, ["to", "messages"], ["to", "messages"]);
+  if (provider === "supabase" && pathname.endsWith("allocate_inventory_source_id")) return exactKeys(value, [], []);
+  if (provider === "supabase" && pathname.endsWith("apply_inventory_stock_movements")) return exactKeys(value, ["p_records"], ["p_records"]);
   if (provider === "supabase" && pathname.endsWith("line_workflow_state_cas")) return exactKeys(value,["expected_version","next_data"],["expected_version","next_data"]);
   if (provider === "supabase" && pathname === "/rest/v1/line_intake_items") return method === "PATCH" || exactKeys(value, Object.keys(value), ["id", "object_path", "sha256"]);
   if (provider === "ocr") return exactKeys(value, ["fileName", "contentType", "base64"], ["fileName", "contentType", "base64"]);
@@ -160,6 +165,16 @@ export async function createMockProviders({ profile = "local", runId = "run", st
           && (!candidate.endpoint || parsed.pathname.includes(candidate.endpoint))
         ));
         const scripted = scriptIndex >= 0 ? state.responseScript.splice(scriptIndex, 1)[0] : null;
+        if (provider==="supabase" && state.stockRows) {
+          if (parsed.pathname.endsWith("/allocate_inventory_source_id")) return json(response,200,++state.stockId);
+          if (parsed.pathname.endsWith("/apply_inventory_stock_movements")) {
+            const {p_records}=parseJson(body);
+            state.stockRows.inventory_stock_movements.push(...p_records);
+            return json(response,200,p_records);
+          }
+          const rows=state.stockRows[parsed.pathname.split("/").at(-1)];
+          if (Array.isArray(rows) && method==="GET") return json(response,200,rows);
+        }
         if(provider==="supabase" && parsed.pathname==="/rest/v1/line_workflow_state"){state.lineWorkflowState ||= {version:0,data:{}};return json(response,200,[state.lineWorkflowState]);}
         if(provider==="supabase" && parsed.pathname==="/rest/v1/rpc/line_workflow_state_cas"){state.lineWorkflowState ||= {version:0,data:{}};const input=parseJson(body);if(state.lineWorkflowState.version!==input.expected_version)return json(response,200,false);state.lineWorkflowState={version:input.expected_version+1,data:input.next_data};return json(response,200,true);}
         if (provider === "line" && parsed.pathname.endsWith("/verify")) {

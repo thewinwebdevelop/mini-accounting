@@ -12,6 +12,9 @@ function proofFields(proofs,total,actor){
 }
 function stockFields(batch,step,data){
   const {stock:s}=batch;
+  if(step.documentKind==="goods_receipt"){
+    data.documentDate=data.receivedDate=s.received.receivedDate;
+  }
   if(step.documentKind==="payment_voucher"){
     data.expenseVendorName=data.payeeName;
     data.payeeName=s.payee;
@@ -25,7 +28,26 @@ function stockFields(batch,step,data){
 function purchaseServices({actor,rootDir,perBatch,progress,assertOpen,nextNumber,createStep,loadTarget,submitStep,
   refreshProgress,reviewView,hasFormPdf,authorizeApproval,change,auditName}){
   return {
-    preparePurchase(batch){
+    async checkPurchasePacket(batch){
+      const state=await progress(batch);
+      assertOpen(state);
+      if(!state.tx.completedAt || !state.tx.packet?.complete) fail(state.view.packetProblem||"ชุดรวมยังไม่สมบูรณ์");
+      const missing=await logic.missingWorkflowFiles(rootDir,batch.transactionNo);
+      if(missing.length) fail("ไฟล์หาย "+missing.join(", "));
+      const {absolutePath}=await logic.getWorkflowTransactionFile({rootDir,transactionNo:batch.transactionNo,
+        section:"pdf",fileName:logic.WORKFLOW_PACKET_PDF_FILE_NAME});
+      const files=require("./stored-files.logic.js");
+      if((await files.fileDigest(absolutePath)).sha256!==state.tx.packet.sha256) fail("ชุดรวมเปลี่ยนหรือเปิดไม่ได้ ให้รีเฟรชและตรวจไฟล์");
+      const expected=new Set([...batch.evidenceHashes,...(batch.stockPaymentHashes||[])]);
+      for(const doc of state.tx.childDocuments){
+        for(const file of doc.rawFiles||[]){
+          const digest=await files.fileDigest(file.absolutePath||path.join(rootDir,doc.folderPath,"raw",file.name));
+          if(!expected.delete(digest.sha256)) fail("ไฟล์ประกอบเปลี่ยน "+file.name);
+        }
+      }
+      if(expected.size) fail("มีไฟล์ประกอบไม่ครบ อย่าส่งชุดนี้");
+    },
+    preparePurchase(batch,onlyReceipt=false){
       return perBatch(batch,async()=>{
         const state=await progress(batch);
         assertOpen(state);
@@ -33,7 +55,7 @@ function purchaseServices({actor,rootDir,perBatch,progress,assertOpen,nextNumber
         const documents=[];
         for(const step of batch.templateSnapshot.documentSteps){
           const kind=step.documentKind;
-          if(kind==="goods_receipt"&&!batch.stock.received) continue;
+          if(onlyReceipt && kind!=="goods_receipt" || kind==="goods_receipt"&&!batch.stock.received) continue;
           let no=state.steps.find(d=>d.stepId===step.stepId).documentNo;
           if(!no){
             const number=await nextNumber(kind,batch.confirmedContext.invoice.accountingMonth,"line:"+batch.jobId+":"+step.stepId+":number");

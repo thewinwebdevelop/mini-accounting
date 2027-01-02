@@ -63,3 +63,13 @@ test("cloud stock card returns running quantities for one SKU", () => {
   assert.equal(card.movements[0].runningQuantity, 3);
   assert.equal(card.balance.quantityOnHand, 3);
 });
+
+test("stock screen resolves a previous model or colour code without changing the current code",()=>{
+  for (const search of ["SH-DEMO-16","SH-DEMO-16-A"]) {
+    const [group]=buildCloudInventoryStockGroups({
+      products:[{...products[0],previousCode:"SH-DEMO-16"}],
+      stockSkus:[{...stockSkus[0],previousCode:"SH-DEMO-16-A"}],filters:{search}
+    });
+    assert.equal(group.children[0].sku,"SKU-2");
+  }
+});

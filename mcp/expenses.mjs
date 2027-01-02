@@ -148,7 +148,7 @@ async function call(action,args) {
     return failure("อ่านไฟล์สิทธิ์ MCP รายจ่ายไม่ได้ ตรวจพาธแบบเต็มและสิทธิ์ 600");
   }
   // Closing a set also uploads all its files and records it in Google.
-  const timeout = ["stock_prepare","stock_approve","stock_pay","set_close","approve","complete","sync_drive","sync_sheet"].includes(action) ? 290000 : 120000;
+  const timeout = ["stock_receive","stock_sync","stock_prepare","stock_approve","stock_pay","set_close","approve","complete","sync_drive","sync_sheet"].includes(action) ? 290000 : 120000;
   const post = body => fetch(origin+"/api/expense-assistant",{method:"POST",redirect:"error",
     headers:{"content-type":"application/json","x-expense-key":key,origin},
     body:JSON.stringify(body),signal:AbortSignal.timeout(timeout)});
@@ -167,7 +167,7 @@ async function call(action,args) {
         }
       }
       delete body.paths;
-    } else if (action === "stock_pay") {
+    } else if (action === "stock_pay" || action === "stock_receive") {
       body.files=await originals(args.paths);
       delete body.paths;
     } else if (action === "set_close") {
@@ -253,7 +253,9 @@ if (process.env.SWEET_HOUSE_MCP_STOCK === "1") {
     const field=z.string().min(1).max(180),refId=z.string().regex(/^ST[A-F0-9]{12}$/);
     const account=z.object({bank:field,number:field}).strict();
     const transfers=z.array(account.extend({date:z.string().date(),amount:money,holder:field,reference:field}).strict()).min(1).max(20);
-    const order=z.object({purchaseKey:field,title:field,purpose:field,orderDate:z.string().date(),payer:z.enum(["owner","company"]),
+    const delivery=z.object({receivedDate:z.string().date(),condition:z.literal("complete"),countedBy:z.enum(["counted","owner_confirmed"]),
+      counts:z.array(z.object({stockSkuId:field,quantity:z.number().int().positive()}).strict()).min(1).max(100)}).strict();
+    const order=z.object({delivery:delivery.optional(),purchaseKey:field,title:field,purpose:field,orderDate:z.string().date(),payer:z.enum(["owner","company"]),
       vendorId:field,billName:field.optional(),billTotal:money.optional(),taxInvoice:z.object({name:field,taxId:field}).strict().optional(),
       requesterName:field,requesterRole:field.optional(),destinations:z.array(account).min(1),
       merchantSlips:transfers.optional(),payments:transfers.optional(),items,cleanPurchase:z.literal(true)}).strict();
@@ -261,8 +263,10 @@ if (process.env.SWEET_HOUSE_MCP_STOCK === "1") {
     const packet={order,paths,evidenceTypes:z.array(field),evidenceSteps:z.array(z.array(z.number().int().positive()).length(1))};
     register("expense_stock_preview","stock_preview","Open all originals and match the owner list first. Use a unique stable purchaseKey. No deductions or returns. Steps PO, SR, optional requester claim for owner payer, PV, GR. One step per file. Put merchantSlips in vendorPaymentSlip order and company payments in reimbursementSlip order. Reorder or move by repeating preview with revised paths and steps. Ask about mismatches. Confirm both returned tables with owner before preparing.",packet,true);
     register("expense_stock_prepare","stock_prepare","After owner confirmed both tables. Send unchanged preview inputs and token. Open every PDF and send together with refId before requesting one explicit approval. Repeat unchanged for recovery.",{...packet,token:field,confirmed:z.literal(true)},false);
-    register("expense_stock_approve","stock_approve","Only after owner explicitly approves all PDFs of this refId and total in chat. Use prepare token. Repeating resumes the same approval. Never transfers funds.",{refId,total:money,token:field,confirmed:z.literal(true)},false);
+    register("expense_stock_approve","stock_approve","Only after owner explicitly approves all PDFs of this refId and total in chat. Use prepare token. Repeating resumes the same approval. If already delivered, closes the goods receipt and adds stock once the voucher has been settled. Never transfers funds.",{refId,total:money,token:field,confirmed:z.literal(true)},false);
     register("expense_stock_status","stock_status","Read current purchase by Ref ID.",{refId},true);
+    register("expense_stock_receive","stock_receive","After approval, use the Ref ID from the owner. Require actual receipt date and photos. Stop on damage or shortage. If photos cannot be counted require explicit owner confirmation. Counts in order. Records stock once only after company payment. If received at purchase include delivery in order and photos as businessEvidence on the last step instead.",{refId,delivery,paths},false);
+    register("expense_stock_sync","stock_sync","Only after separate explicit permission in chat for this Ref ID and this destination. Ask every time. Never upload an incomplete packet.",{refId,target:z.enum(["sheet","drive"]),confirmed:z.literal(true)},false);
     register("expense_stock_pay","stock_pay","Attach verified company transfers after approval. For owner payer these must be reimbursements. In file order. Never initiates a transfer.",{refId,paths,payments:transfers},false);
   }
   register("expense_stock_lines","stock_lines","Preview every stock document line from active SKU IDs. Prices include tax. Compare total against bill and slips. No shipping, discounts for returns or manual item descriptions.",{items},true);

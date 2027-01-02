@@ -54,7 +54,7 @@ async function createAppServer({ env, rootDir, mockBaseUrl, supabase = null }) {
   } };
 }
 
-export async function createE2EEnvironment({ profile = "local", workerIndex = 0, providerState = null } = {}) {
+export async function createE2EEnvironment({ profile = "local", workerIndex = 0, stock = false, providerState = null } = {}) {
   assertNoProductionSecrets();
   const runId = `e2e-${Date.now().toString(36)}-${process.pid}-${workerIndex}-${Math.random().toString(36).slice(2, 8)}`;
   const rootDir = await mkdtemp(path.join(os.tmpdir(), "sweet-house-e2e-"));
@@ -64,6 +64,7 @@ export async function createE2EEnvironment({ profile = "local", workerIndex = 0,
     EXPENSE_MCP_OWNER: "owner-1",
     EXPENSE_MCP_APPROVE: "1",
     EXPENSE_SETS: "1",
+    ...(stock && {EXPENSE_MCP_STOCK:"1", DATA_BACKEND_INVENTORY:"supabase-read"}),
     EXPENSE_MCP_HASH: createHash("sha256").update(expenseKey).digest("hex"),
     PATH: process.env.PATH,
     NODE_PATH: process.env.NODE_PATH,

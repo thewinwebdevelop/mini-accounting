@@ -533,6 +533,12 @@ window.addEventListener("DOMContentLoaded", () => {
     panel.hidden = state.documentKind !== "payment_voucher" || state.status !== "completed" || !!payload.stockCostSettlement;
     if (panel.hidden) return;
     const proof = payload.transferProof;
+    if (proof?.transfers?.length) {
+      document.querySelector("#slipFields").hidden = true;
+      document.querySelector("#slipInfo").textContent = proof.transfers.map(item =>
+        item.holder + " · " + item.date + " · " + money(item.amount) + " บาท · " + item.reference).join(" / ");
+      return;
+    }
     const retry = proof && !state.existingEvidenceFiles.some(f => (f?.name || f) === proof.storedName);
     if (retry) {
       document.querySelector("#slipDate").value = proof.date;

@@ -41,6 +41,10 @@ async function setup(t,owner=false){
 for(const owner of [false,true]) test("purchase approval and transfer "+(owner?"reimbursement":"split"),{timeout:120000},async t=>{
   const {args,payment,refund,ok,refused,root}=await setup(t,owner);
   await refused(/ยอดบิล/,"stock_preview",{...args,order:{...args.order,billTotal:"19"}});
+  if(!owner){
+    const [first,second]=args.order.payments;
+    await refused(/บัญชี/,"stock_preview",{...args,order:{...args.order,payments:[first,{...first,amount:second.amount,reference:second.reference}]}});
+  }
   const {table,token}=await ok("stock_preview",args);
   const {refId,total}=table;
   await refused(/ตาราง/,"stock_prepare",{...args,token:"old",confirmed:true});
@@ -56,6 +60,7 @@ for(const owner of [false,true]) test("purchase approval and transfer "+(owner?"
   let status=await ok("stock_approve",approve);
   if(owner){
     assert.equal(status.currentStep.status,"approved");
+    await refused(/ซ้ำ/,"stock_pay",{refId,paths:[args.paths[0]],payments:[payment]});
     await refused(/บัญชี/,"stock_pay",{refId,paths:[refund],payments:[{...payment,number:"00000004"}]});
     status=await ok("stock_pay",{refId,paths:[refund],payments:[payment]});
   }
@@ -66,4 +71,77 @@ for(const owner of [false,true]) test("purchase approval and transfer "+(owner?"
   const again={...args,order:{...args.order,purchaseKey:"second"}};
   const preview=await ok("stock_preview",again);
   await refused(/สลิป/,"stock_prepare",{...again,token:preview.token,confirmed:true});
+});
+
+for(const early of [false,true]) test("stock comes in once after payment, delivery "+(early?"at start":"later"),{timeout:120000},async t=>{
+  const {args,payment,refund,photo,ok,refused,root,session,base}=await setup(t,early);
+  const balance=()=>inventory.listInventoryBalances(root)[0].quantityOnHand;
+  const delivery={condition:"complete",countedBy:"owner_confirmed",receivedDate:"2026-10-14",
+    counts:args.order.items.map(({stockSkuId,quantity})=>({stockSkuId,quantity}))};
+  if(early){
+    args.order.delivery=delivery;
+    args.paths.push(photo);
+    args.evidenceTypes.push("businessEvidence");
+    args.evidenceSteps.push([5]);
+  }
+  const preview=await ok("stock_preview",args);
+  const review=await ok("stock_prepare",{...args,token:preview.token,confirmed:true});
+  const {refId,total,batchId,transactionNo}=review;
+  assert.equal(review.documents.length,early?5:3);
+  assert.equal(balance(),0);
+  const approve={refId,total,token:review.token,confirmed:true};
+  let flow=await ok("stock_approve",approve);
+  assert.equal(balance(),0);
+  if(early){
+    assert.equal(flow.currentStep.status,"approved");
+    const gr=review.documents.at(-1);
+    await assert.rejects(logic.approveWorkflowDocument({rootDir:root,documentKind:"goods_receipt",documentNo:gr.documentNo}),/MCP/);
+    flow=await ok("stock_pay",{refId,paths:[refund],payments:[payment]});
+  }else{
+    const receipt={refId,paths:[photo],delivery};
+    await refused(/จำนวน/,"stock_receive",{...receipt,delivery:{...delivery,counts:[{...delivery.counts[0],quantity:1}]}});
+    await refused(/วันที่/,"stock_receive",{...receipt,delivery:{...delivery,receivedDate:"2099-01-01"}});
+    flow=await ok("stock_receive",receipt);
+    await ok("stock_receive",receipt);
+  }
+  assert.equal(flow.workflowStatus,"completed");
+  assert.equal(flow.nextAction,"ask_before_sync",flow.packetProblem);
+  assert.equal(flow.googleDrive,"not_synced");
+  assert.equal(flow.googleSheet,"not_synced");
+  await ok("stock_approve",approve);
+  assert.equal(balance(),2);
+  const gr=await logic.getWorkflowDocument(root,"goods_receipt",flow.steps.at(-1).documentNo);
+  assert.equal(gr.payload.receivedDate,delivery.receivedDate);
+  const packet=await ok("download_packet",{batchId});
+  const first=execFileSync(python,["-c","from pypdf import PdfReader;import sys;print(PdfReader(sys.argv[1]).pages[0].extract_text())",packet.path],{encoding:"utf8"});
+  assert.match(first,/SH-9101-A/);
+  const result=await fetch(base+"/api/workflow-transactions/"+transactionNo,{headers:await session()});
+  assert.equal((await result.json()).status,"completed");
+  if(!early){
+    const {chromium}=await import("@playwright/test");
+    const browser=await chromium.launch();
+    try{
+      const page=await browser.newPage();
+      await page.request.post(base+"/api/auth/mock-session",{headers:{origin:base}});
+      await page.goto(base+"/workflow-transaction?transactionNo="+transactionNo);
+      await page.locator("#workflowPacketLink").waitFor();
+      await page.reload();
+      await page.locator("#workflowPacketLink").waitFor();
+      assert.equal(await page.locator("#transactionNumber").innerText(),transactionNo);
+      assert.ok((await page.locator("#transactionTitleDisplay").innerText()).includes(refId));
+      assert.ok((await page.locator("body").innerText()).includes(gr.payload.documentNo));
+      await page.goto(base+"/workflow-document?documentKind=goods_receipt&documentNo="+gr.payload.documentNo+"&transactionNo="+transactionNo);
+      await page.reload();
+      const line=page.locator('#lineItems [name="description"]').first();
+      await line.waitFor();
+      assert.match(await line.inputValue(),/SH-9101-A/);
+      assert.equal(await page.locator('[name="receivedDate"]').first().inputValue(),delivery.receivedDate);
+      assert.equal(await page.locator('#lineItems [name="quantity"]').first().inputValue(),"2");
+    }finally{await browser.close()}
+  }
+  const {writeFile}=await import("node:fs/promises");
+  const {join}=await import("node:path");
+  await writeFile(join(root,gr.payload.folderPath,"raw",gr.payload.rawFiles[0]),"corrupt");
+  await refused(/ไฟล์/,"download_packet",{batchId});
+  await refused(/ไฟล์/,"stock_sync",{refId,target:"drive",confirmed:true});
 });
