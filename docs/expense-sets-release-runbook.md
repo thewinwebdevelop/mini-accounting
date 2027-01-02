@@ -64,11 +64,14 @@ psql "$DB_URL" -Atc "$Q" > "$B/before.txt"
 
 ## 2. 🔒 Merge
 
-Merge เข้า `v.2.0.0` ตามลำดับ #33 → #34 → #35 → #36 → #37 แบบ merge commit ไม่ใช้ squash เพราะ PR ต่อกัน รอ CI ผ่านทุกครั้ง
+1. Merge #38 เข้า branch ของ #37 (`feat/expense-sets-phase5`) ก่อน #38 คือชุดเงินสด 3 ขั้นและคอลัมน์ "ไฟล์แนบ" ในใบเบิก
+2. Merge เข้า `v.2.0.0` ตามลำดับ #33 → #34 → #35 → #36 → #37
+
+ใช้ merge commit ไม่ใช้ squash เพราะ PR ต่อกัน รอ CI ผ่านทุกครั้ง ก่อน deploy ตรวจว่า `git log origin/v.2.0.0` มี commit ของ #38
 
 ## 3. 🔒 Migration
 
-มี 2 ไฟล์ เพิ่มตารางและฟังก์ชันใหม่เท่านั้น ไม่แก้ข้อมูลเดิม โปรแกรมเดิมทำงานต่อได้
+มี 2 ไฟล์ (#38 ไม่เพิ่ม migration) เพิ่มตารางและฟังก์ชันใหม่เท่านั้น ไม่แก้ข้อมูลเดิม โปรแกรมเดิมทำงานต่อได้
 
 1. `202701010003_user_payment_accounts.sql`
 2. `202701020001_compare_and_swap_documents.sql`
@@ -134,6 +137,7 @@ run=(gcloud run services) ; at=(--project mini-accounting-509820 --region asia-s
 - ขนาดเครื่องต้องเท่าเดิม: `"${run[@]}" describe sweet-house "${at[@]}" --format='value(spec.template.spec.containers[0].resources.limits)'` ต้องเป็น `cpu=1` และ `memory=512Mi`
 - ย้าย traffic: `"${run[@]}" update-traffic sweet-house "${at[@]}" --to-revisions=SETS=100`
 - เครื่องที่ใช้ MCP: อัปเดตไฟล์ `mcp/` เป็นรุ่นเดียวกัน ตั้ง `SWEET_HOUSE_MCP_SETS=1` และ `SWEET_HOUSE_MCP_WRITE=1` แล้วเริ่ม MCP ใหม่ ทำหลังเซิร์ฟเวอร์เสมอ เครื่องทีมเอกสารไม่ตั้ง `SWEET_HOUSE_MCP_APPROVE`
+- `expense_templates` ต้องแสดง `setDocumentSteps` ของแม่แบบเงินสด 3 ขั้น: ใบเบิก → ใบรับรองแทนใบเสร็จ → ใบสำคัญจ่าย ไม่ต้องแก้แม่แบบบนเว็บ บิลเดี่ยวและงานที่เริ่มแล้วยังใช้ขั้นเดิมที่มีใบรับรองการจ่ายเงินสดส่วนตัว
 - ชุดแรกใช้บิลจริงจำนวนน้อย และหยุดที่ PDF ร่างให้เจ้าของตรวจก่อนส่งอนุมัติ
 - หลังปิดชุดแรก เปิดโฟลเดอร์ `raw` ใน Drive: บิลละ 1 โฟลเดอร์ ชื่อตรงกับหัวกระดาษหน้าหลักฐานใน PDF และ `record.problems` ต้องว่าง
 - PDF ชุดรวมหนึ่งไฟล์เก็บใน Supabase ได้ไม่เกิน 50 MB (เพดานเดิมของ bucket) ระบบจึงหยุดก่อนส่งขออนุมัติเมื่อหลักฐานใน PDF รวมเกิน 48 MB รูปละประมาณ 4 MB หลังย่อแล้วได้ราว 50 บิลหรือ 150 รูป ให้นำบางบิลออกด้วย `expense_set_remove` แล้วใส่ในอีกชุด
