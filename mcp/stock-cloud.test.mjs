@@ -68,4 +68,15 @@ test("stock purchase survives an empty filesystem between approval, delivery and
   assert.equal(rows.inventory_stock_movements.length,1);
   assert.equal(rows.inventory_stock_movements[0].quantity,2);
   await call("packet",{batchId});
+  state.driveCredentials={
+    "google-drive-config":{clientId:"fixture",clientSecret:"fixture",driveBasePath:"workflow"},
+    "google-drive-token":{access_token:"fixture",refresh_token:"fixture",expiresAt:Date.now()+3600000}
+  };
+  for(const target of ["drive","sheet"]){
+    await assert.rejects(call("stock_sync",{refId,target}),/ถามเจ้าของ/);
+    const synced=await call("stock_sync",{refId,target,confirmed:true});
+    assert.equal(synced.googleDrive,"synced");
+    assert.equal(synced.googleSheet,target==="drive"?"not_synced":"synced");
+  }
+  assert.equal(rows.inventory_stock_movements.length,1);
 });
