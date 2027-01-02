@@ -141,3 +141,14 @@ test("previous codes resolve the renamed row only",()=>{
   assert.equal(find([{model:"SH-TEST-16-A"}],data).items[0].colours[0].sku,"SH-16-A");
   assert.equal(find([{model:"SH-OTHER-16-A"}],data).items[0].decision,"ask");
 });
+
+test("a confirmed shop can have different billing and receiving companies",()=>{
+  const {shops}=createRequire(import.meta.url)("../forms/stock-shops.logic.js");
+  const grouped=shops(vendors.slice(0,2),["V1","V2"].map(vendor_id=>({vendor_id,shop_id:"test",shop_name:"Mock"})),
+    [{vendor_id:"V2",bank:"test",account_no:"00000123",holder:"ผู้รับทดสอบ"}]);
+  const result=shop({vendors:grouped,names:["ทดสอบ เฮง","Mock","ผู้รับทดสอบ"],accountNo:"00000123"});
+  assert.equal(result.decision,"confirm_in_table");
+  assert.equal(result.companies.length,2);
+  assert.ok(!JSON.stringify(result).includes("00000123"));
+  assert.equal(shop({vendors:grouped,names:["Mock"],accountNo:"00000124"}).decision,"ask");
+});

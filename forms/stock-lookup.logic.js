@@ -135,12 +135,12 @@ function findStockVendors({vendors,names=[],taxId="",accountNo="",limit=5}) {
   if (!Array.isArray(names) || names.length > 10 || !asked.length && !digits(taxId) && !digits(accountNo))
     reject("ระบุชื่อบนบิล ชื่อบนสลิป ชื่อเล่น เลขภาษี หรือเลขบัญชีของร้านอย่างน้อยหนึ่งอย่าง");
   // Only the last digits leave the system: enough to recognise an account in the table.
-  const show = (v,more) => ({vendorId:v.id,name:v.name,taxId:v.taxId || "",bankName:v.bankName || "",accountLast4:digits(v.accountNo).slice(-4),...more});
+  const show = (v,more) => ({vendorId:v.id,name:v.name,shopId:v.shopId||v.id,shopName:v.shopName||v.name,confirmedAccounts:(v.accounts||[]).map(a=>({holder:a.holder,bank:a.bank,last4:a.number.slice(-4)})),taxId:v.taxId || "",bankName:v.bankName || "",accountLast4:digits(v.accountNo).slice(-4),...more});
   const active = vendors.filter(v=>v.status !== "inactive");
   const looks = [
-    ...asked.map(name=>({name,same:v=>vendorKey(v.name) === vendorKey(name)})),
+    ...asked.map(name=>({name,same:v=>[v.name,v.shopName,...(v.accounts||[]).map(a=>a.holder)].some(n=>n && vendorKey(n) === vendorKey(name))})),
     ...(digits(taxId) ? [{taxId:digits(taxId),same:v=>digits(v.taxId) === digits(taxId)}] : []),
-    ...(digits(accountNo) ? [{accountLast4:digits(accountNo).slice(-4),same:v=>digits(v.accountNo) === digits(accountNo)}] : [])
+    ...(digits(accountNo) ? [{accountLast4:digits(accountNo).slice(-4),same:v=>digits(v.accountNo) === digits(accountNo) || v.accounts?.some(a=>a.number===digits(accountNo))}] : [])
   ].map(({same,...what})=>{
     const exact = active.filter(same);
     const key = what.name && vendorKey(what.name);
@@ -148,9 +148,9 @@ function findStockVendors({vendors,names=[],taxId="",accountNo="",limit=5}) {
       .filter(x=>x.closeness >= 0.4).sort((a,b)=>b.closeness-a.closeness).slice(0,limit);
     return {...what,exact,similar};
   });
-  const ids = new Set(looks.flatMap(l=>l.exact.map(v=>v.id)));
-  const one = ids.size === 1 && looks.every(l=>l.exact.length === 1) && active.find(v=>ids.has(v.id));
-  return {decision:one ? "confirm_in_table" : "ask",...(one && {vendor:show(one)}),
+  const ids = new Set(looks.flatMap(l=>l.exact.map(v=>v.shopId||v.id)));
+  const one = ids.size === 1 && looks.every(l=>l.exact.length > 0) && active.find(v=>ids.has(v.shopId||v.id));
+  return {decision:one ? "confirm_in_table" : "ask",...(one && {vendor:show(one),companies:active.filter(v=>ids.has(v.shopId||v.id)).map(v=>show(v))}),
     lookups:looks.map(({exact,similar,...what})=>({...what,exact:exact.map(v=>show(v)),similar:similar.map(({v,closeness})=>show(v,{closeness}))})),
     ...(!one && {allVendors:active.map(v=>({vendorId:v.id,name:v.name}))}),
     nextStep:one ? "พบร้านเดียวที่ตรงทุกชื่อ ใส่ในตารางให้เจ้าของยืนยัน"

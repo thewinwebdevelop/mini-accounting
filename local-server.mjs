@@ -438,8 +438,11 @@ const assistantStock = {
   products:()=>inventoryDataAdapter.read("listProducts",{search:""}),
   stockSkus:()=>inventoryDataAdapter.read("listStockSkus",{search:""}),
   categories:async()=>inventoryCloudRepository ? inventoryCloudRepository.listProductCategories() : listProductCategories(rootDir),
-  vendors:async()=>cloudVendorRepository ? mapCloudVendors(await cloudVendorRepository.listVendors(""),{includeInactive:true})
-    : listVendors(rootDir,{includeInactive:true}),
+  vendors:async()=>{
+    if (!cloudVendorRepository) return listVendors(rootDir,{includeInactive:true});
+    const [rows,members,accounts]=await Promise.all([cloudVendorRepository.listVendors(""),cloudDataRepository.stockMembers(),cloudDataRepository.stockAccounts()]);
+    return require("./forms/stock-shops.logic.js").shops(mapCloudVendors(rows,{includeInactive:true}),members,accounts);
+  },
 };
 
 // Web documents a new expense may repeat.

@@ -39,6 +39,16 @@ const migration=filename=>sql(file('supabase/migrations/'+filename+'.sql'));
    if(!undo) await assert.rejects(sql("update inventory_stock_skus set sku='SH-DEMO-12-AB' where source_id=3"),/RESERVED/);
    if(!undo) await assert.rejects(sql("update inventory_stock_skus set sku='SH-DEMO-12-A B' where source_id=3"),/RESERVED/);
  }
+ await migration('202701020011_stock_shops');
+ await sql(file('scripts/stock/merge-vendor.sql'));
+ await sql(`insert into vendors(source_key,source_id,name,tax_id,status) values ('a','a','Mock','0000000000001','active'),('b','b','Mock','0000000000001','active'),('c','c','Mock','','active')`);
+ await assert.rejects(one("select pg_temp.merge_vendor('a','c')"),/REVIEW/);
+ for(const undo of [false,true]){
+   const plan=await one("select pg_temp.merge_vendor('a','b',$1)",[undo]);
+   await one("select pg_temp.merge_vendor('a','b',$1,$2)",[undo,plan]);
+   assert.equal(await one("select status from vendors where source_id='b'"),undo?'active':'inactive');
+ }
+ await sql(file('scripts/stock/undo-shops.sql'));
  await sql(file('scripts/stock/undo-alias.sql'));
  console.log('Alias preview, stale input, apply, reservations, mappings and rollback passed');
 })().catch(e=>{console.error(e.message,e.where);process.exitCode=1}).finally(()=>db.close());
