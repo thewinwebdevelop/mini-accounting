@@ -544,6 +544,46 @@ function mergeEvidenceFiles(...sources) {
   return merged;
 }
 
+// Takes saved files out of a draft. What was removed stays listed on the document, so a
+// later upload never gets an old file's name and a copy left on another server's disk
+// is never published again.
+function removeSavedEvidence({ stored = {}, evidenceFiles = {}, names = [], status }) {
+  const removed = Array.isArray(stored.removedEvidence) ? [...stored.removedEvidence] : [];
+  const wanted = new Set((Array.isArray(names) ? names : []).map(String));
+  if (!wanted.size) return { evidenceFiles, removedEvidence: removed };
+  if (status !== "draft") throw createStateError("EVIDENCE_LOCKED", "ลบไฟล์แนบได้เฉพาะเอกสารที่เป็นแบบร่าง", 409);
+  const kept = {};
+  const removedAt = new Date().toISOString();
+  for (const [evidenceKey, files] of Object.entries(evidenceFiles)) {
+    if (!Array.isArray(files)) continue;
+    const rest = files.filter((file) => {
+      if (!wanted.delete(String(file?.storedName || ""))) return true;
+      removed.push({ evidenceKey, storedName: file.storedName, originalName: file.originalName || "", removedAt });
+      return false;
+    });
+    if (rest.length) kept[evidenceKey] = rest;
+  }
+  if (wanted.size) throw createStateError("EVIDENCE_NOT_FOUND", `ไม่พบไฟล์แนบ ${[...wanted].join(", ")} ให้โหลดหน้านี้ใหม่`, 409);
+  return { evidenceFiles: kept, removedEvidence: removed };
+}
+
+function evidenceWithRemoved(evidenceFiles, removedEvidence) {
+  const removed = {};
+  for (const file of removedEvidence) (removed[file.evidenceKey] ||= []).push(file);
+  return mergeEvidenceFiles(evidenceFiles, removed);
+}
+
+function setRemovedEvidence(payload, removedEvidence) {
+  if (removedEvidence.length) payload.removedEvidence = removedEvidence;
+  else delete payload.removedEvidence;
+}
+
+async function deleteRemovedEvidence(rawDir, removedEvidence = []) {
+  for (const { storedName } of removedEvidence) {
+    await rm(assertPathWithinDirectory(rawDir, path.join(rawDir, String(storedName)), "ชื่อไฟล์แนบไม่ถูกต้อง"), { force: true });
+  }
+}
+
 function flattenEvidenceFiles(evidenceFiles = {}) {
   return Object.values(evidenceFiles).flat().filter(Boolean);
 }
@@ -1634,6 +1674,7 @@ async function writeNumberedDraftFiles(rootDir, payload, fileName, rawFiles) {
     await writeFile(assertPathWithinDirectory(rawDir, path.join(rawDir, write.fileRecord.storedName), "ชื่อไฟล์แนบไม่ถูกต้อง"), write.buffer);
   }
   await writeFile(path.join(dataDir, fileName), `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+  await deleteRemovedEvidence(rawDir, payload.removedEvidence);
   if (fileName === "submission.json") indexExpenseRequest(rootDir, payload);
   else indexSubstituteReceipt(rootDir, payload);
   return { absoluteFolderPath };
@@ -1646,7 +1687,7 @@ function assertLegacyDraftWriteId(id, kind) {
   throw createStateError("INVALID_DRAFT_ID", "รหัสแบบร่างไม่ถูกต้อง", 400);
 }
 
-async function saveSubstituteReceiptDraft({ rootDir, payload, uploads = [], vendorResolver, numberAllocator, companySettingsResolver }) {
+async function saveSubstituteReceiptDraft({ rootDir, payload, uploads = [], removedEvidenceFiles = [], vendorResolver, numberAllocator, companySettingsResolver }) {
   assertLegacyDraftWriteId(payload.draftId, "substitute_receipt");
   getMonthParts(payload.accountingMonth);
   const requestedNo = String(payload.receiptNo || "");
@@ -1670,8 +1711,8 @@ async function saveSubstituteReceiptDraft({ rootDir, payload, uploads = [], vend
     if (existing && !Object.prototype.hasOwnProperty.call(payload, "receiptType")) base.receiptType = existingPayload.receiptType;
     const authoritativeReceiptType = await assertSubstituteReceiptTypeMatchesWorkflowStep(rootDir, base);
     base.receiptType = authoritativeReceiptType || base.receiptType || requestedReceiptType;
-    const existingEvidenceFiles = existing?.evidenceFiles || {};
-    const preparedUploads = prepareUploadRecords(uploads, existingEvidenceFiles, buildSubstituteReceiptRawFileName);
+    const { evidenceFiles: existingEvidenceFiles, removedEvidence } = removeSavedEvidence({ stored: existingPayload, evidenceFiles: existing?.evidenceFiles || {}, names: removedEvidenceFiles, status: "draft" });
+    const preparedUploads = prepareUploadRecords(uploads, evidenceWithRemoved(existingEvidenceFiles, removedEvidence), buildSubstituteReceiptRawFileName);
     const evidenceFiles = mergeEvidenceFiles(existingEvidenceFiles, preparedUploads.evidenceFiles);
     const company = typeof companySettingsResolver === "function" ? await companySettingsResolver() : await getCompanySettings(rootDir);
     const now = new Date().toISOString();
@@ -1688,13 +1729,53 @@ async function saveSubstituteReceiptDraft({ rootDir, payload, uploads = [], vend
     preserveNumberedServerMetadata(draftPayload, existingPayload, ["sheetSync", "driveSync", "syncMetadata", "stockReceipt", "revisions", "completedAt", "completedBy", "ownerUserId"]);
     draftPayload.ownerUserId = existing ? String(existingPayload.ownerUserId || "").trim() : String(base.ownerUserId || "").trim();
     if (existingPayload.accountingMonth) draftPayload.accountingMonth = existingPayload.accountingMonth;
+    setRemovedEvidence(draftPayload, removedEvidence);
     const result = await writeNumberedDraftFiles(rootDir, draftPayload, "substitute-receipt.json", preparedUploads.writes);
-    return { receiptNo: draftPayload.receiptNo, status: "draft", statusLabel: draftPayload.statusLabel, folderPath: draftPayload.folderPath, absoluteFolderPath: result.absoluteFolderPath, updatedAt: draftPayload.updatedAt, evidenceFiles, rawFiles: flattenEvidenceFiles(evidenceFiles) };
+    return { receiptNo: draftPayload.receiptNo, status: "draft", statusLabel: draftPayload.statusLabel, folderPath: draftPayload.folderPath, absoluteFolderPath: result.absoluteFolderPath, updatedAt: draftPayload.updatedAt, evidenceFiles, removedEvidence, rawFiles: flattenEvidenceFiles(evidenceFiles) };
   };
   return requestedNo ? withSubstituteReceiptMutation(rootDir, requestedNo, perform) : perform();
 }
 
-async function saveExpenseDraft({ rootDir, payload, uploads = [], vendorResolver, numberAllocator, companySettingsResolver }) {
+// A request made from a bill set changes only together with its bills.
+const SET_MANAGED_MESSAGE = "ใบเบิกนี้สร้างจากชุดหลายบิลผ่าน MCP ให้แก้บิลและส่งขออนุมัติผ่าน MCP";
+function assertNotSetManaged(stored, fromSet) {
+  if (stored?.expenseSet && !fromSet) throw createStateError("DOCUMENT_SET_MANAGED", SET_MANAGED_MESSAGE, 409);
+}
+
+// Makes the raw folder hold exactly these files. Files that are already right stay, so
+// changing one bill does not read every original again.
+async function replaceExpenseEvidence(rootDir, folderPath, sources) {
+  const rawDir = assertPathWithinDirectory(rootDir, path.join(rootDir, folderPath, "raw"), "ที่อยู่โฟลเดอร์เอกสารไม่ถูกต้อง");
+  await mkdir(rawDir, { recursive: true });
+  const counts = {};
+  const evidenceFiles = {};
+  for (const source of sources) {
+    const index = counts[source.evidenceKey] || 0;
+    counts[source.evidenceKey] = index + 1;
+    const storedName = buildRawFileName(source.evidenceKey, source.originalName, index);
+    const target = assertPathWithinDirectory(rawDir, path.join(rawDir, storedName), "ชื่อไฟล์แนบไม่ถูกต้อง");
+    const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
+    let bytes = await readFile(target).catch((error) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (!bytes || sha(bytes) !== source.sha256) {
+      bytes = await source.read().catch(() => null);
+      if (!bytes || sha(bytes) !== source.sha256) throw createStateError("EVIDENCE_FILE_MISSING", `อ่านไฟล์แนบ ${source.originalName} ไม่ได้ ให้ส่งไฟล์นี้ใหม่`, 409);
+      await writeFile(target, bytes);
+    }
+    (evidenceFiles[source.evidenceKey] ||= []).push({ evidenceKey: source.evidenceKey, originalName: source.originalName, storedName, size: bytes.length, type: source.type });
+  }
+  await removeOtherRawFiles(rawDir, evidenceFiles);
+  return evidenceFiles;
+}
+
+async function removeOtherRawFiles(rawDir, evidenceFiles) {
+  const keep = new Set(flattenEvidenceFiles(evidenceFiles).map((file) => file.storedName));
+  for (const name of await readdir(rawDir)) if (!keep.has(name)) await rm(path.join(rawDir, name), { force: true });
+}
+
+async function saveExpenseDraft({ rootDir, payload, uploads = [], removedEvidenceFiles = [], evidence, fromSet = false, vendorResolver, numberAllocator, companySettingsResolver }) {
   assertLegacyDraftWriteId(payload.draftId, "expense_request");
   getMonthParts(payload.accountingMonth);
   const requestedNo = String(payload.requestNo || "");
@@ -1710,14 +1791,19 @@ async function saveExpenseDraft({ rootDir, payload, uploads = [], vendorResolver
     if (existing && existing.status !== "draft") throw createStateError("DOCUMENT_NOT_DRAFT", "เอกสารนี้ไม่อยู่ในสถานะแบบร่าง");
     const allocation = existing ? { requestNo: requestedNo, sequence: requestedNo.split("-").at(-1) } : await allocateExpenseRequestNumber(rootDir, payload.accountingMonth, numberAllocator, payload.idempotencyKey || payload.clientRequestId || "");
     const existingPayload = existing?.payload || {};
+    assertNotSetManaged(existingPayload, fromSet);
     const authoritativeRelation = existing ? { transactionNo: existingPayload.transactionNo || "", workflowTemplateId: existingPayload.workflowTemplateId || "", workflowStepId: existingPayload.workflowStepId || "" } : relation;
     const base = existing ? { ...existingPayload, ...payload, ...authoritativeRelation, requestNo: allocation.requestNo, folderPath: existing.folderPath } : { ...payload, ...relation, requestNo: allocation.requestNo, folderPath: "", createdAt: undefined, rawFiles: [] };
-    const existingEvidenceFiles = existing?.evidenceFiles || {};
-    const preparedUploads = prepareUploadRecords(uploads, existingEvidenceFiles);
-    const evidenceFiles = mergeEvidenceFiles(existingEvidenceFiles, preparedUploads.evidenceFiles);
+    const { evidenceFiles: existingEvidenceFiles, removedEvidence } = removeSavedEvidence({ stored: existingPayload, evidenceFiles: existing?.evidenceFiles || {}, names: removedEvidenceFiles, status: "draft" });
+    const preparedUploads = prepareUploadRecords(uploads, evidenceWithRemoved(existingEvidenceFiles, removedEvidence));
+    let evidenceFiles = mergeEvidenceFiles(existingEvidenceFiles, preparedUploads.evidenceFiles);
     const company = typeof companySettingsResolver === "function" ? await companySettingsResolver() : await getCompanySettings(rootDir);
     const now = new Date().toISOString();
     const vendorPayload = await prepareDocumentVendorPayload(rootDir, base, existingPayload, { vendorResolver });
+    if (evidence) {
+      const folderPath = existing?.folderPath || buildExpensePayload({ ...vendorPayload, sequence: allocation.sequence }).folderPath;
+      evidenceFiles = await replaceExpenseEvidence(rootDir, folderPath, evidence);
+    }
     const draftPayload = buildExpensePayload({ ...vendorPayload, company, sequence: allocation.sequence, status: "draft", evidenceFiles, statusHistory: existingPayload.statusHistory || [], createdAt: existingPayload.createdAt || now });
     draftPayload.status = "draft";
     draftPayload.statusLabel = EXPENSE_NUMBERED_STATUS_LABELS.draft;
@@ -1729,8 +1815,9 @@ async function saveExpenseDraft({ rootDir, payload, uploads = [], vendorResolver
     draftPayload.accountingMonth = existingPayload.accountingMonth || getAccountingMonthFromRequestNo(allocation.requestNo) || payload.accountingMonth;
     preserveNumberedServerMetadata(draftPayload, existingPayload, ["sheetSync", "driveSync", "syncMetadata", "completedAt", "completedBy", "ownerUserId"]);
     draftPayload.ownerUserId = existing ? String(existingPayload.ownerUserId || "").trim() : String(base.ownerUserId || "").trim();
+    setRemovedEvidence(draftPayload, removedEvidence);
     const result = await writeNumberedDraftFiles(rootDir, draftPayload, "submission.json", preparedUploads.writes);
-    return { requestNo: draftPayload.requestNo, status: "draft", statusLabel: draftPayload.statusLabel, folderPath: draftPayload.folderPath, absoluteFolderPath: result.absoluteFolderPath, updatedAt: draftPayload.updatedAt, evidenceFiles, rawFiles: flattenEvidenceFiles(evidenceFiles) };
+    return { requestNo: draftPayload.requestNo, status: "draft", statusLabel: draftPayload.statusLabel, folderPath: draftPayload.folderPath, absoluteFolderPath: result.absoluteFolderPath, updatedAt: draftPayload.updatedAt, evidenceFiles, removedEvidence, rawFiles: flattenEvidenceFiles(evidenceFiles) };
   };
   return requestedNo ? withExpenseRequestMutation(rootDir, requestedNo, perform) : perform();
 }
@@ -2069,13 +2156,14 @@ function numberedSubmissionResult(payload, pdfFiles, rawFiles) {
     pdfFiles,
     rawFiles,
     evidenceFiles: payload.evidenceFiles || {},
+    removedEvidence: payload.removedEvidence || [],
     vendorId: payload.vendorId || "",
     vendorSnapshot: payload.vendorSnapshot || {},
     stockMovements: [],
   };
 }
 
-async function saveExpenseSubmission({ rootDir, payload, uploads = [], vendorResolver, numberAllocator, companySettingsResolver }) {
+async function saveExpenseSubmission({ rootDir, payload, uploads = [], removedEvidenceFiles = [], fromSet = false, vendorResolver, numberAllocator, companySettingsResolver }) {
   assertLegacyDraftWriteId(payload.draftId, "expense_request");
   if (payload.requestNo && !EXPENSE_NUMBER_PATTERN.test(String(payload.requestNo))) throw new Error("เลขที่ใบเบิกจ่ายไม่ถูกต้อง");
   if (!payload.requestNo) {
@@ -2086,15 +2174,16 @@ async function saveExpenseSubmission({ rootDir, payload, uploads = [], vendorRes
     const existing = await loadNumberedExpense(rootDir, payload.requestNo);
     if (!existing) throw createStateError("DOCUMENT_NOT_FOUND", "ไม่พบเอกสาร", 404);
     const stored = existing.payload || {};
+    assertNotSetManaged(stored, fromSet);
     await assertWorkflowMutationAllowed(rootDir, stored.transactionNo);
     const currentStatus = normalizeExpenseRequestStatus(stored.status || "pending_approval");
     const isPendingEdit = currentStatus === "pending_approval";
     if (currentStatus !== "draft" && !isPendingEdit) throw createStateError("DOCUMENT_NOT_DRAFT", "เอกสารนี้ไม่อยู่ในสถานะแบบร่างหรือรอตรวจอนุมัติ");
-    if (isPendingEdit && !uploads.length && !Object.keys(payload).some((key) => !["requestNo", "status", "folderPath", "draftId"].includes(key))) {
+    if (isPendingEdit && !uploads.length && !removedEvidenceFiles.length && !Object.keys(payload).some((key) => !["requestNo", "status", "folderPath", "draftId"].includes(key))) {
       return numberedSubmissionResult({ ...stored, status: currentStatus, statusLabel: EXPENSE_NUMBERED_STATUS_LABELS[currentStatus], __rootDir: rootDir }, existing.pdfFiles, existing.rawFiles);
     }
-    const existingEvidenceFiles = existing.evidenceFiles || {};
-    const preparedUploads = prepareUploadRecords(uploads, existingEvidenceFiles);
+    const { evidenceFiles: existingEvidenceFiles, removedEvidence } = removeSavedEvidence({ stored, evidenceFiles: existing.evidenceFiles || {}, names: removedEvidenceFiles, status: currentStatus });
+    const preparedUploads = prepareUploadRecords(uploads, evidenceWithRemoved(existingEvidenceFiles, removedEvidence));
     const evidenceFiles = mergeEvidenceFiles(existingEvidenceFiles, preparedUploads.evidenceFiles);
     const company = typeof companySettingsResolver === "function" ? await companySettingsResolver() : await getCompanySettings(rootDir);
     const now = new Date().toISOString();
@@ -2114,14 +2203,17 @@ async function saveExpenseSubmission({ rootDir, payload, uploads = [], vendorRes
     nextPayload.accountingMonth = accountingMonth;
     preserveNumberedServerMetadata(nextPayload, stored, ["sheetSync", "driveSync", "syncMetadata", "submittedAt", "submittedBy", "approvedAt", "approvedBy", "completedAt", "completedBy", "ownerUserId"]);
     nextPayload.ownerUserId = String(stored.ownerUserId || "").trim();
+    setRemovedEvidence(nextPayload, removedEvidence);
     const validationErrors = validateExpenseRequest({ ...nextPayload, accountingMonth, evidenceFiles });
     if (validationErrors.length) throw new Error(validationErrors.join(", "));
     const absoluteFolderPath = assertPathWithinDirectory(rootDir, path.join(rootDir, existing.folderPath), "ที่อยู่โฟลเดอร์เอกสารไม่ถูกต้อง");
     const rawDir = path.join(absoluteFolderPath, "raw");
     await mkdir(rawDir, { recursive: true });
     for (const fileRecord of flattenEvidenceFiles(existingEvidenceFiles)) {
-      if (!existsSync(path.join(rawDir, fileRecord.storedName))) throw new Error("ไม่พบไฟล์แนบเดิม");
+      if (!existsSync(path.join(rawDir, fileRecord.storedName))) throw createStateError("EVIDENCE_FILE_MISSING", `ไม่พบไฟล์แนบเดิม ${fileRecord.originalName || fileRecord.storedName}`, 409);
     }
+    // A file taken out of a set may still be on another server's disk.
+    if (stored.expenseSet) await removeOtherRawFiles(rawDir, existingEvidenceFiles);
     for (const write of preparedUploads.writes) await writeFile(assertPathWithinDirectory(rawDir, path.join(rawDir, write.fileRecord.storedName), "ชื่อไฟล์แนบไม่ถูกต้อง"), write.buffer);
     await assertWorkflowMutationAllowed(rootDir, nextPayload.transactionNo);
     const dataPath = path.join(absoluteFolderPath, "data", "submission.json");
@@ -2131,6 +2223,7 @@ async function saveExpenseSubmission({ rootDir, payload, uploads = [], vendorRes
       await writeFile(dataPath, `${JSON.stringify(nextPayload, null, 2)}\n`, "utf8");
       indexExpenseRequest(rootDir, nextPayload);
     });
+    await deleteRemovedEvidence(rawDir, removedEvidence);
     const workingMdDir = path.join(absoluteFolderPath, "working-md");
     const pdfDir = path.join(absoluteFolderPath, "pdf");
     await mkdir(workingMdDir, { recursive: true });
@@ -2142,7 +2235,7 @@ async function saveExpenseSubmission({ rootDir, payload, uploads = [], vendorRes
   });
 }
 
-async function saveSubstituteReceiptSubmission({ rootDir, payload, uploads = [], createStockMovements = true, vendorResolver, numberAllocator, companySettingsResolver }) {
+async function saveSubstituteReceiptSubmission({ rootDir, payload, uploads = [], removedEvidenceFiles = [], createStockMovements = true, vendorResolver, numberAllocator, companySettingsResolver }) {
   assertLegacyDraftWriteId(payload.draftId, "substitute_receipt");
   if (payload.receiptNo && !SUBSTITUTE_RECEIPT_NUMBER_PATTERN.test(String(payload.receiptNo))) throw new Error("เลขที่ใบรับรองแทนใบเสร็จไม่ถูกต้อง");
   if (!payload.receiptNo) {
@@ -2157,14 +2250,14 @@ async function saveSubstituteReceiptSubmission({ rootDir, payload, uploads = [],
     const currentStatus = normalizeSubstituteReceiptStatus(stored.status || "pending_approval");
     const isPendingEdit = currentStatus === "pending_approval";
     if (currentStatus !== "draft" && !isPendingEdit) throw createStateError("DOCUMENT_NOT_DRAFT", "เอกสารนี้ไม่อยู่ในสถานะแบบร่างหรือรอตรวจอนุมัติ");
-    if (isPendingEdit && !uploads.length && !Object.keys(payload).some((key) => !["receiptNo", "status", "folderPath", "draftId"].includes(key))) {
+    if (isPendingEdit && !uploads.length && !removedEvidenceFiles.length && !Object.keys(payload).some((key) => !["receiptNo", "status", "folderPath", "draftId"].includes(key))) {
       return numberedSubmissionResult({ ...stored, status: currentStatus, statusLabel: SUBSTITUTE_RECEIPT_STATUS_LABELS[currentStatus], __rootDir: rootDir }, existing.pdfFiles, existing.rawFiles);
     }
     const authoritative = { transactionNo: stored.transactionNo || "", workflowTemplateId: stored.workflowTemplateId || "", workflowStepId: stored.workflowStepId || "" };
     const candidate = { ...stored, ...payload, ...authoritative };
     await assertSubstituteReceiptTypeMatchesWorkflowStep(rootDir, candidate);
-    const existingEvidenceFiles = existing.evidenceFiles || {};
-    const preparedUploads = prepareUploadRecords(uploads, existingEvidenceFiles, buildSubstituteReceiptRawFileName);
+    const { evidenceFiles: existingEvidenceFiles, removedEvidence } = removeSavedEvidence({ stored, evidenceFiles: existing.evidenceFiles || {}, names: removedEvidenceFiles, status: currentStatus });
+    const preparedUploads = prepareUploadRecords(uploads, evidenceWithRemoved(existingEvidenceFiles, removedEvidence), buildSubstituteReceiptRawFileName);
     const evidenceFiles = mergeEvidenceFiles(existingEvidenceFiles, preparedUploads.evidenceFiles);
     const accountingMonth = stored.accountingMonth || getAccountingMonthFromReceiptNo(existing.receiptNo);
     const company = typeof companySettingsResolver === "function" ? await companySettingsResolver() : await getCompanySettings(rootDir);
@@ -2187,6 +2280,7 @@ async function saveSubstituteReceiptSubmission({ rootDir, payload, uploads = [],
     nextPayload.accountingMonth = accountingMonth;
     preserveNumberedServerMetadata(nextPayload, stored, ["sheetSync", "driveSync", "syncMetadata", "submittedAt", "submittedBy", "approvedAt", "approvedBy", "stockReceipt", "revisions", "completedAt", "completedBy", "ownerUserId"]);
     nextPayload.ownerUserId = String(stored.ownerUserId || "").trim();
+    setRemovedEvidence(nextPayload, removedEvidence);
     const errors = validateSubstituteReceipt(nextPayload);
     if (errors.length) throw new Error(errors.join(", "));
     const absoluteFolderPath = assertPathWithinDirectory(rootDir, path.join(rootDir, existing.folderPath), "ที่อยู่โฟลเดอร์เอกสารไม่ถูกต้อง");
@@ -2201,6 +2295,7 @@ async function saveSubstituteReceiptSubmission({ rootDir, payload, uploads = [],
       await writeFile(dataPath, `${JSON.stringify(nextPayload, null, 2)}\n`, "utf8");
       indexSubstituteReceipt(rootDir, nextPayload);
     });
+    await deleteRemovedEvidence(rawDir, removedEvidence);
     const workingMdDir = path.join(absoluteFolderPath, "working-md");
     const pdfDir = path.join(absoluteFolderPath, "pdf");
     await mkdir(workingMdDir, { recursive: true });
@@ -3071,6 +3166,22 @@ async function listWorkflowDocuments(rootDir, filters = {}) {
   return records.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
 }
 
+// Stored payloads of whole kinds, without listing each document's files.
+async function listDocumentPayloads(rootDir, documentKinds) {
+  const rows = withDocumentIndexDatabase(rootDir, (db) => queryDocumentIndexRows(db, { documentKinds }));
+  const records = [];
+  for (const row of rows) {
+    const fileName = { expense_request: "submission.json", substitute_receipt: "substitute-receipt.json" }[row.documentKind] || "workflow-document.json";
+    try {
+      records.push({ documentNo: row.documentNo, ...JSON.parse(await readFile(path.join(rootDir, row.folderPath, "data", fileName), "utf8")), documentKind: row.documentKind });
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      logIndexDriftWarning(row.documentNo, row.folderPath);
+    }
+  }
+  return records;
+}
+
 const WORKFLOW_DOCUMENT_LIST_MONTH_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/;
 const WORKFLOW_TRANSACTION_NO_PATTERN = /^TXN-\d{4}-(0[1-9]|1[0-2])-\d{4}$/;
 const WORKFLOW_REFERENCE_ID_MAX_LENGTH = 200;
@@ -3268,7 +3379,7 @@ async function assertStockCostEvidenceAvailable(rootDir, payload) {
   }
 }
 
-async function saveWorkflowDocumentUnlocked({ rootDir, payload, uploads = [], existingPayload = null, vendorResolver }) {
+async function saveWorkflowDocumentUnlocked({ rootDir, payload, uploads = [], removedEvidenceFiles = [], existingPayload = null, vendorResolver }) {
   if (!LIGHTWEIGHT_DOCUMENT_KINDS.includes(payload.documentKind)) {
     throw new Error(`Invalid workflow document kind: ${payload.documentKind}`);
   }
@@ -3297,12 +3408,12 @@ async function saveWorkflowDocumentUnlocked({ rootDir, payload, uploads = [], ex
 
   await assertCurrentStatusOnDisk();
 
-  const existingEvidenceFiles = payload.evidenceFiles ?? {};
+  const { evidenceFiles: existingEvidenceFiles, removedEvidence } = removeSavedEvidence({ stored: existingPayload || {}, evidenceFiles: payload.evidenceFiles ?? {}, names: removedEvidenceFiles, status: sourceStatus });
   // Count against the same sanitized slug buildWorkflowDocumentRawFileName uses
   // to name the stored file, so raw evidenceKeys that collapse onto the same
   // slug (e.g. "a.b" and "ab" both sanitize to "ab") share one counter instead
   // of each starting at 0 and clobbering the same path — see prepareUploadRecords.
-  const preparedUploads = prepareUploadRecords(uploads, existingEvidenceFiles, buildWorkflowDocumentRawFileName, sanitizeEvidenceKey);
+  const preparedUploads = prepareUploadRecords(uploads, evidenceWithRemoved(existingEvidenceFiles, removedEvidence), buildWorkflowDocumentRawFileName, sanitizeEvidenceKey);
   const evidenceFiles = mergeEvidenceFiles(existingEvidenceFiles, preparedUploads.evidenceFiles);
   const rawFiles = flattenEvidenceFiles(evidenceFiles).map((file) => file.storedName);
 
@@ -3317,8 +3428,9 @@ async function saveWorkflowDocumentUnlocked({ rootDir, payload, uploads = [], ex
       },
     } : {}),
     evidenceFiles,
-    rawFiles: rawFiles.length ? rawFiles : payload.rawFiles ?? [],
+    rawFiles: rawFiles.length || removedEvidence.length ? rawFiles : payload.rawFiles ?? [],
   };
+  setRemovedEvidence(finalPayload, removedEvidence);
 
   // Defense in depth: folderPath is meant to be server-derived (fresh for a new
   // document, carried forward from the stored record for an edit — see
@@ -3359,7 +3471,9 @@ async function saveWorkflowDocumentUnlocked({ rootDir, payload, uploads = [], ex
   try {
     ({ pdfFiles } = await withWorkflowMutationGate(rootDir, finalPayload.transactionNo, async () => {
       await assertWorkflowMutationAllowed(rootDir, finalPayload.transactionNo);
-      return writeWorkflowDocumentFiles(rootDir, finalPayload, { beforeCommit: assertCurrentStatusOnDisk });
+      const written = await writeWorkflowDocumentFiles(rootDir, finalPayload, { beforeCommit: assertCurrentStatusOnDisk });
+      await deleteRemovedEvidence(rawDir, removedEvidence);
+      return written;
     }));
   } catch (error) {
     // Only the completed-guard refusal (not, say, a PDF-generation failure —
@@ -3385,13 +3499,13 @@ async function saveWorkflowDocumentUnlocked({ rootDir, payload, uploads = [], ex
   };
 }
 
-async function saveWorkflowDocument({ rootDir, payload, uploads = [], vendorResolver }) {
+async function saveWorkflowDocument({ rootDir, payload, uploads = [], removedEvidenceFiles = [], vendorResolver }) {
   // Existing records share the same local-process queue as lifecycle actions.
   // New records have no server document number until their allocator-backed save.
-  if (!payload.documentNo) return saveWorkflowDocumentUnlocked({ rootDir, payload, uploads, vendorResolver });
+  if (!payload.documentNo) return saveWorkflowDocumentUnlocked({ rootDir, payload, uploads, removedEvidenceFiles, vendorResolver });
   return withWorkflowDocumentMutation(rootDir, payload.documentKind, payload.documentNo, async () => {
     const record = await getWorkflowDocument(rootDir, payload.documentKind, payload.documentNo);
-    if (!record) return saveWorkflowDocumentUnlocked({ rootDir, payload, uploads, vendorResolver });
+    if (!record) return saveWorkflowDocumentUnlocked({ rootDir, payload, uploads, removedEvidenceFiles, vendorResolver });
     const stored = record.payload || {};
     const storedStatus = stored.status || "draft";
     if (storedStatus === "completed") throw new Error(WORKFLOW_DOCUMENT_COMPLETED_GUARD_MESSAGE);
@@ -3428,7 +3542,7 @@ async function saveWorkflowDocument({ rootDir, payload, uploads = [], vendorReso
       vendorId: Object.prototype.hasOwnProperty.call(payload, "vendorId") ? payload.vendorId : (stored.vendorId ?? ""),
       vendorSnapshot: Object.prototype.hasOwnProperty.call(payload, "vendorSnapshot") ? payload.vendorSnapshot : (stored.vendorSnapshot ?? {}),
     };
-    return saveWorkflowDocumentUnlocked({ rootDir, payload: authoritativePayload, uploads, existingPayload: stored, vendorResolver });
+    return saveWorkflowDocumentUnlocked({ rootDir, payload: authoritativePayload, uploads, removedEvidenceFiles, existingPayload: stored, vendorResolver });
   });
 }
 
@@ -5821,6 +5935,7 @@ module.exports = {
   listWorkflowDocumentTypes,
   listWorkflowDocumentSummaries,
   listWorkflowDocuments,
+  listDocumentPayloads,
   listWorkflowTemplates,
   listWorkflowTransactions,
   listVendors,

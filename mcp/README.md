@@ -79,6 +79,24 @@ The backend cannot prove that a person confirmed, so keep expense_approve_step a
 
 The MCP never draws a PDF. It downloads the files the web page opens, rendered by scripts/generate_*.py when the step is submitted. Approving renders them again with the same pages. For correct Thai marks the backend's Python needs uharfbuzz, as in the Dockerfile. Set SWEET_HOUSE_PYTHON to such an environment when running the backend locally.
 
+### Sets of many bills (off by default)
+
+One expense request that covers many bills. SETS needs `EXPENSE_SETS=1` on the backend, and `SWEET_HOUSE_MCP_SETS=1` with `SWEET_HOUSE_MCP_WRITE=1` on the client. The backend switch also offers the "complete documents" template (expense request, then payment voucher) in expense_templates. Release the backend first. No database migration is needed.
+
+| Tool | Switch | What it does |
+| --- | --- | --- |
+| expense_set_create, expense_set_update | SETS | Starts a set or corrects its heading. The same heading returns the same set |
+| expense_set_save_bill | SETS | Adds or corrects one bill and appends its files, at most 20 files and 20 MiB per call and 200 files per set. Files that were not stored are named in `missingFiles` |
+| expense_set_remove, expense_set_move | SETS | Removes a bill or files, or moves bills with their files to another set |
+| expense_set_status | SETS | Bills, attachment numbers, category totals, `submitErrors` and `warnings`. A bill without a file is a submit error. With `paths` it compares every original with what is stored |
+| expense_set_create_draft | SETS | Creates the transaction and the draft request. expense_prepare_step then submits it |
+| expense_set_duplicate | SETS + APPROVE | Records the owner's decision that a bill is not a repeat |
+
+- SETS tools only prepare and edit drafts. A client without APPROVE has no tool that approves, completes, revises or syncs.
+- Bills change only while the request is a draft. After that every change returns 409 and stores nothing. The web shows such a request read-only, with approval as usual.
+- expense_import compares the bill with web documents and other imports. A possible repeat returns `existing: true` with `duplicates` and stores nothing until `duplicateDecision` is sent, which needs APPROVE.
+- PDFs larger than one answer are downloaded in parts. Release the backend before a client that asks for parts; an older backend still answers small files whole.
+
 PDFs are saved to `~/.sweet-house-expenses/pdf` (folder 700, files 600), or to the absolute path in `SWEET_HOUSE_EXPENSE_PDF_DIR`. They contain accounting data and are deleted by the MCP once they are more than 24 hours old: at start and every 15 minutes while it runs. If the MCP is not running, they are deleted the next time it starts. Only files in this folder whose name and content match what the MCP saved are removed; other files, subfolders and symlinks are left alone. The folder itself must not be a symlink. Deleting a copy does not affect the document or its pending approval: review it again to download a new copy. Copies made elsewhere, such as chat attachments, are not covered.
 
 ### OpenBot (stdio)

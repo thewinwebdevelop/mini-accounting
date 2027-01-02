@@ -5,6 +5,8 @@ import test from "node:test";
 import { buildFakeDomFromHtml } from "./support/fake-dom.mjs";
 
 const htmlPath = new URL("../forms/expense-request.html", import.meta.url);
+const filePickerPath = new URL("../forms/file-picker.browser.js", import.meta.url);
+const duplicatePath = new URL("../forms/expense-duplicate.browser.js", import.meta.url);
 const returnLinkPath = new URL("../forms/workflow-return-link.browser.js", import.meta.url);
 const prefillLogicPath = new URL("../forms/workflow-prefill.logic.js", import.meta.url);
 const prefillBannerPath = new URL("../forms/workflow-prefill-banner.browser.js", import.meta.url);
@@ -475,6 +477,8 @@ async function setupExpenseRequestSandbox({ search = "", prefillResponse = null,
 
   vm.runInContext(await readFile(expenseLogicPath, "utf8"), context);
   vm.runInContext(await readFile(vendorPickerPath, "utf8"), context);
+  vm.runInContext(await readFile(filePickerPath, "utf8"), context);
+  vm.runInContext(await readFile(duplicatePath, "utf8"), context);
   if (vendorPickerFailure) {
     window.SharedVendorPicker = {
       create: () => ({

@@ -7,6 +7,7 @@ import { buildFakeDomFromHtml } from "./support/fake-dom.mjs";
 const htmlPath = new URL("../forms/substitute-receipt.html", import.meta.url);
 const browserLogicPath = new URL("../forms/substitute-receipt.logic.browser.js", import.meta.url);
 const substituteReceiptLogicPath = new URL("../forms/substitute-receipt.logic.js", import.meta.url);
+const duplicatePath = new URL("../forms/expense-duplicate.browser.js", import.meta.url);
 const returnLinkPath = new URL("../forms/workflow-return-link.browser.js", import.meta.url);
 const prefillLogicPath = new URL("../forms/workflow-prefill.logic.js", import.meta.url);
 const prefillBannerPath = new URL("../forms/workflow-prefill-banner.browser.js", import.meta.url);
@@ -636,8 +637,10 @@ async function setupSubstituteReceiptSandbox({
     element.focus = () => { fakeDocument.activeElement = element; };
   }
 
+  vm.runInContext(await readFile(new URL("../forms/file-picker.browser.js", import.meta.url), "utf8"), context);
   vm.runInContext(await readFile(substituteReceiptLogicPath, "utf8"), context);
   vm.runInContext(await readFile(vendorPickerPath, "utf8"), context);
+  vm.runInContext(await readFile(duplicatePath, "utf8"), context);
   vm.runInContext(await readFile(returnLinkPath, "utf8"), context);
   // workflow-return-link.browser.js is a plain classic script (no
   // `window.` assignment, per its own test coverage) — in a real browser,

@@ -299,6 +299,7 @@
       background: #ffffff;
     }
 
+    .file-slot { display: grid; gap: 6px; align-content: start; min-width: 0; }
     .file-card strong {
       color: var(--brand-strong);
       font-size: 12px;
@@ -717,26 +718,34 @@
         </div>
         <div class="section-body">
           <div class="file-grid">
-            <label class="file-card">
-              <strong>สลิป/Statement/หลักฐานชำระเงิน</strong>
-              <input name="evidence_paymentSlip" type="file" multiple>
+            <div class="file-slot">
+              <label class="file-card">
+                <strong>สลิป/Statement/หลักฐานชำระเงิน</strong>
+                <input name="evidence_paymentSlip" type="file" multiple>
+              </label>
               <div class="existing-file-list" data-existing-evidence-for="paymentSlip" hidden></div>
-            </label>
-            <label class="file-card">
-              <strong>หลักฐานสั่งซื้อ/แชท/ใบเสนอราคา</strong>
-              <input name="evidence_purchaseOrder" type="file" multiple>
+            </div>
+            <div class="file-slot">
+              <label class="file-card">
+                <strong>หลักฐานสั่งซื้อ/แชท/ใบเสนอราคา</strong>
+                <input name="evidence_purchaseOrder" type="file" multiple>
+              </label>
               <div class="existing-file-list" data-existing-evidence-for="purchaseOrder" hidden></div>
-            </label>
-            <label class="file-card">
-              <strong>ใบรับสินค้าเข้าคลัง/รูปสินค้าที่รับ</strong>
-              <input name="evidence_goodsReceived" type="file" multiple>
+            </div>
+            <div class="file-slot">
+              <label class="file-card">
+                <strong>ใบรับสินค้าเข้าคลัง/รูปสินค้าที่รับ</strong>
+                <input name="evidence_goodsReceived" type="file" multiple>
+              </label>
               <div class="existing-file-list" data-existing-evidence-for="goodsReceived" hidden></div>
-            </label>
-            <label class="file-card">
-              <strong>หลักฐานประกอบอื่น</strong>
-              <input name="evidence_otherEvidence" type="file" multiple>
+            </div>
+            <div class="file-slot">
+              <label class="file-card">
+                <strong>หลักฐานประกอบอื่น</strong>
+                <input name="evidence_otherEvidence" type="file" multiple>
+              </label>
               <div class="existing-file-list" data-existing-evidence-for="otherEvidence" hidden></div>
-            </label>
+            </div>
           </div>
         </div>
       </section>
@@ -862,6 +871,8 @@
   <script src="./workflow-prefill.logic.js"></script>
   <script src="./workflow-prefill-banner.browser.js"></script>
   <script src="./workflow-review-modal.browser.js"></script>
+  <script src="./file-picker.browser.js"></script>
+  <script src="./expense-duplicate.browser.js"></script>
   <script src="./substitute-receipt.logic.browser.js"></script>
 </body>
 </html>

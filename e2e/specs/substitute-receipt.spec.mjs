@@ -13,7 +13,7 @@ for (const receiptType of ["general_expense", "stock_purchase"]) {
       await expect(option).toHaveCount(1);
       await expect(option).toContainText(seededStockSkus[0].sku);
     }
-    await receipt.fill({ receiptType, title: `E2E ${receiptType}`, vendor: "Fixture Supplies", quantity: "2", unitCost: "150" });
+    await receipt.fill({ receiptType, title: `E2E ${receiptType}`, vendor: "Fixture Supplies", quantity: "2", unitCost: receiptType === "stock_purchase" ? "170" : "160" });
     await expect(authenticatedPage.locator("#certificationStartDate")).toHaveValue("2026-10-09");
     await expect(authenticatedPage.locator("#certificationEndDate")).toHaveValue("2026-10-09");
     if (receiptType === "stock_purchase") expect(await receipt.selectedStockSkuId()).not.toBe("");

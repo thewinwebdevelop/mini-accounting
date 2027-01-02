@@ -493,6 +493,13 @@
       background: #ffffff;
     }
 
+    .file-pill:has(.file-remove) { grid-template-columns: 42px minmax(0, 1fr) auto; }
+    .file-remove { min-height: 32px; padding: 2px 10px; border: 1px solid #fecaca; border-radius: 6px; background: #ffffff; color: #991b1b; cursor: pointer; }
+    #expenseSetBills { overflow-x: auto; }
+    #expenseSetBills table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    #expenseSetBills th, #expenseSetBills td { padding: 6px 8px; border-bottom: 1px solid #e4e7eb; text-align: left; vertical-align: top; }
+    #expenseSetBills .amount { text-align: right; white-space: nowrap; }
+
     .file-thumb {
       width: 42px;
       height: 42px;
@@ -1022,6 +1029,7 @@
           </div>
           <div class="section-body">
             <span class="field-badge" data-badge-for="lines" hidden></span>
+            <div id="expenseSetBills" hidden></div>
             <div class="line-table" id="lineItems"></div>
           </div>
         </section>
@@ -1193,6 +1201,8 @@
   <script src="./workflow-prefill.logic.js"></script>
   <script src="./workflow-prefill-banner.browser.js"></script>
   <script src="./workflow-review-modal.browser.js"></script>
+  <script src="./file-picker.browser.js"></script>
+  <script src="./expense-duplicate.browser.js"></script>
   <script>
   window.addEventListener("DOMContentLoaded", async () => {
     const authReady = window.SweetHouseAuth?.ready;
@@ -1313,6 +1323,7 @@
     let currentCreatedAt = "";
     let nextRequestInfo = { sequence: "1", requestNo: "REQ-0000-00-0001" };
     let legacyReadOnly = false;
+    let expenseSet = null;
     let mutationInFlight = false;
     let currentStatus = "draft";
     let stockSkus = [];
@@ -1376,7 +1387,26 @@
     }
 
     function isEditableRequestStatus() {
-      return currentStatus === "draft" || currentStatus === "pending_approval";
+      return !expenseSet && (currentStatus === "draft" || currentStatus === "pending_approval");
+    }
+
+    // A set of bills is kept by its expense batch. This page shows the bills and lets the
+    // approver decide, but never edits them.
+    function renderExpenseSet(payload) {
+      expenseSet = payload.expenseSet || null;
+      const bills = document.querySelector("#expenseSetBills");
+      document.querySelector("#addLine").hidden = !!expenseSet;
+      lineItems.hidden = !!expenseSet;
+      if (!bills) return;
+      bills.hidden = !expenseSet;
+      bills.innerHTML = "";
+      if (!expenseSet) return;
+      const lines = payload.expenseLines || [];
+      const cells = (line) => [line.date, line.category, line.purpose || line.description, line.vendor, line.billNo];
+      bills.innerHTML = `<p class="hint">ชุดหลายบิล ${lines.length} บิล แก้บิลและไฟล์ผ่านผู้ช่วยบัญชี (MCP) เท่านั้น หน้านี้ใช้ตรวจและอนุมัติ</p>
+        <table><thead><tr><th>ลำดับ</th><th>วันที่</th><th>หมวด</th><th>จุดประสงค์</th><th>ผู้ขาย</th><th>เลขบิล</th><th class="amount">ยอดจ่าย</th><th>หมายเหตุ</th><th>ไฟล์แนบ</th></tr></thead>
+        <tbody>${lines.map((line, index) => `<tr><td>${index + 1}</td>${cells(line).map((value) => `<td>${escapeHtml(value || "-")}</td>`).join("")}<td class="amount">${escapeHtml(line.paidAmount || "-")}</td><td>${escapeHtml(line.note || "-")}</td><td>${escapeHtml((line.attachmentNos || []).join(", ") || "-")}</td></tr>`).join("")}</tbody></table>
+        <p>${(expenseSet.categoryTotals || []).map((row) => `${escapeHtml(row.category)} ${escapeHtml(row.billCount)} บิล ${escapeHtml(row.amount)} บาท`).join(" · ")}</p>`;
     }
 
     function addLine() {
@@ -1468,27 +1498,38 @@
       return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
     }
 
+    const savedRemovals = window.FilePicker.createSavedRemovals({
+      isBusy: () => mutationInFlight,
+      canRemove: () => !legacyReadOnly && !expenseSet && currentStatus === "draft" && !!currentRequestNo,
+      onChange: () => { uploadCards.forEach(renderUploadCard); updatePreview(); },
+    });
+    const keptSavedFiles = (evidenceKey) => savedRemovals.keep(savedEvidenceFileState[evidenceKey] ?? []);
+
     function renderUploadCard(card) {
       const evidenceKey = card.dataset.evidenceCard;
       const savedFiles = savedEvidenceFileState[evidenceKey] ?? [];
       const files = uploadedFileState[evidenceKey] ?? [];
-      card.querySelector("[data-upload-count]").textContent = `${savedFiles.length + files.length} ไฟล์`;
+      card.querySelector("[data-upload-count]").textContent = `${keptSavedFiles(evidenceKey).length + files.length} ไฟล์`;
       const fileList = card.querySelector("[data-file-list]");
       const savedHtml = savedFiles.map((file) => (
-        `<div class="file-pill"><div class="file-icon">RAW</div><div><div class="file-name" title="${escapeHtml(file.originalName || file.storedName)}">${file.url ? `<a href="${escapeHtml(file.url)}" target="_blank" rel="noreferrer">${escapeHtml(file.storedName)}</a>` : escapeHtml(file.storedName)}</div><div class="file-meta">บันทึกในแบบร่างแล้ว</div></div></div>`
+        `<div class="file-pill"><div class="file-icon">RAW</div><div><div class="file-name" title="${escapeHtml(file.originalName || file.storedName)}">${file.url ? `<a href="${escapeHtml(file.url)}" target="_blank" rel="noreferrer">${escapeHtml(file.storedName)}</a>` : escapeHtml(file.storedName)}</div><div class="file-meta">บันทึกในแบบร่างแล้ว</div></div><div>${savedRemovals.buttonHtml(file.storedName)}</div></div>`
       )).join("");
       const pendingHtml = files.map((file, index) => {
         const storedName = buildRawFileName(evidenceKey, file.name, savedFiles.length + index);
         const thumb = file.type.startsWith("image/")
           ? `<img class="file-thumb" alt="" src="${URL.createObjectURL(file)}">`
           : `<div class="file-icon">PDF</div>`;
-        return `<div class="file-pill">${thumb}<div><div class="file-name" title="${file.name}">${storedName}</div><div class="file-meta">${file.name} · ${fileSizeLabel(file.size)}</div></div></div>`;
+        return `<div class="file-pill">${thumb}<div><div class="file-name" title="${escapeHtml(file.name)}">${escapeHtml(storedName)}</div><div class="file-meta">${escapeHtml(file.name)} · ${fileSizeLabel(file.size)}</div></div><button class="file-remove" type="button" data-remove-file="${index}" aria-label="ลบไฟล์ ${escapeHtml(file.name)}">ลบ</button></div>`;
       }).join("") || `<div class="hint">ยังไม่มีไฟล์แนบ</div>`;
       fileList.innerHTML = savedHtml + (files.length ? pendingHtml : savedFiles.length ? "" : `<div class="hint">ยังไม่มีไฟล์แนบ</div>`);
     }
 
+    function addFiles(evidenceKey, files) {
+      setFiles(evidenceKey, window.FilePicker.mergeFiles(uploadedFileState[evidenceKey], files));
+    }
+
     function setFiles(evidenceKey, files) {
-      uploadedFileState[evidenceKey] = [...files].filter((file) => file.size > 0);
+      uploadedFileState[evidenceKey] = [...files];
       const card = document.querySelector(`[data-evidence-card="${evidenceKey}"]`);
       renderUploadCard(card);
       updatePreview();
@@ -1497,7 +1538,7 @@
     function collectEvidenceFiles() {
       return Object.fromEntries(Object.entries(uploadedFileState).map(([evidenceKey, files]) => [
         evidenceKey,
-        [...(savedEvidenceFileState[evidenceKey] ?? []), ...files.map((file, index) => ({
+        [...keptSavedFiles(evidenceKey), ...files.map((file, index) => ({
           originalName: file.name,
           storedName: buildRawFileName(evidenceKey, file.name, (savedEvidenceFileState[evidenceKey] ?? []).length + index),
           size: file.size,
@@ -1652,7 +1693,7 @@
 
     function setReadOnlyMode(readOnly) {
       legacyReadOnly = !!readOnly;
-      const editable = currentStatus === "draft" || currentStatus === "pending_approval";
+      const editable = isEditableRequestStatus();
       const locked = legacyReadOnly || mutationInFlight || !editable;
       const controls = [document.querySelector("#saveDraft"), document.querySelector("#submitRequest"), document.querySelector("#resetForm"), document.querySelector("#addLine"), document.querySelector("#refreshRequestNo"), document.querySelector("#copyJson"), document.querySelector("#copyMarkdown"), ...document.querySelectorAll(".file-input"), ...form.querySelectorAll("input, select, textarea")];
       controls.forEach((control) => { if (control) control.disabled = locked; });
@@ -1661,8 +1702,8 @@
       document.querySelector("#saveDraft").disabled = legacyReadOnly || mutationInFlight || !editable;
       document.querySelector("#saveDraft").hidden = legacyReadOnly || !editable;
       document.querySelector("#saveDraft").textContent = currentStatus === "pending_approval" ? "บันทึกการแก้ไข" : "บันทึกแบบร่าง";
-      document.querySelector("#submitRequest").disabled = legacyReadOnly || mutationInFlight || currentStatus !== "draft";
-      document.querySelector("#submitRequest").hidden = legacyReadOnly || currentStatus !== "draft";
+      document.querySelector("#submitRequest").disabled = legacyReadOnly || mutationInFlight || !!expenseSet || currentStatus !== "draft";
+      document.querySelector("#submitRequest").hidden = legacyReadOnly || !!expenseSet || currentStatus !== "draft";
       const approveButton = document.querySelector("#approveRequest");
       const completeButton = document.querySelector("#completeRequest");
       if (approveButton) {
@@ -1818,16 +1859,19 @@
       const lines = Array.isArray(payload.expenseLines) && payload.expenseLines.length ? payload.expenseLines : [{}];
       lines.forEach((line, index) => addLineFromData(line, index === lines.length - 1));
 
+      savedRemovals.clear();
       for (const key of Object.keys(uploadedFileState)) {
         uploadedFileState[key] = [];
         savedEvidenceFileState[key] = request.evidenceFiles?.[key] ?? [];
       }
+      renderExpenseSet(payload);
       uploadCards.forEach(renderUploadCard);
+      window.ExpenseDuplicate?.renderNotice(form, payload.duplicateCheck);
       await updateNextRequestNo();
       setReadOnlyMode(false);
       showReloadSavedRequest(false);
       updatePreview();
-      setSaveStatus(`โหลดใบเบิกจ่ายแล้ว: ${request.requestNo} - เมื่อบันทึกจะ regenerate PDF ในโฟลเดอร์เดิม`, "success");
+      setSaveStatus(expenseSet ? `โหลดใบเบิกจ่ายแล้ว: ${request.requestNo}` : `โหลดใบเบิกจ่ายแล้ว: ${request.requestNo} - เมื่อบันทึกจะ regenerate PDF ในโฟลเดอร์เดิม`, "success");
     }
 
     // A workflow step can be reopened without a requestNo in the URL. Resolve
@@ -1864,16 +1908,15 @@
         return;
       }
 
-      const formData = new FormData();
-      formData.append("payload", JSON.stringify(data));
-      appendUploadsToFormData(formData);
+      const post = (url) => (confirmedDuplicateIds) => {
+        const formData = new FormData();
+        formData.append("payload", JSON.stringify({ ...data, removedEvidenceFiles: savedRemovals.names(), ...(confirmedDuplicateIds.length ? { confirmedDuplicateIds } : {}) }));
+        appendUploadsToFormData(formData);
+        return fetch(url, { method: "POST", body: formData });
+      };
       const isPendingEdit = currentStatus === "pending_approval";
       setSaveStatus(isPendingEdit ? "กำลังบันทึกการแก้ไข..." : "กำลังบันทึกแบบร่าง...");
-      const response = await fetch(isPendingEdit ? "/api/expense-requests" : "/api/expense-drafts", {
-        method: "POST",
-        body: formData,
-      });
-      const result = await response.json();
+      const { response, result } = await window.ExpenseDuplicate.submit(post(isPendingEdit ? "/api/expense-requests" : "/api/expense-drafts"));
       if (!response.ok) {
         setSaveStatus(result.error || "บันทึกแบบร่างไม่สำเร็จ", "error");
         return;
@@ -1887,6 +1930,7 @@
       currentDraftId = "";
       currentFolderPath = result.folderPath || currentFolderPath;
       currentCreatedAt = result.createdAt || currentCreatedAt;
+      savedRemovals.clear();
       for (const key of Object.keys(uploadedFileState)) {
         uploadedFileState[key] = [];
         savedEvidenceFileState[key] = result.evidenceFiles?.[key] ?? savedEvidenceFileState[key] ?? [];
@@ -1914,16 +1958,15 @@
         return;
       }
 
-      const formData = new FormData();
-      formData.append("payload", JSON.stringify(data));
-      appendUploadsToFormData(formData);
+      const post = (url) => (confirmedDuplicateIds) => {
+        const formData = new FormData();
+        formData.append("payload", JSON.stringify({ ...data, removedEvidenceFiles: savedRemovals.names(), ...(confirmedDuplicateIds.length ? { confirmedDuplicateIds } : {}) }));
+        appendUploadsToFormData(formData);
+        return fetch(url, { method: "POST", body: formData });
+      };
 
       setSaveStatus("กำลังบันทึกไฟล์และข้อมูลใบเบิกจ่าย...");
-      const response = await fetch("/api/expense-requests", {
-        method: "POST",
-        body: formData,
-      });
-      const result = await response.json();
+      const { response, result } = await window.ExpenseDuplicate.submit(post("/api/expense-requests"));
       if (!response.ok) {
         setSaveStatus(result.error || "บันทึกไม่สำเร็จ", "error");
         return;
@@ -1936,6 +1979,7 @@
       currentDraftId = "";
       currentFolderPath = result.folderPath || currentFolderPath;
       currentCreatedAt = result.createdAt || currentCreatedAt;
+      savedRemovals.clear();
       for (const key of Object.keys(uploadedFileState)) {
         uploadedFileState[key] = [];
         savedEvidenceFileState[key] = result.evidenceFiles?.[key] ?? savedEvidenceFileState[key] ?? [];
@@ -2009,7 +2053,7 @@
     function buildReviewModel(mode) {
       const data = collectData();
       const totals = calculateExpenseTotals(data.expenseLines);
-      const files = Object.values(savedEvidenceFileState).flatMap((items) => Array.isArray(items) ? items : [])
+      const files = savedRemovals.keep(Object.values(savedEvidenceFileState).flatMap((items) => Array.isArray(items) ? items : []))
         .map((file) => ({ name: file.originalName || file.storedName, url: file.url || "" }));
       Object.values(uploadedFileState).flatMap((items) => items || []).forEach((file) => files.push({ name: file.name }));
       return {
@@ -2070,6 +2114,7 @@
         uploadedFileState[key] = [];
         savedEvidenceFileState[key] = [];
       }
+      savedRemovals.clear();
       uploadCards.forEach(renderUploadCard);
       updateNextRequestNo();
       addLine();
@@ -2078,7 +2123,12 @@
     uploadCards.forEach((card) => {
       const evidenceKey = card.dataset.evidenceCard;
       const input = card.querySelector(".file-input");
-      input.addEventListener("change", () => { if (!legacyReadOnly && !mutationInFlight) setFiles(evidenceKey, input.files); });
+      input.addEventListener("change", () => { if (!legacyReadOnly && !mutationInFlight) addFiles(evidenceKey, input.files); input.value = ""; });
+      card.querySelector("[data-file-list]").addEventListener("click", (event) => {
+        const index = event.target.dataset?.removeFile;
+        if (index === undefined || legacyReadOnly || mutationInFlight || !isEditableRequestStatus()) return;
+        setFiles(evidenceKey, uploadedFileState[evidenceKey].filter((_, position) => position !== Number(index)));
+      });
       card.addEventListener("dragover", (event) => {
         event.preventDefault();
         card.classList.add("dragging");
@@ -2090,7 +2140,7 @@
         event.preventDefault();
         if (legacyReadOnly || mutationInFlight || !isEditableRequestStatus()) return;
         card.classList.remove("dragging");
-        setFiles(evidenceKey, event.dataTransfer.files);
+        addFiles(evidenceKey, event.dataTransfer.files);
       });
       renderUploadCard(card);
     });

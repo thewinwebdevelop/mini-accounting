@@ -186,12 +186,20 @@ window.addEventListener("DOMContentLoaded", async () => {
     return file?.storedName || file?.originalName || file?.name || "ดาวน์โหลด";
   }
 
+  let shownEvidence = [{}, []];
+  const savedRemovals = window.FilePicker.createSavedRemovals({
+    isBusy: () => state.mutationInFlight,
+    canRemove: () => !state.legacyReadOnly && state.status === "draft" && !!state.receiptNo,
+    onChange: () => { renderLegacyEvidence(...shownEvidence); updatePreview(); },
+  });
+  const keptSavedFiles = (key) => savedRemovals.keep(Array.isArray(state.existingEvidenceFiles[key]) ? state.existingEvidenceFiles[key] : []);
+
   function renderEvidenceFileItems(files) {
     return files.map((file) => {
       const label = escapeHtml(evidenceFileName(file));
       return file?.url
-        ? `<li><a href="${escapeHtml(file.url)}" target="_blank" rel="noreferrer">${label}</a></li>`
-        : `<li>${label}</li>`;
+        ? `<li><a href="${escapeHtml(file.url)}" target="_blank" rel="noreferrer">${label}</a>${savedRemovals.buttonHtml(file.storedName)}</li>`
+        : `<li>${label}${savedRemovals.buttonHtml(file?.storedName)}</li>`;
     }).join("");
   }
 
@@ -205,6 +213,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   }
 
   function renderLegacyEvidence(filesByKey = {}, rawFiles = []) {
+    shownEvidence = [filesByKey, rawFiles];
     const rawFileList = (Array.isArray(rawFiles) ? rawFiles : [])
       .map((file) => typeof file === "string" ? { storedName: file, originalName: file } : file)
       .filter((file) => file && typeof file === "object");
@@ -517,7 +526,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   function collectEvidenceFilesForValidation() {
     return Object.fromEntries(evidenceKeys.map((key) => {
       const input = form.querySelector(`[name="evidence_${key}"]`);
-      const existing = Array.isArray(state.existingEvidenceFiles[key]) ? state.existingEvidenceFiles[key] : [];
+      const existing = keptSavedFiles(key);
       const files = [...(input?.files || [])].map((file, index) => ({
         evidenceKey: key,
         originalName: file.name,
@@ -585,7 +594,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     const total = lines.reduce((sum, line) => sum + (toNumber(line.quantity) * toNumber(line.unitCost)), 0);
     const evidenceCount = evidenceKeys.reduce((sum, key) => {
       const input = form.querySelector(`[name="evidence_${key}"]`);
-      const existing = Array.isArray(state.existingEvidenceFiles[key]) ? state.existingEvidenceFiles[key].length : 0;
+      const existing = keptSavedFiles(key).length;
       return sum + existing + (input?.files?.length || 0);
     }, 0);
 
@@ -740,6 +749,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     workflowContext.workflowStepId = payload.workflowStepId || workflowContext.workflowStepId;
     applyWorkflowHiddenFields();
     state.existingEvidenceFiles = payload.evidenceFiles || {};
+    savedRemovals.clear();
     lineItems.replaceChildren();
     const lines = Array.isArray(payload.lines) && payload.lines.length ? payload.lines : [{}];
     for (const line of lines) addStockLine(line);
@@ -785,6 +795,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     await companyPositionLoader?.loadInto(form.elements.requesterRole, { selectedValue: payloadWithState.requesterRole || payloadWithState.preparedByRole });
     fillForm(payloadWithState);
     renderLegacyEvidence(payload.evidenceFiles || receipt.evidenceFiles || {}, receipt.rawFiles || []);
+    window.ExpenseDuplicate?.renderNotice(form, payload.duplicateCheck);
     if (payload.transactionNo !== workflowContext.transactionNo) await loadStockReceivingRule(payload.transactionNo);
     setStatus(`โหลดเอกสาร ${escapeHtml(state.receiptNo)} แล้ว`, "success");
   }
@@ -811,6 +822,16 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
   }
 
+  // Like `api`, but asks about possible duplicates before sending again.
+  async function submitReceipt(payload) {
+    const { response, result } = await window.ExpenseDuplicate.submit((confirmedDuplicateIds) => fetch("/api/substitute-receipts", {
+      method: "POST",
+      body: buildMultipartPayload(confirmedDuplicateIds.length ? { ...payload, confirmedDuplicateIds } : payload),
+    }));
+    if (!response.ok) throw new Error(result.error || "บันทึกข้อมูลไม่สำเร็จ");
+    return result;
+  }
+
   function buildMultipartPayload(payload) {
     const body = new FormData();
     body.append("payload", JSON.stringify(payload));
@@ -821,10 +842,10 @@ window.addEventListener("DOMContentLoaded", async () => {
   async function saveDraft() {
     if (state.legacyReadOnly || !["draft", "pending_approval"].includes(state.status)) throw new Error("เอกสารนี้ไม่อยู่ในสถานะแบบร่างหรือรอตรวจอนุมัติ");
     clearStatus();
-    const payload = collectPayload();
+    const payload = { ...collectPayload(), removedEvidenceFiles: savedRemovals.names() };
     delete payload.draftId;
     const isPendingEdit = state.status === "pending_approval";
-    const result = await api(isPendingEdit ? "/api/substitute-receipts" : "/api/substitute-receipt-drafts", {
+    const result = isPendingEdit ? await submitReceipt(payload) : await api("/api/substitute-receipt-drafts", {
       method: "POST",
       body: buildMultipartPayload(payload),
     });
@@ -836,6 +857,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     try { await vendorPicker?.saveVendorPresetIfRequested(); } catch (error) { vendorPresetError = `บันทึกเอกสารแล้ว แต่บันทึกผู้ขายไม่สำเร็จ: ${error.message}`; }
     state.status = expectedStatus;
     state.existingEvidenceFiles = result.evidenceFiles;
+    savedRemovals.clear();
     for (const key of evidenceKeys) form.querySelector(`[name="evidence_${key}"]`).value = "";
     replaceReceiptUrl(state.receiptNo);
     setReceiptState(state.status);
@@ -854,15 +876,12 @@ window.addEventListener("DOMContentLoaded", async () => {
   async function submitForApproval() {
     if (state.legacyReadOnly || state.status !== "draft") throw new Error("เอกสารนี้ไม่อยู่ในสถานะแบบร่าง");
     clearStatus();
-    const payload = collectPayload();
+    const payload = { ...collectPayload(), removedEvidenceFiles: savedRemovals.names() };
     delete payload.draftId;
     const errors = logic.validateSubstituteReceipt(payload);
     if (errors.length) throw new Error(errors.join("\n"));
 
-    const result = await api("/api/substitute-receipts", {
-      method: "POST",
-      body: buildMultipartPayload(payload),
-    });
+    const result = await submitReceipt(payload);
     const status = adoptExpectedStatus(result, "pending_approval");
 
     if (!/^SR-\d{4}-(0[1-9]|1[0-2])-\d{4}$/.test(String(result.receiptNo || "")) || (result.receiptNo !== state.receiptNo && state.receiptNo)) throw new Error("เซิร์ฟเวอร์ส่งเลขเอกสารไม่ตรงกัน");
@@ -872,6 +891,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     try { await vendorPicker?.saveVendorPresetIfRequested(); } catch (error) { vendorPresetError = `บันทึกเอกสารแล้ว แต่บันทึกผู้ขายไม่สำเร็จ: ${error.message}`; }
     state.status = status;
     state.existingEvidenceFiles = result.evidenceFiles;
+    savedRemovals.clear();
     for (const key of evidenceKeys) form.querySelector(`[name="evidence_${key}"]`).value = "";
     replaceReceiptUrl(state.receiptNo);
     setReceiptState(state.status);
@@ -920,7 +940,7 @@ window.addEventListener("DOMContentLoaded", async () => {
       quantity: line.quantity,
       unitCost: line.unitCost,
     }));
-    const files = Object.values(state.existingEvidenceFiles || {}).flatMap((items) => Array.isArray(items) ? items : [])
+    const files = evidenceKeys.flatMap(keptSavedFiles)
       .map((file) => ({ name: evidenceFileName(file), url: file?.url || "" }));
     evidenceKeys.forEach((key) => {
       const input = form.querySelector(`[name="evidence_${key}"]`);
@@ -954,7 +974,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
     const mode = action === "approve" ? "approve" : "submit";
     const model = buildReviewModel(mode);
-    model.onConfirm = () => runMutation(action === "approve" ? approveReceipt : submitForApproval);
+    model.onConfirm = () => runMutation(action === "approve" ? approveReceipt : submitForApproval).catch((error) => setStatus(error.message, "error"));
     model.onReject = (reason) => runMutation(() => rejectReceipt(reason));
     reviewModal.open(model);
   }

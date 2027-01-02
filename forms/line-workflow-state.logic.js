@@ -4,6 +4,7 @@ const {
   randomUUID
 } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
+const expenseSets = require('./expense-set.logic.js');
 const fail = (statusCode, message) => {
   throw Object.assign(new Error(message), {
     statusCode,
@@ -33,6 +34,7 @@ function placeEvidence(b, { files, lockedStepIds = [], maxFiles }) {
   const evidenceHashes = [...b.evidenceHashes || []];
   const evidenceTypes = { ...b.evidenceTypes };
   const evidenceSteps = { ...b.evidenceSteps };
+  const evidenceNames = { ...b.evidenceNames };
   for (const f of files) {
     const at = evidenceHashes.indexOf(f.hash);
     const id = at < 0 ? f.evidenceId : evidenceIds[at];
@@ -44,10 +46,12 @@ function placeEvidence(b, { files, lockedStepIds = [], maxFiles }) {
       if (evidenceIds.length >= maxFiles) fail(400, 'เกินจำนวนไฟล์ที่รับได้');
       evidenceIds.push(id);
       evidenceHashes.push(f.hash);
+      evidenceNames[id] = f.name;
     }
     evidenceTypes[id] = f.evidenceType;
     evidenceSteps[id] = all.filter(s => locked.includes(s) || f.stepIds.includes(s));
   }
+  if (expenseSets.isSet(b)) return { evidenceIds, evidenceHashes, evidenceTypes, evidenceSteps, evidenceNames };
   return { evidenceIds, evidenceHashes, evidenceTypes, evidenceSteps, primaryEvidenceId: primaryAfter(b, { evidenceIds, evidenceTypes }) };
 }
 const key = s => JSON.stringify([s.channelId, s.conversationId, s.lineUserId]);
@@ -65,6 +69,12 @@ function transition(state, method, a) {
   const update = (b, p) => Object.assign(b, p, {
     revision: b.revision + 1
   });
+  const editableSet = (id, actor) => {
+    const b = owned(id, actor);
+    if (!expenseSets.isSet(b)) fail(409, 'รายการนี้ไม่ใช่ชุดหลายบิล');
+    if (!['ready', 'manual'].includes(b.state)) fail(409, 'ชุดนี้แก้บิลไม่ได้ในสถานะปัจจุบัน');
+    return b;
+  };
   const queueNotice = b => {
     if (b.source === 'assistant') return;
     const id = b.id + ':notice:' + b.state;
@@ -115,6 +125,7 @@ function transition(state, method, a) {
           ownerUserId: a.actor.userId,
           importRequestId: a.requestId,
           importDigest: a.digest,
+          ...(a.duplicateDecision && { duplicateDecision: a.duplicateDecision }),
           templateSnapshot: a.template,
           state: 'collecting',
           revision: 1,
@@ -149,6 +160,7 @@ function transition(state, method, a) {
         if (b.revision !== a.expectedRevision) fail(409, 'ข้อมูลเปลี่ยนแล้ว กรุณาโหลดใหม่');
         if (b.confirmedRevision !== undefined) fail(409, 'ยืนยันรายการแล้ว');
         const allowed = ['state', 'templateChoices', 'templateSnapshot', 'evidenceIds', 'primaryEvidenceId', 'primaryChosen', 'extractedContext', 'reviewedContext', 'error'];
+        if (expenseSets.isSet(b)) fail(409, 'ชุดหลายบิลแก้ผ่านคำสั่งจัดการบิลเท่านั้น');
         if (Object.keys(a.patch).some(k => !allowed.includes(k))) fail(400, 'Invalid field');
         return update(b, a.patch);
       }
@@ -176,6 +188,38 @@ function transition(state, method, a) {
         // Repeating the same call keeps the revision the caller already has.
         return isDeepStrictEqual({ ...b, ...patch }, b) ? b : update(b, patch);
       }
+    case 'beginSet':
+      {
+        const old = transition(state, 'findAssistantImport', a);
+        if (old) return old;
+        const b = {
+          id: randomUUID(), source: 'assistant', channelId: 'assistant', conversationId: a.requestId,
+          lineUserId: 'assistant:' + a.actor.userId, ownerUserId: a.actor.userId, importRequestId: a.requestId,
+          templateSnapshot: a.template, state: 'ready', revision: 1,
+          set: a.set, bills: [], evidenceIds: [], evidenceHashes: [], evidenceTypes: {}, evidenceSteps: {}, evidenceNames: {},
+          primaryEvidenceId: '', primaryChosen: true, steps: [], createdAt: new Date().toISOString()
+        };
+        state.batches[b.id] = b;
+        return b;
+      }
+    case 'changeSet':
+      {
+        const b = editableSet(a.id, a.actor);
+        const patch = expenseSets.changeSet(b, a.change);
+        // Repeating the same change keeps the revision the caller already has.
+        return patch ? update(b, patch) : b;
+      }
+    case 'moveSetBills':
+      {
+        const from = editableSet(a.id, a.actor);
+        const to = editableSet(a.toId, a.actor);
+        const moved = expenseSets.moveBills(from, to, a.billIds);
+        return { from: update(from, moved.from), to: update(to, moved.to) };
+      }
+    case 'listExpenseBatches':
+      // Everyone's, as the same bill may have been claimed by someone else.
+      return Object.values(state.batches).filter(b => b.state !== 'cancelled' && (b.bills || b.reviewedContext || b.extractedContext))
+        .map(({ id, bills, set, reviewedContext, extractedContext, transactionNo, createdAt, source, ownerUserId }) => ({ id, bills, set, reviewedContext, extractedContext, transactionNo, createdAt, source, ownerUserId }));
     case 'queueScan':
       {
         const b = get(a.id);
@@ -241,7 +285,10 @@ function transition(state, method, a) {
         const confirmedContext = { ...b.confirmedContext };
         for (const k of ['invoice', 'payee', 'purpose', 'parties']) if (a.changes[k]) confirmedContext[k] = { ...confirmedContext[k], ...a.changes[k] };
         if (a.changes.lines) confirmedContext.lines = a.changes.lines;
-        return update(b, { confirmedContext });
+        // A set builds its request from these, so a corrected heading must not come back.
+        const set = a.request && b.set && { ...b.set, ...Object.fromEntries(Object.entries({ ...a.changes.purpose, ...a.changes.parties, ...a.changes.invoice })
+          .filter(([k]) => expenseSets.INFO_FIELDS.includes(k))) };
+        return update(b, { confirmedContext, ...(set && { set }) });
       }
     case 'acceptEvent':
       {
@@ -354,7 +401,7 @@ function transition(state, method, a) {
 }
 function bindStore(invoke) {
   const store = {};
-  for (const method of ['get', 'queueScan', 'nextJob', 'appendEvidence', 'findActive', 'findByTransaction', 'findExpenseInvoices', 'findAssistantImport', 'beginAssistantImport', 'begin', 'update', 'confirm', 'reviseContext', 'placeEvidence', 'acceptEvent', 'finishEvent', 'claimJob', 'checkpoint', 'renew', 'progress', 'finishJob', 'failJob', 'resume']) store[method] = a => invoke(method, a);
+  for (const method of ['get', 'queueScan', 'nextJob', 'appendEvidence', 'findActive', 'findByTransaction', 'findExpenseInvoices', 'findAssistantImport', 'beginAssistantImport', 'begin', 'update', 'confirm', 'reviseContext', 'placeEvidence', 'beginSet', 'changeSet', 'moveSetBills', 'listExpenseBatches', 'acceptEvent', 'finishEvent', 'claimJob', 'checkpoint', 'renew', 'progress', 'finishJob', 'failJob', 'resume']) store[method] = a => invoke(method, a);
   store.get = id => invoke('get', typeof id === 'string' ? {
     id
   } : id);

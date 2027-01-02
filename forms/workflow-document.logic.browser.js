@@ -334,6 +334,13 @@ window.addEventListener("DOMContentLoaded", () => {
     updateGoodsReceiptFields();
   }
 
+  const savedFileName = (file) => typeof file === "string" ? file : (file?.storedName || file?.name || "");
+  const savedRemovals = window.FilePicker.createSavedRemovals({
+    isBusy: () => mutationInFlight,
+    canRemove: () => state.status === "draft" && !!state.documentNo,
+    onChange: () => { renderExistingEvidenceFiles(state.existingEvidenceFiles); onFormEdit(); },
+  });
+
   function renderExistingEvidenceFiles(files = []) {
     const container = document.querySelector("#existingEvidenceFiles");
     const list = container?.querySelector("[data-existing-evidence-list]");
@@ -358,6 +365,9 @@ window.addEventListener("DOMContentLoaded", () => {
       } else {
         item.textContent = name;
       }
+      const removal = document.createElement("span");
+      removal.innerHTML = savedRemovals.buttonHtml(savedFileName(file));
+      item.appendChild(removal);
       list.appendChild(item);
     });
     container.hidden = false;
@@ -547,6 +557,7 @@ window.addEventListener("DOMContentLoaded", () => {
     state.workflowTemplateId = payload.workflowTemplateId || state.workflowTemplateId;
     state.workflowStepId = payload.workflowStepId || state.workflowStepId;
     fillForm(payload);
+    savedRemovals.clear();
     state.existingEvidenceFiles = record.rawFiles || payload.rawFiles || [];
     showSlip(payload);
     renderExistingEvidenceFiles(state.existingEvidenceFiles);
@@ -574,7 +585,7 @@ window.addEventListener("DOMContentLoaded", () => {
 
   function buildMultipartPayload(payload) {
     const body = new FormData();
-    body.append("payload", JSON.stringify(payload));
+    body.append("payload", JSON.stringify({ ...payload, removedEvidenceFiles: savedRemovals.names() }));
     appendUploads(body);
     return body;
   }
@@ -589,6 +600,7 @@ window.addEventListener("DOMContentLoaded", () => {
     }
     state.documentNo = result.documentNo || state.documentNo;
     setDocumentState(status);
+    renderExistingEvidenceFiles(state.existingEvidenceFiles);
   }
 
   function setMutationControls(disabled) {
@@ -639,6 +651,7 @@ ${reason}`);
     adoptAuthoritativeResult(result);
     let vendorPresetError = "";
     try { await vendorPicker?.saveVendorPresetIfRequested(); } catch (error) { vendorPresetError = `บันทึกเอกสารแล้ว แต่บันทึกผู้ขายไม่สำเร็จ: ${error.message}`; }
+    savedRemovals.clear();
     if (Array.isArray(result.rawFiles)) {
       const previous = state.existingEvidenceFiles;
       state.existingEvidenceFiles = result.rawFiles.map(name => previous.find(file => file?.name === name) || (isStockCostSettlement() ? {
@@ -673,7 +686,7 @@ ${reason}`);
         }] : []),
       ],
       lines: payload.lines,
-      files: [...state.existingEvidenceFiles, ...selectedFiles],
+      files: [...savedRemovals.keep(state.existingEvidenceFiles, savedFileName), ...selectedFiles],
     };
   }
 

@@ -1,0 +1,204 @@
+import { expect } from "@playwright/test";
+import { test } from "../fixtures/playwright.fixture.mjs";
+import { ExpenseRequestPage } from "../pages/expense-request.page.mjs";
+import { SubstituteReceiptPage } from "../pages/substitute-receipt.page.mjs";
+import { WorkflowDocumentPage } from "../pages/workflow-document.page.mjs";
+
+const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAIAAAADnC86AAAATElEQVR4nO3NsQHAMAzDMIf//+yu0QPMUOEBnN2dF3iyTmMRZnZrrMGrUmMNXpUaa/Cq1FiDV6XGGrwqNdbgVamxBq9KjTV41fw8/gCD6wNNCJl4CAAAAABJRU5ErkJggg==", "base64");
+const pdf = (name) => ({ name, mimeType: "application/pdf", buffer: Buffer.from(`%PDF-1.4 ${name}`) });
+const names = (files) => files.map((file) => file.name || file.originalName);
+
+const pages = {
+  expense_request: {
+    input: '[data-evidence-card="receipt"] input[type=file]', list: '[data-evidence-card="receipt"] [data-file-list]', count: '[data-evidence-card="receipt"] [data-upload-count]', status: "#saveStatus",
+    create: (page) => new ExpenseRequestPage(page), fill: { title: "หลายไฟล์", purpose: "ทดสอบ", vendor: "ร้านไฟล์", beforeVat: "100" }, save: (document) => document.saveDraft(), saveButton: "#saveDraft", endpoint: "**/api/expense-drafts", submitEndpoint: "/api/expense-requests",
+  },
+  substitute_receipt: {
+    input: '[name="evidence_paymentSlip"]', list: '[data-picked-files-for="evidence_paymentSlip"]', count: '[data-picked-files-for="evidence_paymentSlip"] strong', status: "#substituteReceiptStatus",
+    create: (page) => new SubstituteReceiptPage(page), fill: { receiptType: "general_expense", title: "หลายไฟล์", vendor: "ร้านไฟล์", quantity: "1", unitCost: "100" }, save: (document) => document.saveDraft(), saveButton: "#saveDraft", endpoint: "**/api/substitute-receipt-drafts", submitEndpoint: "/api/substitute-receipts",
+  },
+  payment_voucher: {
+    input: '[name="evidence_evidence"]', list: '[data-picked-files-for="evidence_evidence"]', count: '[data-picked-files-for="evidence_evidence"] strong', status: "#workflowDocumentStatus",
+    create: (page) => new WorkflowDocumentPage(page, "payment_voucher"), fill: { title: "หลายไฟล์", purpose: "ทดสอบ", vendor: "ร้านไฟล์", beforeVat: "100", vatMode: "manual", vatAmount: "0", withholdingTax: "0" }, save: (document) => document.save(), saveButton: "#saveWorkflowDocument", endpoint: "**/api/workflow-documents", submitEndpoint: "/api/workflow-documents",
+  },
+};
+
+for (const [kind, form] of Object.entries(pages)) {
+  test(`${kind} adds files to the ones already chosen, deletes one and keeps the rest after reload`, async ({ authenticatedPage: page }) => {
+    const document = form.create(page);
+    await document.open();
+    await document.fill(form.fill);
+    const input = page.locator(form.input);
+    await input.setInputFiles([pdf("a.pdf"), pdf("b.pdf"), pdf("c.pdf")]);
+    await expect(page.locator(form.count)).toContainText("3 ไฟล์");
+    await input.setInputFiles([pdf("d.pdf"), pdf("e.pdf")]);
+    await expect(page.locator(form.count)).toContainText("5 ไฟล์");
+    for (const name of ["a.pdf", "b.pdf", "c.pdf", "d.pdf", "e.pdf"]) await expect(page.locator(form.list)).toContainText(name);
+    await page.getByRole("button", { name: "ลบไฟล์ b.pdf" }).click();
+    await expect(page.locator(form.count)).toContainText("4 ไฟล์");
+
+    // A save that fails names the file and keeps every chosen file for the next try.
+    await page.route(form.endpoint, (route) => route.fulfill({ status: 503, json: { error: "บันทึกไฟล์ d.pdf ไม่สำเร็จ" } }), { times: 1 });
+    await page.locator(form.saveButton).click();
+    await expect(page.locator(form.status)).toContainText("d.pdf");
+    await expect(page.locator(form.count)).toContainText("4 ไฟล์");
+
+    const saved = await form.save(document);
+    const stored = Object.values(saved.evidenceFiles || saved.payload?.evidenceFiles || {}).flat();
+    expect(names(stored.map((file) => ({ name: file.originalName }))).sort()).toEqual(["a.pdf", "c.pdf", "d.pdf", "e.pdf"]);
+    await document.reload?.();
+    if (!document.reload) await document.open();
+    for (const file of stored) await expect(page.locator("body")).toContainText(file.storedName);
+
+    // A saved file leaves the draft at the next save. Until then it can be kept.
+    const gone = stored.find((file) => file.originalName === "c.pdf").storedName;
+    const removeButtons = page.getByRole("button", { name: /^ลบไฟล์/ });
+    await expect(removeButtons).toHaveCount(4);
+    await page.getByRole("button", { name: `ลบไฟล์ ${gone}` }).click();
+    await expect(page.getByText("จะลบเมื่อบันทึก")).toHaveCount(1);
+    await page.getByRole("button", { name: `ยกเลิกการลบไฟล์ ${gone}` }).click();
+    await expect(removeButtons).toHaveCount(4);
+    await page.getByRole("button", { name: `ลบไฟล์ ${gone}` }).click();
+    await input.setInputFiles([pdf("f.pdf")]);
+    await form.save(document);
+    await document.reload?.();
+    if (!document.reload) await document.open();
+    await expect(removeButtons).toHaveCount(4);
+    await expect(page.locator("body")).not.toContainText(gone);
+    const after = await document.detail();
+    const left = Object.values(after.evidenceFiles || after.payload?.evidenceFiles || {}).flat();
+    expect(left.map((file) => file.originalName).sort()).toEqual(["a.pdf", "d.pdf", "e.pdf", "f.pdf"]);
+    expect(new Set(left.map((file) => file.storedName)).size).toBe(4);
+    expect(left.map((file) => file.storedName)).not.toContain(gone);
+
+    // Once it is sent for approval its files stay, on the page and through the API.
+    await document.submit();
+    await document.reload?.();
+    if (!document.reload) await document.open();
+    await expect(page.locator("body")).toContainText(left[0].storedName);
+    await expect(removeButtons).toHaveCount(0);
+    const sent = await document.detail();
+    const refused = await page.request.post(form.submitEndpoint, { multipart: { payload: JSON.stringify({ ...sent.payload, documentKind: kind, removedEvidenceFiles: [left[0].storedName] }) } });
+    expect(refused.status()).toBe(409);
+    expect((await refused.json()).error).toContain("เฉพาะเอกสารที่เป็นแบบร่าง");
+    const kept = await document.detail();
+    expect(Object.values(kept.evidenceFiles || kept.payload?.evidenceFiles || {}).flat()).toHaveLength(4);
+  });
+}
+
+test("a possible repeat waits for the submitter and then warns the approver", async ({ browser, authenticatedPage: page, localApp }) => {
+  const values = { title: "บิลแรก", purpose: "ทดสอบซ้ำ", vendor: "ร้านซ้ำ", beforeVat: "321" };
+  const first = new ExpenseRequestPage(page);
+  await first.open();
+  await first.fill(values);
+  await first.saveDraft();
+  await first.submit();
+
+  const second = new ExpenseRequestPage(page);
+  await second.open();
+  await second.fill({ ...values, title: "บิลที่สอง" });
+  await second.saveDraft();
+  await second.reload();
+  const send = async () => {
+    await page.locator("#submitRequest").click();
+    await page.locator("#workflowReviewConfirm").click();
+  };
+  const dialog = page.getByRole("dialog", { name: "บิลนี้อาจเคยเบิกแล้ว" });
+  await send();
+  await expect(dialog).toContainText(first.requestNo);
+  await dialog.getByRole("button", { name: "กลับไปตรวจสอบ" }).click();
+  await expect(page.locator("#saveStatus")).toContainText("อาจเคยเบิกแล้ว");
+  expect((await second.detail()).status).toBe("draft");
+  await send();
+  await dialog.getByRole("button", { name: "ไม่ซ้ำ ส่งต่อ" }).click();
+  await expect(page.locator("#saveStatus")).toContainText("ส่งตรวจอนุมัติแล้ว");
+
+  const accounting = await ExpenseRequestPage.accountingPage(browser, localApp);
+  try {
+    await new ExpenseRequestPage(accounting, second.requestNo).open();
+    await expect(accounting.locator("#expenseDuplicateNotice")).toContainText(first.requestNo);
+    await expect(accounting.locator("#approveRequest")).toBeVisible();
+  } finally { await accounting.context().close(); }
+
+  // Another seller is no repeat.
+  const third = new ExpenseRequestPage(page);
+  await third.open();
+  await third.fill({ ...values, title: "คนละร้าน", vendor: "ร้านอื่น" });
+  await page.locator('[name="lineVendor"]').first().fill("ร้านอื่น");
+  await third.saveDraft();
+  await third.submit();
+  await expect(page.locator("#expenseDuplicateNotice")).toHaveCount(0);
+});
+
+test("a repeated substitute receipt waits for the submitter", async ({ authenticatedPage: page }) => {
+  const open = async (title) => {
+    const receipt = new SubstituteReceiptPage(page);
+    await receipt.open();
+    await receipt.fill({ receiptType: "general_expense", title, vendor: "ร้านรับรองซ้ำ", quantity: "1", unitCost: "432" });
+    await page.locator("#requesterName").fill("Employee A");
+    await page.locator("#businessPurpose").fill("ทดสอบซ้ำ");
+    await receipt.addEvidence("paymentSlip", "slip.pdf", `%PDF-1.4 ${title}`);
+    await receipt.saveDraft();
+    return receipt;
+  };
+  const send = async () => {
+    await page.locator("#submitForApproval").click();
+    await page.locator("#workflowReviewConfirm").click();
+  };
+  const first = await open("ใบแรก");
+  await send();
+  await expect(page.locator("#substituteReceiptStatus")).toContainText("ส่งตรวจอนุมัติ");
+  const second = await open("ใบที่สอง");
+  const dialog = page.getByRole("dialog", { name: "บิลนี้อาจเคยเบิกแล้ว" });
+  await send();
+  await expect(dialog).toContainText(first.receiptNo);
+  await dialog.getByRole("button", { name: "กลับไปตรวจสอบ" }).click();
+  await expect(page.locator("#substituteReceiptStatus")).toContainText("อาจเคยเบิกแล้ว");
+  expect((await second.detail()).status).toBe("draft");
+  await send();
+  await dialog.getByRole("button", { name: "ไม่ซ้ำ ส่งต่อ" }).click();
+  await expect(page.locator("#substituteReceiptStatus")).toContainText("ส่งตรวจอนุมัติ");
+  await page.goto(`/substitute-receipt?receiptNo=${second.receiptNo}`);
+  await expect(page.locator("#expenseDuplicateNotice")).toContainText(first.receiptNo);
+});
+
+test("a set shows its bills read-only, can be sent back, corrected and submitted again", async ({ ownerPage: page, localApp }) => {
+  const call = async (data) => {
+    const response = await page.request.post("/api/expense-assistant", { headers: { "x-expense-key": localApp.expenseKey }, data });
+    return { status: response.status(), ...(await response.json()) };
+  };
+  const ok = async (data) => { const result = await call(data); expect(result.status, JSON.stringify(result).slice(0, 500)).toBeLessThan(300); return result; };
+  const bill = (number, more = {}) => ({ documentNo: `SET-${number}`, vendorName: `ร้านชุด ${number}`, expenseDate: `2026-09-0${number}`, category: "ค่าส่ง/ขนส่ง", purpose: `ส่งของ ${number}`, amountBeforeVat: "100.00", vatAmount: "7.00", paidAmount: "107.00", ...more });
+  const save = (batchId, number, more) => ok({ action: "set_save_bill", batchId, billId: String(number), bill: bill(number, more), files: [{ name: `set-${number}.png`, dataBase64: Buffer.concat([png, Buffer.from(String(number))]).toString("base64"), evidenceType: "receipt" }] });
+
+  const made = await ok({ action: "set_create", templateId: "director_expense_transfer", title: "งวดทดสอบ", accountingMonth: "2026-09", businessPurpose: "ค่าใช้จ่ายประจำเดือน", requesterName: "Owner" });
+  const { batchId } = made;
+  await save(batchId, 5);
+  let set = await save(batchId, 6);
+  set = await ok({ action: "set_create_draft", batchId, revision: set.revision, confirmManual: true });
+  const request = new ExpenseRequestPage(page, set.steps[0].documentNo);
+  await request.open();
+  const table = page.locator("#expenseSetBills");
+  await expect(table.locator("tbody tr")).toHaveCount(2);
+  await expect(table).toContainText("2026-09-05");
+  await expect(table).toContainText("SET-6");
+  await expect(table).toContainText("A1-002");
+  await expect(page.locator("#saveDraft")).toBeHidden();
+  await expect(page.locator("#submitRequest")).toBeHidden();
+  await expect(page.locator("#addLine")).toBeHidden();
+
+  await ok({ action: "prepare", batchId });
+  await request.reload();
+  await request.reject("บิล 6 ยอดผิด");
+  // The draft is open again, but only for the set tools.
+  await request.reload();
+  await expect(page.locator("#submitRequest")).toBeHidden();
+  await save(batchId, 6, { amountBeforeVat: "200.00", vatAmount: "14.00", paidAmount: "214.00" });
+  await ok({ action: "prepare", batchId });
+  await request.reload();
+  await expect(table).toContainText("214.00");
+  const detail = await request.detail();
+  expect(detail.status).toBe("pending_approval");
+  expect(detail.rejectionReason || detail.payload?.rejectionReason || "").toBe("");
+  expect((await call({ action: "set_remove", batchId, billId: "6" })).status).toBe(409);
+});

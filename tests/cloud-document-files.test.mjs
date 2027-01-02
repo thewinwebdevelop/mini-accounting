@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
-import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import test from "node:test";
@@ -152,6 +152,22 @@ test("document file synchronizer materializes flattened cloud adapter records wi
   }
 });
 
+test("a file removed from a draft on another server is deleted here when the document is loaded", async () => {
+  const rootDir = await mkdtemp(join(tmpdir(), "sweet-house-cloud-removed-"));
+  const folderPath = "documents/2026/09/expense-requests/REQ-2026-09-0001_demo";
+  const client = { url: "https://project.supabase.co", serviceRoleKey: "server-secret", fetchImpl: async () => new Response("[]", { status: 200 }) };
+  try {
+    await mkdir(join(rootDir, folderPath, "raw"), { recursive: true });
+    for (const name of ["A1_receipt_001.pdf", "A1_receipt_002.pdf"]) await writeFile(join(rootDir, folderPath, "raw", name), name);
+    const record = { documentKind: "expense_request", documentNo: "REQ-2026-09-0001", folderPath, removedEvidence: [{ storedName: "A1_receipt_001.pdf" }, { storedName: "../data/submission.json" }] };
+    await createDocumentFileSynchronizer({ rootDir, client, storageClient: { ...client, bucket: "sweet-house-files" } }).materialize({ record });
+    assert.deepEqual(await readdir(join(rootDir, folderPath, "raw")), ["A1_receipt_002.pdf"]);
+    assert.deepEqual(await readdir(join(rootDir, folderPath, "data")), ["submission.json"]);
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
+});
+
 test("materializing a workflow transaction makes its cancellation plan match the cloud", async () => {
   const rootDir = await mkdtemp(join(tmpdir(), "sweet-house-cloud-cancel-plan-"));
   const folderPath = "documents/2026/09/workflow-transactions/TXN-2026-09-0001_demo";
@@ -170,6 +186,39 @@ test("materializing a workflow transaction makes its cancellation plan match the
     rows = [];
     await load("in_progress");
     await assert.rejects(readFile(target), { code: "ENOENT" }, "a plan the cloud never got is not used");
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
+});
+
+test("restoring a document skips files it already has, keeps the rest and reports one that fails", async () => {
+  const rootDir = await mkdtemp(join(tmpdir(), "sweet-house-cloud-files-many-"));
+  const folderPath = "documents/2026/REQ-2026-09-0100_demo";
+  const sha = (value) => crypto.createHash("sha256").update(value).digest("hex");
+  const names = Array.from({ length: 12 }, (_, index) => `file-${index}.png`);
+  const downloads = [];
+  let broken = "";
+  const client = { url: "https://project.supabase.co", serviceRoleKey: "server-secret", fetchImpl: async (url) => {
+    if (url.includes("/storage/v1/")) {
+      const name = names.find((candidate) => url.includes(`/${candidate}`));
+      downloads.push(name);
+      return name === broken ? new Response("no", { status: 500 }) : new Response(name, { status: 200 });
+    }
+    return new Response(JSON.stringify(names.map((name) => ({ source_key: `document_file:${folderPath}/raw/${name}`, object_path: `${folderPath}/raw/${name}.${sha(name)}`, source_sha256: sha(name) }))), { status: 200 });
+  } };
+  const files = createDocumentFileSynchronizer({ rootDir, client, storageClient: { ...client, bucket: "sweet-house-files" } });
+  const document = { documentKind: "expense_request", documentNo: "REQ-2026-09-0100", folderPath, payload: {} };
+  try {
+    await files.materialize({ record: document });
+    assert.deepEqual([...downloads].sort(), [...names].sort());
+    for (const name of names) assert.equal(await readFile(join(rootDir, folderPath, "raw", name), "utf8"), name);
+    downloads.length = 0;
+    await writeFile(join(rootDir, folderPath, "raw", names[3]), "changed");
+    await files.materialize({ record: document });
+    assert.deepEqual(downloads, [names[3]]);
+    await rm(join(rootDir, folderPath, "raw", names[5]));
+    broken = names[5];
+    await assert.rejects(files.materialize({ record: document }));
   } finally {
     await rm(rootDir, { recursive: true, force: true });
   }

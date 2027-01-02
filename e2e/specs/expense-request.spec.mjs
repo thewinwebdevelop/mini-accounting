@@ -50,7 +50,7 @@ print(json.dumps([dict(width=float(p.mediabox.width), height=float(p.mediabox.he
   test("submits, rejects to draft, retries submit and completes with accounting context", async ({ browser, authenticatedPage, localApp }) => {
     const request = new ExpenseRequestPage(authenticatedPage);
     await request.open();
-    await request.fill({ title: "E2E expense lifecycle", purpose: "Lifecycle fixture", vendor: "Fixture Supplies", beforeVat: "200" });
+    await request.fill({ title: "E2E expense lifecycle", purpose: "Lifecycle fixture", vendor: "Fixture Supplies", beforeVat: "210" });
     await request.saveDraft();
     const number = (await request.detail()).requestNo;
     await request.submit();
