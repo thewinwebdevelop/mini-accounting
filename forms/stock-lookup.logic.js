@@ -23,7 +23,7 @@ const codeOf = (number,colour) => `SH-${number}${colour ? "-"+text(colour) : ""}
 const colourKey = value => fold(value).replace(/^สี/,"").replace(/[\s-]/g,"");
 
 function catalogue({products,stockSkus}) {
-  const models = new Map(products.map(p=>[String(p.id),{productId:String(p.id),productCode:p.productCode,name:p.name,category:p.category || "",
+  const models = new Map(products.map(p=>[String(p.id),{productId:String(p.id),productCode:p.productCode,previousCode:p.previousCode,name:p.name,category:p.category || "",
     active:p.status !== "inactive",numbers:new Set(),skus:[]}]));
   const unreadCodes = [];
   let highest = 0;
@@ -37,9 +37,9 @@ function catalogue({products,stockSkus}) {
   for (const s of stockSkus) {
     const model = models.get(String(s.productId));
     number(s.sku,model);
-    model?.skus.push({stockSkuId:String(s.id),sku:s.sku,color:s.color || "",size:s.size || "",active:s.status !== "inactive"});
+    model?.skus.push({stockSkuId:String(s.id),sku:s.sku,previousCode:s.previousCode,color:s.color || "",size:s.size || "",active:s.status !== "inactive"});
   }
-  const codes = new Set([...products.map(p=>p.productCode),...stockSkus.map(s=>s.sku)].map(fold));
+  const codes = new Set([...products.map(p=>p.productCode),...stockSkus.map(s=>s.sku),...[...products,...stockSkus].map(x=>x.previousCode).filter(Boolean)].map(fold));
   return {models:[...models.values()],codes,unreadCodes,highest};
 }
 
@@ -104,6 +104,8 @@ function findItem({item,stock,limit}) {
   const answer = {model:text(item.model),number};
   if (!models.length) return {...answer,colours,decision:"ask",reason:"no_model",
     question:`ไม่พบรุ่น ${number} ในระบบ ถามเจ้าของว่าเลขรุ่นถูกไหม หรือเป็นรุ่นใหม่ซึ่งต้องใช้เลขถัดไป`};
+  if (asked.shop && !models.some(m=>[m.productCode,m.previousCode,...m.skus.flatMap(s=>[s.sku,s.previousCode])].some(code=>fold(code)===fold(item.model))))
+    return {...answer,decision:"ask",reason:"unknown_code",models:models.map(describeModel),question:"รหัสเต็มไม่ตรงกับรหัสปัจจุบันหรือรหัสเดิม ให้เจ้าของเลือก"};
   const several = ALWAYS_ASK.has(number) || models.length > 1;
   return {...answer,decision:several ? "ask" : "see_colours",
     ...(several && {reason:"several_codes",question:`รุ่น ${number} มีหลายรหัสในระบบ ถามเจ้าของว่าใช้รหัสไหน`}),

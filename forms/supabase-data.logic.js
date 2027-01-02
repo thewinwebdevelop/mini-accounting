@@ -53,6 +53,7 @@ function mapCloudProduct(record = {}) {
   return compact({
     id: mapped.sourceId,
     productCode: mapped.productCode,
+    ...(record.previous_code && {previousCode:record.previous_code}),
     name: mapped.name,
     category: mapped.category,
     description: mapped.description,
@@ -71,6 +72,7 @@ function mapCloudStockSku(record = {}) {
     productCode: record.product_code || "",
     productName: record.product_name || "",
     sku: record.sku,
+    ...(record.previous_code && {previousCode:record.previous_code}),
     color: record.color,
     size: record.size,
     barcode: record.barcode,
@@ -243,7 +245,7 @@ function createSupabaseDataRepository({ client, now = () => new Date().toISOStri
     const search = String(filters.search || "").trim().toLowerCase();
     const products = await listTable("inventory_products", "order=source_id.asc", mapCloudProduct);
     if (!search) return products;
-    return products.filter(product => [product.productCode, product.name, product.category]
+    return products.filter(product => [product.productCode, product.previousCode, product.name, product.category]
       .some(value => String(value || "").toLowerCase().includes(search)));
   }
 
@@ -251,7 +253,7 @@ function createSupabaseDataRepository({ client, now = () => new Date().toISOStri
     const search = String(filters.search || "").trim().toLowerCase();
     const skus = await listTable("inventory_stock_skus", "order=source_id.asc", mapCloudStockSku);
     if (!search) return skus;
-    return skus.filter(item => [item.sku, item.color, item.size, item.productCode, item.productName]
+    return skus.filter(item => [item.sku, item.previousCode, item.color, item.size, item.productCode, item.productName]
       .some(value => String(value || "").toLowerCase().includes(search)));
   }
 

@@ -135,3 +135,9 @@ test("a duplicate, two different vendors, a nickname and a closed vendor are for
   assert.deepEqual(shop({names:["ทดสอบ แฟชั่นน"]}).lookups[0].similar.slice(0,2).map(v=>v.vendorId),["V2","V3"]);
   assert.throws(()=>shop({names:[]}),{statusCode:400});
 });
+
+test("previous codes resolve the renamed row only",()=>{
+  const data={products:[product(1,"SH-16","mock",{previousCode:"SH-TEST-16"})],stockSkus:[sku(1,"SH-16-A","A",{previousCode:"SH-TEST-16-A"})]};
+  assert.equal(find([{model:"SH-TEST-16-A"}],data).items[0].colours[0].sku,"SH-16-A");
+  assert.equal(find([{model:"SH-OTHER-16-A"}],data).items[0].decision,"ask");
+});
