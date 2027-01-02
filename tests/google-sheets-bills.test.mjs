@@ -116,8 +116,30 @@ test("other documents get one row, or one per line with amounts; months before t
   const receipt = { documentKind: "substitute_receipt", receiptNo: "SR-2027-01-0001", accountingMonth: "2027-01", payeeName: "ผู้ขับ", receiptTitle: "ค่าส่ง", receiptDate: "2027-01-07", totals: { totalAmount: "88.00" } };
   await record(entryOf(receipt, "TXN-2027-01-0004"));
   assert.deepEqual(tab()[1].slice(4, 7).concat(tab()[1][15]), ["TXN-2027-01-0004", "SR-2027-01-0001", "2027-01-07", 88]);
-  await record(entryOf(request([BOXES], { accountingMonth: "2026-12", requestNo: "REQ-2026-12-0001" }), "TXN-2026-12-0001"));
+  await record(entryOf(request([BOXES], { expenseSet: undefined, accountingMonth: "2026-12", requestNo: "REQ-2026-12-0001" }), "TXN-2026-12-0001"));
   assert.deepEqual(Object.keys(google.sheets()).sort(), ["2026-12", "2027-01", TAB]);
+});
+
+test("a set of a month before the start shows its bills, and that month still counts from the summary rows", async t => {
+  const { record, tab, google, rootDir } = await setup(t);
+  const OLD = "2026-11", BILLS = "2026-11 รายบิล", SET = "TXN-2026-11-0002";
+  await record(entryOf(request([INK], { expenseSet: undefined, accountingMonth: OLD, requestNo: "REQ-2026-11-0001" }), "TXN-2026-11-0001"));
+  assert.equal(google.sheets()[BILLS], undefined);
+  const before = structuredClone(google.sheets()[OLD]);
+  const set = entryOf(request([BOXES, INK], { accountingMonth: OLD, requestNo: "REQ-2026-11-0002", expenseSet: { refId: "EXP20261101" } }), SET);
+  const recorded = await record(set);
+  await record(set);
+  assert.deepEqual([recorded.billSheetName, recorded.billRowCount], [BILLS, 2]);
+  // The earlier job keeps its row as it was and gets no bill row.
+  assert.deepEqual(google.sheets()[OLD].slice(0, 2), before);
+  assert.deepEqual(tab(BILLS).map(r => [r[1], r[3], r[4], r[15]]), [["A1", "EXP20261101", SET, 1070], ["A2", "EXP20261101", SET, 535.11]]);
+  // The total beside the bills reads the summary tab, where the set is one row.
+  const [label, formula] = google.sheets()[BILLS][0].slice(-2);
+  assert.deepEqual([label, formula], ["ยอดค่าใช้จ่ายของเดือน (นับจากแท็บ 2026-11 เท่านั้น)", "=SUM('2026-11'!M2:M)"]);
+  assert.deepEqual(google.sheets()[OLD].slice(1).map(r => r[12]), [535.11, 1605.11]);
+  const result = await sheets.deleteMonthlyExpenseRowsBySourceKey({ rootDir, accountingMonth: OLD, sourceKey: `workflow_transaction:${SET}`, knownLocations: [{ spreadsheetId: recorded.spreadsheetId, sheetName: OLD }] });
+  assert.equal(result.status, "deleted");
+  assert.deepEqual([tab(BILLS), google.sheets()[OLD]], [[], before]);
 });
 
 test("cancelling removes the bills together with the summary row", async t => {

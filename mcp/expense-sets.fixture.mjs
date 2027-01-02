@@ -16,15 +16,16 @@ export const python=process.env.SWEET_HOUSE_PYTHON||"python3";
 export const sha=b=>createHash("sha256").update(b).digest("hex");
 const COMPLETE={templateId:"complete_docs",name:"เอกสารครบ",active:true,documentSteps:[{documentKind:"expense_request"},{documentKind:"payment_voucher"}]};
 
-export async function fixture(t,{sets="1",approve="1",signing=true,google,clock,env:more={}}={}) {
-  const root=await mkdtemp(join(tmpdir(),"expense-sets-"));
+export async function fixture(t,{sets="1",approve="1",signing=true,google,clock,root:existing,template=true,env:more={}}={}) {
+  // `root` goes on with the files of an earlier server.
+  const root=existing||await mkdtemp(join(tmpdir(),"expense-sets-"));
   const key=randomBytes(32).toString("hex");
   const secret=join(root,"key");
   await writeFile(secret,key,{mode:0o600});
   const docsKey=randomBytes(32).toString("hex");
   const docsSecret=join(root,"docs-key");
   await writeFile(docsSecret,docsKey,{mode:0o600});
-  await logic.saveWorkflowTemplate({rootDir:root,template:COMPLETE});
+  if(template) await logic.saveWorkflowTemplate({rootDir:root,template:COMPLETE});
   await google?.connect(root);
   const app=spawn(process.execPath,["local-server.mjs"],{env:{
     PATH:process.env.PATH,HOME:process.env.HOME,SWEET_HOUSE_PYTHON:process.env.SWEET_HOUSE_PYTHON||"",
@@ -69,7 +70,7 @@ export async function fixture(t,{sets="1",approve="1",signing=true,google,clock,
   const post=(body,withKey=key)=>fetch(base+"/api/expense-assistant",{method:"POST",headers:{"content-type":"application/json","x-expense-key":withKey,origin:base},body:JSON.stringify(body)})
     .then(async r=>({status:r.status,body:await r.json()}));
   const folder=join(root,".codex-attachments");
-  await mkdir(folder);
+  await mkdir(folder,{recursive:true});
   // One colour per file, so every original can be recognised again.
   const pictures=(names,size=60)=>{
     execFileSync(python,["-c",`

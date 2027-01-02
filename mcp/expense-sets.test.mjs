@@ -9,7 +9,7 @@ import {fixture,bill,pdfText,approval,approvalOfSet,today,transfer,sha,logic} fr
 test("sets stay off until both sides turn them on, and never add approving tools",{timeout:60000},async t=>{
   const on=await fixture(t);
   const names=async env=>(await (await on.connect(env)).listTools()).tools.map(x=>x.name);
-  const setTools=["expense_set_create","expense_set_update","expense_set_save_bill","expense_set_remove","expense_set_move","expense_set_status","expense_set_create_draft"];
+  const setTools=["expense_set_create","expense_set_update","expense_set_save_bill","expense_set_remove","expense_set_move","expense_set_arrange","expense_set_status","expense_set_create_draft"];
   assert.deepEqual((await names({SWEET_HOUSE_MCP_SETS:""})).filter(n=>n.includes("_set_")),[]);
   const deciding=["expense_set_duplicate","expense_set_approve","expense_set_pull_back","expense_set_close","expense_set_discard_slip"];
   assert.deepEqual((await names({SWEET_HOUSE_MCP_WRITE:""})).filter(n=>n.includes("_set_")).sort(),[...deciding,"expense_set_round"].sort());
@@ -19,7 +19,7 @@ test("sets stay off until both sides turn them on, and never add approving tools
   assert.ok(!preparing.some(n=>/approve|complete|revise|sync|duplicate|close|pull_back|discard/.test(n)),preparing.join());
   const off=await fixture(t,{sets:"",approve:""});
   await off.refused(/ยังไม่ได้เปิดชุดหลายบิล/,"set_create",{templateId:"director_expense_transfer",title:"x",accountingMonth:"2026-09",businessPurpose:"y",requesterName:"z"});
-  assert.ok(!(await off.ok("templates",{})).templates.some(x=>x.templateId==="complete_docs"));
+  assert.ok(!(await off.ok("templates",{})).templates.some(x=>x.templateId==="complete_docs"||x.setDocumentSteps));
 });
 
 test("a set is built, corrected, moved between and locked once it is submitted",{timeout:180000},async t=>{
@@ -36,7 +36,7 @@ test("a set is built, corrected, moved between and locked once it is submitted",
   let s=await f.ok("set_save_bill",{...A,billId:"KFC-09",paths:[files[3]],evidenceTypes:["vendorPaymentSlip"],bill:{note:"จ่ายด้วย QR"}});
   // Adding files and one value keeps everything else.
   assert.deepEqual([s.filesSent,s.filesSaved,s.missingFiles,s.fileCount,s.netPayment],[1,1,[],4,"321.00"]);
-  assert.deepEqual(s.bills[2].files.map(x=>[x.name,x.attachmentNo,x.steps]),[["kfc9.png","A1-003",[1]],["slip9.png","A3-001",[1]]]);
+  assert.deepEqual(s.bills[2].files.map(x=>[x.name,x.attachmentNo,x.shownOnStep]),[["kfc9.png","A1-003",2],["slip9.png","A3-001",2]]);
   assert.equal(s.bills[2].documentNo,"B-09");
   // The same file again is not stored twice.
   s=await f.ok("set_save_bill",{...A,billId:"KFC-09",paths:[files[3]],evidenceTypes:["vendorPaymentSlip"]});
@@ -89,7 +89,8 @@ test("a set is built, corrected, moved between and locked once it is submitted",
   assert.deepEqual(step.documents.map(d=>[d.documentKind,d.status,d.netPayment]),[["expense_request","pending_approval","314.00"],["substitute_receipt","pending_approval","314.00"]]);
   assert.equal(step.documents[0].billCount,3);
   const pdf=pdfText(step.documents[0].pdfFiles[0].path);
-  for(const x of ["2026-09-05","2026-09-09","2026-08-31","A1-003","314.00"]) assert.ok(pdf.includes(x),x);
+  for(const x of ["2026-09-05","2026-09-09","2026-08-31","314.00"]) assert.ok(pdf.includes(x),x);
+  assert.ok(!pdf.includes("A1-003"),"the file is attached to the substitute receipt, so the request does not name it");
   // Submitted: every change is refused, in both directions of a move, and on the web.
   const before=await f.request(no);
   for(const [name,args] of [["set_save_bill",{...A,billId:"PACK",bill:{note:"x"}}],["set_remove",{...A,billId:"PACK"}],["set_update",{...A,info:{title:"ใหม่"}}],
@@ -175,6 +176,10 @@ test("a monthly cash set prints who signs, the bank account and the Ref ID on ev
   const a=await create("งวดเงินสด");
   const A={batchId:a.batchId};
   assert.equal(a.refId,"EXP20260901");
+  const cashTemplate=(await f.ok("templates",{})).templates.find(x=>x.templateId==="director_expense_cash");
+  const kinds=steps=>steps.map(x=>x.documentKind);
+  assert.deepEqual(kinds(cashTemplate.documentSteps),["expense_request","cash_spend_declaration","substitute_receipt","payment_voucher"],"a single bill keeps its steps");
+  assert.deepEqual(kinds(cashTemplate.setDocumentSteps),["expense_request","substitute_receipt","payment_voucher"]);
   let s;
   for(const [i,file] of files.entries()) s=await f.ok("set_save_bill",{...A,billId:String(i+1),paths:[file],evidenceTypes:["vendorPaymentSlip"],
     bill:bill(i+1,{documentNo:`TRIP-${i+1}`,vendorName:`คนขับ ${i+1}`,category:"ค่าส่ง/ขนส่ง",expenseDate:`2026-09-${String(3+i*9).padStart(2,"0")}`,note:`เที่ยว ${i+1}`})});
@@ -217,12 +222,15 @@ test("a monthly cash set prints who signs, the bank account and the Ref ID on ev
   assert.ok(!text.includes("วันที่ ...."));
   await assert.rejects(call(`/api/expense-requests/${requestNo}/review`,{}),/รอตรวจอนุมัติ/);
 
-  // Both certificates repeat the request and list every bill with its own payee, date and evidence.
-  for(const kind of ["cash_spend_declaration","substitute_receipt"]) {
+  // A cash set has no cash declaration. Its certificate says that the bills were paid in cash.
+  assert.deepEqual(prepared.documents.map(d=>d.documentKind),["expense_request","substitute_receipt"]);
+  assert.deepEqual(s.steps.map(x=>x.documentKind),kinds(cashTemplate.setDocumentSteps));
+  // The certificate repeats the request and lists every bill with its own payee, date and evidence.
+  for(const kind of ["substitute_receipt"]) {
     doc=prepared.documents.find(d=>d.documentKind===kind);
     assert.deepEqual([doc.documentKind,doc.netPayment,doc.refId],[kind,"321.00","EXP20260901"]);
     text=file();
-    for(const value of [requestNo,"EXP20260901","ค่าใช้จ่ายประจำเดือน","2026-09-03 ถึง","2026-09-21","คนขับ 1","คนขับ 2","คนขับ 3","2026-09-12","เที่ยว 2","TRIP-3","321.00","ตำแหน่ง: กรรมการ"])
+    for(const value of [requestNo,"EXP20260901","ค่าใช้จ่ายประจำเดือน","2026-09-03 ถึง","2026-09-21","คนขับ 1","คนขับ 2","คนขับ 3","2026-09-12","เที่ยว 2","TRIP-3","321.00","เงินสด","ตำแหน่ง: กรรมการ"])
       assert.ok(text.replace(/ถึงวันที่/g,"ถึง").includes(value),`${kind} ${value}`);
   }
   doc=prepared.voucherDraft;

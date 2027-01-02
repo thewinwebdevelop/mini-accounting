@@ -6,7 +6,7 @@ from decimal import Decimal
 from pypdf import PdfWriter
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import mm
-from reportlab.platypus import Spacer
+from reportlab.platypus import KeepTogether, Spacer
 
 from pdf_common import (
     FORM_PAGES_KEY,
@@ -14,6 +14,7 @@ from pdf_common import (
     approver_signer, certified_bill_table, prints_signers, set_reference_rows, submitted_signer,
     amount,
     append_pdf,
+    annexes_of,
     append_raw_annexes,
     build_doc,
     company_info,
@@ -21,6 +22,7 @@ from pdf_common import (
     paragraph,
     styled_table,
     text,
+    replacing,
 )
 
 RECEIPT_TYPE_LABELS = {
@@ -189,9 +191,10 @@ def build_substitute_receipt_story(payload):
     if bills:
         # From the first bill to the last one.
         certification_start, certification_end = min(b["date"] for b in bills), max(b["date"] for b in bills)
+    # A signature on a page of its own would not say what was signed.
     story.extend([
         Spacer(1, 6),
-        paragraph(
+        KeepTogether([paragraph(
             f"{declarant} รายจ่ายข้างต้นนี้ไม่อาจเรียกเก็บใบเสร็จรับเงินจากผู้รับได้ "
             f"และข้าพเจ้าได้จ่ายไปในงานของทาง {company['name']} โดยแท้ "
             f"ตั้งแต่วันที่ {certification_start} ถึงวันที่ {certification_end} "
@@ -199,14 +202,14 @@ def build_substitute_receipt_story(payload):
             "DocSmall",
         ),
         Spacer(1, 12),
-        _substitute_signature_table(payload),
+        _substitute_signature_table(payload)]),
     ])
     return story
 
 
-def build_substitute_receipt_outputs(payload, output_dir, raw_dir):
+def build_substitute_receipt_outputs(payload, output_dir, raw_dir, groups=None):
     receipt_path = os.path.join(output_dir, "01_ใบรับรองแทนใบเสร็จรับเงิน.pdf")
-    raw_files = payload.get("rawFiles") or []
+    annexes = annexes_of(payload, raw_dir, groups)
 
     with tempfile.TemporaryDirectory() as temp_dir:
         body_path = os.path.join(temp_dir, "receipt-body.pdf")
@@ -216,12 +219,12 @@ def build_substitute_receipt_outputs(payload, output_dir, raw_dir):
         append_pdf(writer, body_path)
         # The workflow packet takes only the certificate itself and adds the evidence once.
         writer.add_metadata({FORM_PAGES_KEY: str(len(writer.pages))})
-        problems = append_raw_annexes(writer, payload, raw_dir, raw_files, temp_dir)
+        problems = append_raw_annexes(writer, payload, annexes, temp_dir)
 
-        with open(receipt_path, "wb") as handle:
-            writer.write(handle)
+        with replacing(receipt_path) as part:
+            writer.write(part)
 
     metadata_by_path = {
-        receipt_path: {"annexedRawFiles": len(raw_files), "problemFiles": problems},
+        receipt_path: {"annexedRawFiles": len(annexes), "problemFiles": problems},
     }
     return [receipt_path], metadata_by_path

@@ -186,6 +186,8 @@ test("a daily request and voucher are sent with a warning, and keep a name typed
   // Without the typed name the document uses the settings, which have nobody yet.
   const sent = (await voucher.detail()).payload;
   await voucher.reload();
+  // The stored name arrives after the page; clearing the field before that does nothing.
+  await expect(page.locator("#signerName")).toHaveValue("ผู้จ่าย เฉพาะใบ");
   await page.locator("#signerName").fill("");
   await page.locator("#signerPosition").fill("");
   await voucher.save();

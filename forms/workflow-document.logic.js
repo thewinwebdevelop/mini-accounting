@@ -313,7 +313,8 @@ function validateWorkflowDocumentPayload(data = {}) {
     errors.push("เลือกประเภทเอกสาร");
   }
   if (!cleanText(data.accountingMonth)) errors.push("ระบุเดือนบัญชี");
-  if (!cleanText(data.documentDate)) errors.push("ระบุวันที่เอกสาร");
+  // The voucher of a monthly set gets its date from the transfer slip.
+  if (!cleanText(data.documentDate) && !(data.setRef && data.documentKind === "payment_voucher")) errors.push("ระบุวันที่เอกสาร");
   if (!cleanText(data.title)) errors.push("ระบุชื่อเอกสาร");
   if (!cleanText(data.businessPurpose)) errors.push("ระบุวัตถุประสงค์ทางธุรกิจ");
 

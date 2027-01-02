@@ -3,6 +3,7 @@ import logging
 import os
 import re
 import tempfile
+from contextlib import contextmanager
 from copy import copy
 from datetime import datetime, timedelta, timezone
 from xml.sax.saxutils import escape, unescape
@@ -10,6 +11,7 @@ from decimal import Decimal, InvalidOperation
 
 from PIL import Image as PillowImage, ImageOps
 from pypdf import PdfReader, PdfWriter, Transformation
+from pypdf.generic import ArrayObject, DecodedStreamObject, DictionaryObject, FloatObject, NameObject
 from reportlab import rl_config
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER, TA_RIGHT
@@ -20,7 +22,9 @@ from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+import thai_lines
 
 
 def _configure_thai_shaping():
@@ -54,6 +58,7 @@ def _configure_thai_shaping():
 
 
 THAI_SHAPING_AVAILABLE = _configure_thai_shaping()
+thai_lines.install()
 
 
 COMPANY = {
@@ -165,6 +170,8 @@ def _collect_story_text(value):
         for cell in getattr(value, "_cellvalues", []):
             result.extend(_collect_story_text(cell))
         return result
+    if isinstance(value, KeepTogether):
+        return _collect_story_text(value._content)
     if isinstance(value, (list, tuple)):
         result = []
         for item in value:
@@ -270,17 +277,38 @@ def build_doc(path, title, payload, story, page_size=A4, footer_label=None):
         canvas.drawRightString(page_width - (14 * mm), 9 * mm, f"หน้า {document.page}")
         canvas.restoreState()
 
-    doc.build(story, onFirstPage=footer, onLaterPages=footer)
+    with replacing(path) as doc.filename:
+        doc.build(story, onFirstPage=footer, onLaterPages=footer)
 
 
 def pdf_page_count(path):
     return len(PdfReader(path).pages)
 
 
-def append_pdf(writer, path):
-    reader = PdfReader(path)
-    for page in reader.pages:
-        writer.add_page(page)
+@contextmanager
+def replacing(path):
+    """A finished file takes the place of the old one. Other links to the old one keep it."""
+    part = f"{path}.part"
+    try:
+        yield part
+        os.replace(part, path)
+    finally:
+        if os.path.exists(part):
+            os.remove(part)
+
+
+@contextmanager
+def opened_pdf(source):
+    """A reader of a file or of bytes in memory. pypdf keeps the reader of every page it took, and
+    with it a second copy of each photo, so the source is closed once its pages are added."""
+    with (open(source, "rb") if isinstance(source, (str, os.PathLike)) else source) as stream:
+        yield PdfReader(stream)
+
+
+def append_pdf(writer, source):
+    with opened_pdf(source) as reader:
+        for page in reader.pages:
+            writer.add_page(page)
 
 
 def styled_table(rows, col_widths=None, header=True, align_right_cols=None, header_shade=True, compact=False):
@@ -540,8 +568,10 @@ def build_annex_story(payload, file_name, raw_path, status):
     ]
 
 
-def build_note_annex(path, payload, file_name, raw_path, status, note):
+def build_note_annex(path, payload, file_name, raw_path, status, note, heading=None):
     story = build_annex_story(payload, file_name, raw_path, status)
+    if heading:
+        story.insert(0, Paragraph(escape(heading), HEADING_STYLE))
     story.append(Paragraph(note, styles["DocBody"]))
     build_doc(path, f"เอกสารแนบ {file_name}", payload, story, page_size=A4)
 
@@ -552,6 +582,9 @@ def build_note_annex(path, payload, file_name, raw_path, status, note):
 EVIDENCE_IMAGE_SIDE = 2000
 EVIDENCE_IMAGE_BYTES = 700 * 1024
 STAMP_HEIGHT = 9 * mm
+# The heading of an evidence page of a monthly set: the name of its folder on Drive.
+HEADING_STYLE = ParagraphStyle("EvidenceHeading", parent=styles["DocHeader"], fontSize=12, leading=17, textColor=colors.black)
+HEADING_LINE_STYLE = ParagraphStyle("EvidenceHeadingLine", parent=styles["DocSmall"], fontSize=8, leading=12)
 # How many pages of a PDF are the document itself, when its evidence follows in the same file.
 FORM_PAGES_KEY = "/SweetHouseFormPages"
 
@@ -566,8 +599,8 @@ def attachment_no(file_name, index):
     return f"{match.group(1)}-{match.group(2)}" if match else str(index)
 
 
-def stamp_text(payload, file_name, index):
-    label = re.sub(r"^A\d+: ", "", raw_file_ref(payload, file_name))
+def stamp_text(payload, file_name, index, label=None):
+    label = label or re.sub(r"^A\d+: ", "", raw_file_ref(payload, file_name))
     return " · ".join(part for part in (f"แนบ {attachment_no(file_name, index)}", label, document_no(payload)) if part and part != "-")
 
 
@@ -585,9 +618,73 @@ def draw_stamp(page_canvas, text, page_width, page_height, scale=1):
     page_canvas.restoreState()
 
 
+def page_heading(heading, text, page_width, page_height):
+    """The band above the evidence as (height, draw). The evidence starts below it."""
+    lines = [Paragraph(escape(heading), HEADING_STYLE), Paragraph(escape(text), HEADING_LINE_STYLE)]
+    # On a small page the letters stay as large as the page allows.
+    scale = min(1, max(min(page_width, page_height) / A4[0], 0.7))
+    while True:
+        width = page_width / scale - 12 * mm
+        heights = [line.wrap(width, page_height)[1] for line in lines]
+        band = (sum(heights) + 5 * mm) * scale
+        if band <= page_height / 4:
+            break
+        scale *= 0.85
+
+    def draw(page_canvas):
+        page_canvas.saveState()
+        page_canvas.translate(0, page_height)
+        page_canvas.scale(scale, scale)
+        y = -3 * mm
+        for line, height in zip(lines, heights):
+            y -= height
+            line.drawOn(page_canvas, 6 * mm, y)
+        page_canvas.restoreState()
+
+    return band, draw
+
+
+def make_room(writer, page, band):
+    """Shrinks what a page shows, so that `band` at its top is empty. The page keeps its size."""
+    box = page.cropbox
+    left, bottom, width, height = float(box.left), float(box.bottom), float(box.width), float(box.height)
+    scale = (height - band) / height
+    x, y = left + width * (1 - scale) / 2 - left * scale, bottom - bottom * scale
+    content = page.get_contents()
+    if content is not None:
+        # The old page becomes one picture inside the new one. What its crop box hid stays hidden.
+        form = DecodedStreamObject()
+        form.set_data(content.get_data())
+        form = form.flate_encode()
+        form.update({
+            NameObject("/Type"): NameObject("/XObject"),
+            NameObject("/Subtype"): NameObject("/Form"),
+            NameObject("/BBox"): ArrayObject([FloatObject(value) for value in (left, bottom, left + width, bottom + height)]),
+            NameObject("/Resources"): page.get("/Resources") or DictionaryObject(),
+        })
+        if "/Group" in page:
+            form[NameObject("/Group")] = page["/Group"]
+        reference = writer._add_object(form)
+        outer = DecodedStreamObject()
+        outer.set_data(f"q {scale:.6f} 0 0 {scale:.6f} {x:.4f} {y:.4f} cm /Evidence Do Q".encode())
+        page[NameObject("/Contents")] = writer._add_object(outer)
+        page[NameObject("/Resources")] = DictionaryObject({NameObject("/XObject"): DictionaryObject({NameObject("/Evidence"): reference})})
+    # Filled-in fields and remarks are not part of the content, but lie on top of it.
+    for annotation in page.get("/Annots") or []:
+        annotation = annotation.get_object()
+        for key in ("/Rect", "/QuadPoints"):
+            if key in annotation:
+                annotation[NameObject(key)] = ArrayObject([
+                    FloatObject(float(value) * scale + (y if index % 2 else x)) for index, value in enumerate(annotation[key])])
+
+
 def evidence_image(raw_path):
     """The picture as JPEG bytes, upright and no larger than a page needs."""
     try:
+        if os.stat(raw_path).st_mode & 0o777 == 0:
+            # Cloud Run keeps the original in Storage. See forms/stored-files.logic.js.
+            folder, name = os.path.split(raw_path)
+            raw_path = os.path.join(os.path.dirname(folder), "page-copies", f"{name}.jpg")
         with PillowImage.open(raw_path) as image:
             image.draft("RGB", (EVIDENCE_IMAGE_SIDE, EVIDENCE_IMAGE_SIDE))
             upright = image.getexif().get(0x0112, 1) == 1
@@ -611,23 +708,27 @@ def evidence_image(raw_path):
         raise EvidenceProblem("เปิดไฟล์รูปไม่ได้") from error
 
 
-def image_evidence_page(raw_path, text):
+def image_evidence_page(raw_path, text, heading=None):
     data, (width, height) = evidence_image(raw_path)
     margin = 8 * mm
     page_width, page_height = A4
-    scale = min((page_width - 2 * margin) / width, (page_height - margin - STAMP_HEIGHT) / height, 1)
+    band, draw = page_heading(heading, text, page_width, page_height) if heading else (STAMP_HEIGHT, None)
+    scale = min((page_width - 2 * margin) / width, (page_height - margin - band) / height, 1)
     output = io.BytesIO()
     page_canvas = canvas.Canvas(output, pagesize=A4)
     page_canvas.drawImage(ImageReader(io.BytesIO(data)), (page_width - width * scale) / 2,
-                          page_height - STAMP_HEIGHT - height * scale, width * scale, height * scale)
-    draw_stamp(page_canvas, text, page_width, page_height)
+                          page_height - band - height * scale, width * scale, height * scale)
+    if heading:
+        draw(page_canvas)
+    else:
+        draw_stamp(page_canvas, text, page_width, page_height)
     page_canvas.save()
     output.seek(0)
     return output
 
 
-def pdf_evidence_pages(raw_path, text):
-    """The original pages with the attachment number on each, or a problem and no page at all."""
+def pdf_evidence_pages(raw_path, text, heading=None):
+    """The original pages with the heading or the attachment number on each, or a problem and no page at all."""
     try:
         reader = PdfReader(raw_path)
         if reader.is_encrypted and not reader.decrypt(""):
@@ -641,7 +742,12 @@ def pdf_evidence_pages(raw_path, text):
             width, height = float(box.width), float(box.height)
             stamp = io.BytesIO()
             stamp_canvas = canvas.Canvas(stamp, pagesize=(width, height))
-            draw_stamp(stamp_canvas, text, width, height, scale=max(min(width, height) / A4[0], 0.5))
+            if heading:
+                band, draw = page_heading(heading, text, width, height)
+                make_room(pages, page, band)
+                draw(stamp_canvas)
+            else:
+                draw_stamp(stamp_canvas, text, width, height, scale=max(min(width, height) / A4[0], 0.5))
             stamp_canvas.save()
             page.merge_transformed_page(PdfReader(stamp).pages[0], Transformation().translate(float(box.left), float(box.bottom)))
         if not len(pages.pages):
@@ -656,55 +762,63 @@ def pdf_evidence_pages(raw_path, text):
         raise EvidenceProblem("เปิดไฟล์ PDF ไม่ได้") from error
 
 
-def append_raw_annex(writer, payload, raw_dir, file_name, temp_dir, index=1):
+def append_raw_annex(writer, payload, raw_dir, file_name, temp_dir, index=1, label=None, heading=None):
     """Adds one evidence file. Returns why it could not be shown, or None."""
     raw_path = os.path.join(raw_dir, file_name)
     extension = os.path.splitext(file_name)[1].lower()
-    text = stamp_text(payload, file_name, index)
+    text = stamp_text(payload, file_name, index, label)
     problem = None
     try:
         if not os.path.isfile(raw_path):
             raise EvidenceProblem("ไม่พบไฟล์")
         if extension == ".pdf":
-            append_pdf(writer, pdf_evidence_pages(raw_path, text))
+            append_pdf(writer, pdf_evidence_pages(raw_path, text, heading))
             return None
         if extension in IMAGE_EXTENSIONS:
-            append_pdf(writer, image_evidence_page(raw_path, text))
+            append_pdf(writer, image_evidence_page(raw_path, text, heading))
             return None
         status, note = "แนบแบบอ้างอิงไฟล์ต้นฉบับ", "ไฟล์ประเภทนี้แสดงเป็นหน้า PDF ไม่ได้ ไฟล์ต้นฉบับเก็บอยู่ในโฟลเดอร์ raw"
     except EvidenceProblem as error:
         problem = str(error)
         status, note = problem, f"{problem} หน้านี้ใช้แทนหลักฐานที่ขาด ชุดเอกสารนี้ยังไม่สมบูรณ์ กรุณาตรวจสอบไฟล์ {file_name}"
     annex_path = os.path.join(temp_dir, f"annex-{len(writer.pages) + 1}.pdf")
-    build_note_annex(annex_path, payload, file_name, raw_path, status, note)
+    build_note_annex(annex_path, payload, file_name, raw_path, status, note, heading)
     append_pdf(writer, annex_path)
     return problem
 
 
-def append_raw_annexes(writer, payload, raw_dir, raw_files, temp_dir):
+def annexes_of(payload, raw_dir, groups=None):
+    """The evidence after a document as (folder, file, label, heading). The server names the
+    folders, because a document of a monthly set can show files that are stored with its request."""
+    if groups is None:
+        return [(raw_dir, name, None, None) for name in payload.get("rawFiles") or []]
+    return [(group["dir"], item["name"], item.get("label"), item.get("heading")) for group in groups for item in group["files"]]
+
+
+def append_raw_annexes(writer, payload, annexes, temp_dir):
     """Adds every evidence file in order and names the ones that could not be shown."""
     problems = []
-    for index, file_name in enumerate(raw_files, 1):
-        reason = append_raw_annex(writer, payload, raw_dir, file_name, temp_dir, index)
+    for index, (raw_dir, file_name, label, heading) in enumerate(annexes, 1):
+        reason = append_raw_annex(writer, payload, raw_dir, file_name, temp_dir, index, label, heading)
         if reason:
             problems.append({"name": file_name, "attachmentNo": attachment_no(file_name, index), "documentNo": document_no(payload), "reason": reason})
     return problems
 
 
-def build_audit_packet_with_annexes(path, payload, raw_dir, form_path):
-    """The document and its evidence. Only the workflow packet has a summary page."""
-    raw_files = payload.get("rawFiles") or []
+def build_audit_packet_with_annexes(path, payload, raw_dir, form_path, groups=None):
+    """The document and its evidence. Only a workflow packet can have a summary page."""
+    annexes = annexes_of(payload, raw_dir, groups)
     with tempfile.TemporaryDirectory() as temp_dir:
         writer = PdfWriter()
         append_pdf(writer, form_path)
         form_pages = len(writer.pages)
-        problems = append_raw_annexes(writer, payload, raw_dir, raw_files, temp_dir)
+        problems = append_raw_annexes(writer, payload, annexes, temp_dir)
         page_count = len(writer.pages)
-        with open(path, "wb") as handle:
-            writer.write(handle)
+        with replacing(path) as part:
+            writer.write(part)
 
     return {
-        "annexedRawFiles": len(raw_files),
+        "annexedRawFiles": len(annexes),
         "problemFiles": problems,
         "includedFormPages": form_pages,
         "pageCount": page_count,

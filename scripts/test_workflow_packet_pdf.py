@@ -21,8 +21,8 @@ class WorkflowPacketPdfTests(unittest.TestCase):
             ],
         }
         child_documents = [
-            {"documentKind": "purchase_order", "documentNo": "PO-2026-09-0001", "pdfFiles": [{"name": "po.pdf"}], "rawFiles": []},
-            {"documentKind": "substitute_receipt", "documentNo": "SR-2026-09-0001", "pdfFiles": [{"name": "sr.pdf"}], "rawFiles": [{"name": "slip.jpg"}]},
+            {"documentKind": "purchase_order", "documentNo": "PO-2026-09-0001", "pdfFiles": [{"name": "po.pdf"}], "annexes": []},
+            {"documentKind": "substitute_receipt", "documentNo": "SR-2026-09-0001", "pdfFiles": [{"name": "sr.pdf"}], "annexes": [{"dir": "raw", "files": [{"name": "slip.jpg"}]}]},
         ]
         with tempfile.TemporaryDirectory() as tmp:
             output_path = Path(tmp) / "workflow-packet.pdf"
@@ -70,10 +70,10 @@ class WorkflowPacketPdfContentTests(unittest.TestCase):
             ],
         }
         child_documents = [
-            {"documentKind": "purchase_order", "documentNo": "PO-2026-09-0001", "statusLabel": "เสร็จสิ้น", "pdfFiles": [{"name": "01_purchase_order.pdf"}], "rawFiles": []},
-            {"documentKind": "substitute_receipt", "documentNo": "SR-2026-09-0001", "statusLabel": "อนุมัติแล้ว", "pdfFiles": [{"name": "01_substitute_receipt.pdf"}], "rawFiles": [{"name": "slip.jpg"}]},
-            {"documentKind": "payment_voucher", "documentNo": "PV-2026-09-0001", "statusLabel": "เสร็จสิ้น", "pdfFiles": [{"name": "01_payment_voucher.pdf"}], "rawFiles": [{"name": "voucher-slip.png"}]},
-            {"documentKind": "goods_receipt", "documentNo": "GR-2026-09-0001", "statusLabel": "เสร็จสิ้น", "pdfFiles": [{"name": "01_goods_receipt.pdf"}], "rawFiles": []},
+            {"documentKind": "purchase_order", "documentNo": "PO-2026-09-0001", "statusLabel": "เสร็จสิ้น", "pdfFiles": [{"name": "01_purchase_order.pdf"}], "annexes": []},
+            {"documentKind": "substitute_receipt", "documentNo": "SR-2026-09-0001", "statusLabel": "อนุมัติแล้ว", "pdfFiles": [{"name": "01_substitute_receipt.pdf"}], "annexes": [{"dir": "raw", "files": [{"name": "slip.jpg"}]}]},
+            {"documentKind": "payment_voucher", "documentNo": "PV-2026-09-0001", "statusLabel": "เสร็จสิ้น", "pdfFiles": [{"name": "01_payment_voucher.pdf"}], "annexes": [{"dir": "raw", "files": [{"name": "voucher-slip.png"}]}]},
+            {"documentKind": "goods_receipt", "documentNo": "GR-2026-09-0001", "statusLabel": "เสร็จสิ้น", "pdfFiles": [{"name": "01_goods_receipt.pdf"}], "annexes": []},
         ]
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -91,7 +91,7 @@ class WorkflowPacketPdfContentTests(unittest.TestCase):
             self.assertIn(doc["documentNo"], text, f"document number missing from packet text: {doc['documentNo']}")
             for pdf_file in doc["pdfFiles"]:
                 self.assertIn(pdf_file["name"], text, f"pdf file name missing from packet text: {pdf_file['name']}")
-            for raw_file in doc["rawFiles"]:
+            for raw_file in [file for group in doc["annexes"] for file in group["files"]]:
                 self.assertIn(raw_file["name"], text, f"raw file name missing from packet text: {raw_file['name']}")
 
     def test_transaction_status_label_differs_from_step_status_label_when_completed(self):

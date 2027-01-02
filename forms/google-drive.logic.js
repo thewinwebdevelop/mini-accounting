@@ -1,5 +1,6 @@
-const { mkdir, readdir, readFile, writeFile } = require("node:fs/promises");
+const { mkdir, readdir, readFile, stat, writeFile } = require("node:fs/promises");
 const path = require("node:path");
+const { chunks, originalBytes } = require("./stored-files.logic.js");
 const { isCloudRunEnvironment } = require("./cloud-run.logic.js");
 const { createSupabaseAdminClient, supabaseRequest } = require("./supabase.logic.js");
 
@@ -66,6 +67,16 @@ async function writeJson(filePath, data) {
 
 function normalizeDrivePath(value = "") {
   return String(value).replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+}
+
+// A text that is safe as one name on Drive.
+function sanitizeDriveName(value, fallback = "เอกสาร") {
+  const sanitized = String(value || fallback)
+    .replace(/[\\/\u0000-\u001f\u007f]/g, "-")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[. ]+$/g, "");
+  return sanitized || fallback;
 }
 
 function splitDrivePath(value = "") {
@@ -352,16 +363,28 @@ function assertManifestFileInsideRoot(rootDir, absolutePath) {
 }
 
 // The full number of a requester's account stays in the system. Drive gets the last 4 digits.
-async function driveContent(file) {
-  const content = await readFile(file.absolutePath);
-  if (!file.name?.endsWith(".json") || !content.includes('"requesterAccount"')) return content;
+async function withoutAccountNo(file) {
+  const content = await originalBytes(file);
+  if (!content.includes('"requesterAccount"')) return content;
   const record = JSON.parse(content);
   if (record.requesterAccount) delete record.requesterAccount.accountNo;
   return Buffer.from(`${JSON.stringify(record, null, 2)}\n`);
 }
 
+// Four packets of 45 MB at the same time do not fit in the memory of a Cloud Run server, so a
+// large file is read while it is sent. A file that turns out wrong breaks off its own upload.
+const READ_WHILE_SENT = 2 * 1024 * 1024;
+async function driveContent(file) {
+  const body = file.name?.endsWith(".json") ? await withoutAccountNo(file.absolutePath) : null;
+  if (body) return { size: body.length, request: { body } };
+  const { size } = await stat(file.absolutePath);
+  if (size > READ_WHILE_SENT) return { size, request: { body: chunks(file.absolutePath), duplex: "half" } };
+  const bytes = await originalBytes(file.absolutePath);
+  return { size: bytes.length, request: { body: bytes } };
+}
+
 async function uploadFileToDrive({ accessToken, fetchImpl = fetch, file, parentId, fileId = "" }) {
-  const fileBuffer = await driveContent(file);
+  const { size, request } = await driveContent(file);
   const mimeType = getMimeType(file.absolutePath);
   const endpoint = fileId
     ? `${googleApiBaseUrl()}/upload/drive/v3/files/${encodeURIComponent(fileId)}?uploadType=resumable&fields=id,name,webViewLink`
@@ -372,7 +395,7 @@ async function uploadFileToDrive({ accessToken, fetchImpl = fetch, file, parentI
       authorization: `Bearer ${accessToken}`,
       "content-type": "application/json; charset=UTF-8",
       "x-upload-content-type": mimeType,
-      "x-upload-content-length": String(fileBuffer.length),
+      "x-upload-content-length": String(size),
     },
     body: JSON.stringify({
       name: file.name,
@@ -390,9 +413,9 @@ async function uploadFileToDrive({ accessToken, fetchImpl = fetch, file, parentI
     method: "PUT",
     headers: {
       "content-type": mimeType,
-      "content-length": String(fileBuffer.length),
+      "content-length": String(size),
     },
-    body: fileBuffer,
+    ...request,
   });
   const data = await upload.json().catch(() => ({}));
   if (!upload.ok) {
@@ -440,12 +463,76 @@ async function resolveUploadFolder({ config, drivePath, accessToken, fetchImpl }
   return { rootFolder, rootPathParts: [...root.parts, month, ...rest] };
 }
 
-const PARALLEL_UPLOADS = 4;
+const PARALLEL_CALLS = 4;
+// After a failure nothing new starts, but what already started finishes before it is reported,
+// or a retry could create the same file next to one that is still being written.
+async function inParallel(items, work) {
+  const waiting = [...items];
+  const next = async () => {
+    if (!waiting.length) return;
+    await work(waiting.shift());
+    return next();
+  };
+  const workers = await Promise.allSettled(Array.from({ length: PARALLEL_CALLS }, () => next().catch((error) => {
+    waiting.length = 0;
+    throw error;
+  })));
+  const failed = workers.find((worker) => worker.status === "rejected");
+  if (failed) throw failed.reason;
+}
 
+async function listDriveNames({ accessToken, fetchImpl, parentId }) {
+  const names = [];
+  let pageToken = "";
+  do {
+    const url = new URL(`${googleApiBaseUrl()}/drive/v3/files`);
+    url.searchParams.set("q", `'${escapeDriveQueryValue(parentId)}' in parents and trashed = false`);
+    url.searchParams.set("fields", "nextPageToken,files(name)");
+    url.searchParams.set("pageSize", "1000");
+    if (pageToken) url.searchParams.set("pageToken", pageToken);
+    const data = await driveFetchJson({ accessToken, fetchImpl, url: url.toString() });
+    names.push(...(data.files || []).map((file) => file.name));
+    pageToken = data.nextPageToken;
+  } while (pageToken);
+  return names;
+}
+
+// Reads the folders back: every file and folder must be in its place once, and nothing else
+// may be among the evidence.
+const RECHECK_MS = 1000;
+async function checkOnDrive({ accessToken, fetchImpl, directoryIds, paths }) {
+  const problems = [];
+  await inParallel(directoryIds, async ([directory, parentId]) => {
+    const wanted = paths.filter((item) => parentPath(item) === directory).map((item) => path.posix.basename(item).normalize("NFC"));
+    let found;
+    // What was just sent may take a moment to be listed.
+    for (let tries = 0; tries < 3; tries += 1) {
+      if (tries) await new Promise((resolve) => setTimeout(resolve, RECHECK_MS));
+      found = (await listDriveNames({ accessToken, fetchImpl, parentId })).map((name) => name.normalize("NFC"));
+      if (wanted.every((name) => found.includes(name))) break;
+    }
+    const at = (name) => [directory, name].filter(Boolean).join("/");
+    for (const name of new Set([...wanted, ...found])) {
+      const times = found.filter((item) => item === name).length;
+      if (!times) problems.push(`ไม่พบ ${at(name)}`);
+      else if (!wanted.includes(name)) {
+        if (directory) problems.push(`ไม่ควรอยู่ที่นี่ ${at(name)}`);
+      } else if (times > 1) problems.push(`ซ้ำ ${times} รายการ ${at(name)}`);
+    }
+  });
+  if (problems.length) throw new Error(`ไฟล์บน Google Drive ไม่ตรงกับชุดเอกสาร ตรวจโฟลเดอร์แล้วส่งใหม่: ${problems.sort().join(", ")}`);
+}
+
+const parentPath = (relativePath) => (path.posix.dirname(relativePath) === "." ? "" : path.posix.dirname(relativePath));
+
+// `folders` are made even when no file goes there. `checkAfterwards` reads the folders back
+// before the upload counts as done.
 async function uploadFilesToGoogleDrive({
   rootDir,
   drivePath,
   files = [],
+  folders = [],
+  checkAfterwards = false,
   fetchImpl = fetch,
   now = () => new Date().toISOString(),
 }) {
@@ -459,55 +546,35 @@ async function uploadFilesToGoogleDrive({
       relativePath: normalizeManifestRelativePath(file?.relativePath),
     }))
     .sort((a, b) => a.relativePath.localeCompare(b.relativePath));
-  const folderOf = (file) => (path.posix.dirname(file.relativePath) === "." ? "" : path.posix.dirname(file.relativePath));
 
-  for (const file of manifest) {
-    const dirname = folderOf(file);
-    if (!directoryCache.has(dirname)) {
+  const directories = new Set();
+  for (const start of [...folders.map(normalizeManifestRelativePath), ...manifest.map((file) => parentPath(file.relativePath))]) {
+    for (let directory = start; directory; directory = parentPath(directory)) directories.add(directory);
+  }
+  const depth = (directory) => directory.split("/").length;
+  for (let level = 1; level <= Math.max(0, ...[...directories].map(depth)); level += 1) {
+    await inParallel([...directories].filter((directory) => depth(directory) === level).sort(), async (directory) => {
       const folder = await ensureDrivePath({
         accessToken,
         fetchImpl,
-        pathParts: splitDrivePath(dirname),
-        startParentId: rootFolder.id,
+        pathParts: [path.posix.basename(directory)],
+        startParentId: directoryCache.get(parentPath(directory)),
       });
-      directoryCache.set(dirname, folder.id);
-    }
+      directoryCache.set(directory, folder.id);
+    });
   }
 
   // A monthly set can hold close to 200 files. One at a time outlasts a request.
   // Every name is used once, so files uploaded together never create each other twice.
-  const waiting = [...manifest];
-  const uploadNext = async () => {
-    const file = waiting.shift();
-    if (!file) return;
-    const parentId = directoryCache.get(folderOf(file));
-    const existingFile = await findDriveFile({
-      accessToken,
-      fetchImpl,
-      name: path.posix.basename(file.relativePath),
-      parentId,
-    });
-    await uploadFileToDrive({
-      accessToken,
-      fetchImpl,
-      file: {
-        absolutePath: file.absolutePath,
-        name: path.posix.basename(file.relativePath),
-        relativePath: file.relativePath,
-      },
-      parentId,
-      fileId: existingFile?.id || "",
-    });
-    return uploadNext();
-  };
-  // Let the uploads that already started finish before a failure is reported, or a
-  // retry could create the same file next to one that is still being written.
-  const uploads = await Promise.allSettled(Array.from({ length: PARALLEL_UPLOADS }, () => uploadNext().catch((error) => {
-    waiting.length = 0;
-    throw error;
-  })));
-  const failed = uploads.find((upload) => upload.status === "rejected");
-  if (failed) throw failed.reason;
+  await inParallel(manifest, async (file) => {
+    const name = path.posix.basename(file.relativePath);
+    const parentId = directoryCache.get(parentPath(file.relativePath));
+    const existingFile = await findDriveFile({ accessToken, fetchImpl, name, parentId });
+    await uploadFileToDrive({ accessToken, fetchImpl, file: { ...file, name }, parentId, fileId: existingFile?.id || "" });
+  });
+  if (checkAfterwards) {
+    await checkOnDrive({ accessToken, fetchImpl, directoryIds: [...directoryCache], paths: [...directories, ...manifest.map((file) => file.relativePath)] });
+  }
 
   return {
     syncStatus: "synced",
@@ -575,6 +642,7 @@ module.exports = {
   getValidAccessToken,
   getGoogleDriveStatus,
   normalizeDrivePath,
+  sanitizeDriveName,
   saveGoogleDriveConfig,
   splitDrivePath,
   uploadFilesToGoogleDrive,

@@ -9,13 +9,16 @@ const SHEET="application/vnd.google-apps.spreadsheet";
 const column=letters=>[...letters].reduce((n,c)=>n*26+c.charCodeAt(0)-64,0)-1;
 const letter=i=>i<26?String.fromCharCode(65+i):letter(Math.floor(i/26)-1)+letter(i%26);
 
-export async function fakeGoogle(t) {
+// `saved` is what save() of an earlier run returned, so a test can go on with what is already there.
+export async function fakeGoogle(t,saved) {
   const files=new Map(); // id -> {id,name,mimeType,parent,content,versions}
   const books=new Map(); // spreadsheet id -> [{sheetId,title,rows}]
   const sessions=new Map();
   const calls=[];
-  let ids=0;
-  const state={fail:null}; // fail(method,path,body) -> true answers 503
+  let ids=saved?.ids||0;
+  for(const f of saved?.files||[]) files.set(f.id,f);
+  for(const [id,sheets] of saved?.books||[]) books.set(id,sheets);
+  const state={fail:null}; // fail(method,path,body,query) -> true answers 503
   const publicFile=f=>({id:f.id,name:f.name,mimeType:f.mimeType,webViewLink:f.mimeType===SHEET?`https://docs.google.com/spreadsheets/d/${f.id}/edit`:`https://drive.example.test/${f.id}`});
   const add=({name,mimeType="application/octet-stream",parents:[parent]=["root"]})=>{
     const f={id:`file-${++ids}`,name,mimeType,parent,versions:0};
@@ -90,7 +93,7 @@ export async function fakeGoogle(t) {
   };
   const server=createServer(async(request,response)=>{
     const chunks=[];
-    for await(const c of request) chunks.push(c);
+    try{for await(const c of request) chunks.push(c)}catch{return} // an upload that breaks off stores nothing
     const buffer=Buffer.concat(chunks);
     const url=new URL(request.url,base);
     let body=buffer;
@@ -98,9 +101,9 @@ export async function fakeGoogle(t) {
     const send=(status,data,headers={})=>{response.writeHead(status,{"content-type":"application/json",...headers});response.end(JSON.stringify(data))};
     const path=decodeURIComponent(url.pathname);
     calls.push({method:request.method,path});
-    if(state.fail?.(request.method,path,body)) return send(503,{error:{message:"fake outage"}});
+    if(state.fail?.(request.method,path,body,url.searchParams.get("q")||"")) return send(503,{error:{message:"fake outage"}});
     try {
-      const {headers,...data}=await handle(request.method,url,body,base);
+      const {headers,...data}=await handle(request.method,url,body,`http://${request.headers.host}`);
       send(200,data,headers);
     } catch(error) { send(400,{error:{message:error.message}}) }
   });
@@ -108,7 +111,12 @@ export async function fakeGoogle(t) {
   const base=`http://127.0.0.1:${server.address().port}`;
   t.after(()=>new Promise(resolve=>{server.closeAllConnections();server.close(resolve)}));
   const pathOf=f=>f?[pathOf(files.get(f.parent)),f.name].filter(Boolean).join("/"):"";
+  const at=path=>[...files.values()].find(f=>pathOf(f).endsWith(path));
   return {base,state,calls,
+    // What a person can do in Drive: put a file in another folder, or delete it.
+    move(path,folder){at(path).parent=at(folder).id},
+    remove(path){files.delete(at(path).id)},
+    folders:()=>[...files.values()].filter(f=>f.mimeType==="application/vnd.google-apps.folder").map(pathOf),
     env:{GOOGLE_API_BASE_URL:base,GOOGLE_SHEETS_API_BASE_URL:base,GOOGLE_OAUTH_TOKEN_URL:`${base}/token`},
     // The app asks for its own credentials, so the folder gets made-up ones.
     async connect(root) {
@@ -116,6 +124,8 @@ export async function fakeGoogle(t) {
       await mkdir(join(root,"config"),{recursive:true});
       await writeFile(join(root,"config","google-drive-token.json"),JSON.stringify({access_token:"test-token",refresh_token:"test",expiresAt:Date.now()+864e5}));
     },
+    // The names and places of the files are enough; what was in them stays out.
+    save:()=>({ids,files:[...files.values()].map(f=>({...f,...(f.content&&{content:"saved earlier"})})),books:[...books]}),
     sheets:()=>Object.fromEntries([...books.values()].flat().filter(s=>s.title!=="Sheet1").map(s=>[s.title,s.rows.map(trimmed)])),
     files:()=>[...files.values()].filter(f=>f.content).map(f=>({path:pathOf(f),content:f.content,versions:f.versions}))};
 }

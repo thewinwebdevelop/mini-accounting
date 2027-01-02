@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
+import { crc32, deflateSync } from 'node:zlib';
 import { createSupabaseRuntime } from '../fixtures/supabase-runtime.fixture.mjs';
 const { canonicalHash } = createRequire(import.meta.url)('../../forms/data-backend.logic.js');
 const skip = !process.env.E2E_SUPABASE_CONFIG;
@@ -44,6 +45,36 @@ test('several documents and their files are stored together by the real database
   } finally { await runtime.stop(); }
 });
 
+// A picture of noise, large enough to be kept in Storage only.
+function largePng(size = 400) {
+  const chunk = (type, body) => {
+    const data = Buffer.concat([Buffer.from(type), body]);
+    const [length, check] = [Buffer.alloc(4), Buffer.alloc(4)];
+    length.writeUInt32BE(body.length);
+    check.writeUInt32BE(crc32(data));
+    return Buffer.concat([length, data, check]);
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(size, 0);
+  head.writeUInt32BE(size, 4);
+  head.set([8, 2], 8);
+  const rows = Buffer.concat(Array.from({ length: size }, () => Buffer.concat([Buffer.alloc(1), randomBytes(size * 3)])));
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', head), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+// A one-page PDF of a given size.
+function largePdf(size) {
+  const objects = ['<</Type/Catalog/Pages 2 0 R>>', '<</Type/Pages/Kids[3 0 R]/Count 1>>', '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Filler 4 0 R>>'];
+  const parts = [Buffer.from('%PDF-1.4\n')];
+  const offsets = [];
+  const add = (...more) => { offsets.push(parts.reduce((n, p) => n + p.length, 0)); parts.push(Buffer.concat(more.map(x => Buffer.from(x)))); };
+  objects.forEach((body, i) => add(`${i + 1} 0 obj${body}endobj\n`));
+  add(`4 0 obj<</Length ${size}>>stream\n`, randomBytes(size), '\nendstream endobj\n');
+  const start = parts.reduce((n, p) => n + p.length, 0);
+  parts.push(Buffer.from(`xref\n0 5\n0000000000 65535 f \n${offsets.map(n => `${String(n).padStart(10, '0')} 00000 n \n`).join('')}trailer<</Size 5/Root 1 0 R>>\nstartxref\n${start}\n%%EOF`));
+  return Buffer.concat(parts);
+}
+
 test('a monthly set is approved, pulled back and closed on fresh instances with the real database and storage', { skip }, async () => {
   const runtime = await createSupabaseRuntime();
   const key = randomBytes(32).toString('hex');
@@ -69,9 +100,17 @@ test('a monthly set is approved, pulled back and closed on fresh instances with 
 
     const made = await call({ action: 'set_create', templateId: 'director_expense_transfer', title: runtime.runId, accountingMonth: '2026-09', businessPurpose: 'E2E', requesterName: 'Owner' });
     batchId = made.batchId;
-    const set = await call({ action: 'set_save_bill', batchId, billId: '1', files: [{ name: 'one.png', dataBase64: image(1), evidenceType: 'receipt' }],
+    const photo = largePng();
+    let set = await call({ action: 'set_save_bill', batchId, billId: '1', files: [{ name: 'photo.png', dataBase64: photo.toString('base64'), evidenceType: 'businessEvidence' }, { name: 'one.png', dataBase64: image(1), evidenceType: 'receipt' }],
       bill: { documentNo: runtime.runId.slice(0, 20), vendorName: runtime.runId, expenseDate: '2026-09-01', category: 'ค่าส่ง/ขนส่ง', purpose: 'E2E', amountBeforeVat: '100.00', vatAmount: '7.00', paidAmount: '107.00' } });
+    assert.deepEqual(set.bills[0].files.map(x => [x.name, x.attachmentNo, x.shownOnStep]), [['one.png', 'A1-001', 2], ['photo.png', 'A5-001', 2]]);
     await call({ action: 'set_create_draft', batchId, revision: set.revision, confirmManual: true });
+    // Three files of 17 MB fit Storage one by one, their packet would not: nothing is sent for approval.
+    for (let n = 0; n < 3; n++) await call({ action: 'set_save_bill', batchId, billId: '2', files: [{ name: `large${n}.pdf`, dataBase64: largePdf(17 * 1024 * 1024).toString('base64'), evidenceType: n ? 'businessEvidence' : 'receipt' }],
+      ...(!n && { bill: { documentNo: `L${runtime.runId}`.slice(0, 20), vendorName: runtime.runId, expenseDate: '2026-09-02', category: 'ค่าส่ง/ขนส่ง', purpose: 'E2E', amountBeforeVat: '50.00', vatAmount: '0.00', paidAmount: '50.00' } }) });
+    await assert.rejects(call({ action: 'prepare', batchId }), /ยังไม่ได้ส่งขออนุมัติ ให้นำบางบิลออกจากชุดด้วย expense_set_remove/);
+    assert.deepEqual(await statuses(), { expense_request: 'draft' });
+    await call({ action: 'set_remove', batchId, billId: '2' });
     let prepared = await call({ action: 'prepare', batchId });
     const approve = () => call({ action: 'set_approve', batchId, setReviewToken: prepared.approval.setReviewToken, netPayment: prepared.approval.netPayment, confirmApproval: true });
     await approve();
@@ -82,12 +121,26 @@ test('a monthly set is approved, pulled back and closed on fresh instances with 
     assert.deepEqual(await statuses(), { expense_request: 'draft', substitute_receipt: 'draft', payment_voucher: 'draft' });
     const request = prepared.documents[0];
     app = await start();
+    const arrange = () => call({ action: 'set_arrange', batchId, moves: [{ fileIds: [set.bills[0].files[1].fileId], step: 1 }] });
+    await arrange();
+    app = await start();
+    set = await call({ action: 'set_status', batchId });
+    assert.deepEqual(set.bills[0].files.map(x => [x.name, x.shownOnStep]), [['one.png', 2], ['photo.png', 1]]);
     prepared = await call({ action: 'prepare', batchId });
     const earlier = (await call({ action: 'review', batchId, documentNo: request.documentNo })).document;
     assert.match(JSON.stringify(earlier), /v001_/, 'the approved version is still readable');
+    await assert.rejects(arrange(), /ดึงกลับเป็นร่างก่อน/);
     await approve();
 
     app = await start();
+    const saved = (await documents()).find(d => d.document_kind === 'expense_request');
+    assert.deepEqual(saved.payload.expenseSet.evidence.map(x => [x.attachmentNo, x.showOn]), [['A1-001', 'substitute_receipt'], ['A5-001', 'expense_request']]);
+    // The original is the one that was sent: in Storage, and through a server that does not hold it.
+    const [{ storedName }] = saved.payload.evidenceFiles.businessEvidence;
+    const [row] = await runtime.db(`document_files?document_source_key=eq.${encodeURIComponent(saved.source_key)}&object_path=like.*${storedName}*&select=bucket_name,object_path,byte_size`);
+    assert.ok((await runtime.readObject(row.bucket_name, row.object_path)).equals(photo));
+    const served = await fetch(new URL(`/api/expense-requests/${saved.document_no}/files/raw/${storedName}`, app.baseUrl), { headers: { cookie: app.cookie } });
+    assert.ok(Buffer.from(await served.arrayBuffer()).equals(photo));
     const today = new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10);
     const close = more => call({ action: 'set_close', refId: made.refId, payeeName: 'Owner', amount: '107.00', transferDate: today, bankReference: runtime.runId, files: [{ name: 'slip.png', dataBase64: image('slip') }], ...more });
     assert.equal((await close({ amount: '1.00' })).closed, false);
@@ -97,7 +150,10 @@ test('a monthly set is approved, pulled back and closed on fresh instances with 
     app = await start();
     assert.equal((await close()).alreadyClosed, true);
     const voucher = (await documents()).find(d => d.document_kind === 'payment_voucher');
-    assert.deepEqual([voucher.status, voucher.payload.transferProof.reference, voucher.payload.paymentDate], ['completed', runtime.runId, today]);
+    assert.deepEqual([voucher.status, voucher.payload.transferProof.reference, voucher.payload.paymentDate, voucher.payload.documentDate], ['completed', runtime.runId, today, today]);
+    const certificate = (await documents()).find(d => d.document_kind === 'substitute_receipt');
+    assert.equal(certificate.payload.receiptDate, today, 'dated by its last submit, not by its bill');
+    for (const d of [voucher, certificate]) assert.match(d.document_no, /-2026-09-/, 'the month of the bills');
   } finally {
     try {
       for (const [role, id] of signers) {

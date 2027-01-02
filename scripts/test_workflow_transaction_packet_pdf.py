@@ -38,7 +38,7 @@ class WorkflowTransactionPacketPdfTests(unittest.TestCase):
                     "status": "completed",
                     "statusLabel": "เสร็จสิ้น",
                     "pdfFiles": [{"name": child_path.name, "absolutePath": str(child_path)}],
-                    "rawFiles": [],
+                    "annexes": [],
                 })
 
             transaction = {

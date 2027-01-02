@@ -1,8 +1,8 @@
 "use strict";
 
 const path = require('node:path');
-const { createHash } = require('node:crypto');
-const { readdir, readFile } = require('node:fs/promises');
+const { readdir } = require('node:fs/promises');
+const storedFiles = require('./stored-files.logic.js');
 const logic = require('./local-server.logic.js');
 const { deriveWorkflowProgress, getDocumentTypeDefinition, stockReceivingStep } = require('./workflow.logic.js');
 const {
@@ -30,7 +30,9 @@ const {
   withDocumentIndexDatabase,
   allocateDocumentNumber
 } = require('./document-index.logic.js');
+const { requestEvidence } = require('./set-evidence.logic.js');
 const { hideAccountNo } = require('./payment-account.logic.js');
+const { SET_DATE_FIELDS, setDocumentDate } = require('./document-signing.logic.js');
 const {
   canonicalHash
 } = require('./data-backend.logic.js');
@@ -51,13 +53,12 @@ const PACKET_MAX_BYTES = 23 * 1024 * 1024;
 const PART_BYTES = 16 * 1024 * 1024;
 // A caller that sends an offset gets the file in parts and joins them. size and sha256
 // always describe the whole file.
-function filePart(bytes, offset) {
-  if (offset === undefined) return { size: bytes.length, dataBase64: bytes.toString('base64') };
-  if (!Number.isInteger(offset) || offset < 0 || offset >= bytes.length) reject(400, 'ตำแหน่งของไฟล์ไม่ถูกต้อง');
-  return { size: bytes.length, offset, dataBase64: bytes.subarray(offset, offset + PART_BYTES).toString('base64') };
+async function filePart({ file, size }, offset) {
+  if (offset === undefined) return { size, dataBase64: (await storedFiles.originalBytes(file)).toString('base64') };
+  if (!Number.isInteger(offset) || offset < 0 || offset >= size) reject(400, 'ตำแหน่งของไฟล์ไม่ถูกต้อง');
+  return { size, offset, dataBase64: (await storedFiles.originalPart(file, offset, offset + PART_BYTES)).toString('base64') };
 }
 const IMAGE_TYPES = { '.pdf': 'application/pdf', '.png': 'image/png' };
-const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 // One step action at a time per batch in this process. Other instances are held
 // off by the cloud compare-and-swap in persistDocument.
 const batchQueues = new Map();
@@ -192,8 +193,8 @@ function createLineWorkflowNativeServices(options) {
     });
     const files = [];
     for (const fileName of names.filter(n => n.toLowerCase().endsWith('.pdf')).sort()) {
-      const bytes = await readFile(path.join(folder, fileName));
-      files.push({ fileName, bytes, sha256: sha256(bytes), size: bytes.length });
+      const file = path.join(folder, fileName);
+      files.push({ fileName, file, ...(await storedFiles.fileDigest(file)) });
     }
     return files;
   }
@@ -323,10 +324,14 @@ function createLineWorkflowNativeServices(options) {
     read: async () => (await intakeStore.readOriginal(await intakeStore.getForUser(id, batch.lineUserId))).bytes
   }));
   const CERTIFICATES = ['substitute_receipt', 'cash_spend_declaration'];
-  // A certificate of a set lists its bills and covers the first to the last of them.
-  const stepData = (batch, context, step) => isSet(batch) && CERTIFICATES.includes(step.documentKind)
-    ? { ...payloadForStep({ ...context, lines: certificateLines(batch.bills) }, step), ...billPeriod(batch.bills) }
-    : payloadForStep(context, step);
+  // A certificate of a set lists its bills and covers the first to the last of them. Its own
+  // date is the day it is sent, and the one of the voucher the day of the transfer.
+  const stepData = (batch, context, step) => {
+    if (!isSet(batch) || !SET_DATE_FIELDS[step.documentKind]) return payloadForStep(context, step);
+    const certificate = CERTIFICATES.includes(step.documentKind);
+    return { ...payloadForStep(certificate ? { ...context, lines: certificateLines(batch.bills) } : context, step), ...(certificate && billPeriod(batch.bills)),
+      [SET_DATE_FIELDS[step.documentKind]]: setDocumentDate(step.documentKind, { submittedAt: new Date().toISOString() }) };
+  };
   async function syncSetRequest(batch, no) {
     await get('expense_request', no);
     await change('expense_request', no, () => logic.saveExpenseDraft({ rootDir, vendorResolver, companySettingsResolver, fromSet: true,
@@ -334,9 +339,14 @@ function createLineWorkflowNativeServices(options) {
   }
   function reviewView(target, state) {
     const { payload, stored, status, rawFiles } = target;
-    const evidence = Object.entries(payload.evidenceFiles || {}).flatMap(([key, files]) => (files || []).map(f => ({
+    const own = Object.entries(payload.evidenceFiles || {}).flatMap(([key, files]) => (files || []).map(f => ({
       name: f?.originalName || f?.storedName, heading: evidenceHeading(target.kind, key)
     }))).filter(f => f.name);
+    // In a set the files are listed with the document that shows them, as in its PDF.
+    const shown = f => ({ attachmentNo: f.attachmentNo, billId: f.billId, name: f.originalName || f.name, heading: `${f.attachmentNo.split('-')[0]} ${f.label}` });
+    const listed = requestEvidence(stored);
+    const elsewhere = listed.filter(f => f.showOn !== 'expense_request').map(f => ({ ...shown(f), shownOn: getDocumentTypeDefinition(f.showOn)?.label || f.showOn }));
+    const evidence = listed.length ? listed.filter(f => f.showOn === 'expense_request').map(shown) : [...(stored.setRef?.evidence || []).map(shown), ...own];
     const at = state.steps.findIndex(s => s.documentNo === target.no);
     return {
       ...approvalView(target),
@@ -354,7 +364,8 @@ function createLineWorkflowNativeServices(options) {
       lines: (payload.expenseLines || payload.lines || []).map(l => present(l, ['description', 'category', 'quantity', 'unitCost', 'amountBeforeVat', 'vatAmount', 'withholdingTax', 'lineTotal', 'netPayment', 'billId', 'date', 'purpose', 'vendor', 'billNo', 'billAmount', 'paidAmount', 'note', 'attachmentNos'])),
       ...present(payload.expenseSet, ['refId', 'billCount', 'categoryTotals']),
       ...present(stored.setRef, ['refId', 'requestNo']),
-      evidence: evidence.length ? evidence : rawFiles.map(f => ({ name: f?.name || f?.storedName })).filter(f => f.name)
+      ...(elsewhere.length && { evidenceShownElsewhere: elsewhere }),
+      evidence: evidence.length || elsewhere.length ? evidence : rawFiles.map(f => ({ name: f?.name || f?.storedName })).filter(f => f.name)
     };
   }
   async function reviewOf(batch, documentNo) {
@@ -496,7 +507,7 @@ function createLineWorkflowNativeServices(options) {
       const file = target.pdfs.find(f => f.fileName === fileName) ||
         (await versionFiles(batch, target.kind, target.no)).flatMap(v => v.files).find(f => f.fileName === fileName);
       if (!file || file.sha256 !== expected) reject(409, CHANGED);
-      return { documentNo: target.no, fileName, sha256: file.sha256, ...filePart(file.bytes, offset) };
+      return { documentNo: target.no, fileName, sha256: file.sha256, ...(await filePart(file, offset)) };
     },
     // The file behind the web page's packet button, read as it is stored. Never
     // rendered here and never replaced by another PDF when it is missing.
@@ -512,15 +523,16 @@ function createLineWorkflowNativeServices(options) {
         if (!state.tx.completedAt) reject(409, `Workflow ยังไม่ปิด (เสร็จ ${completedSteps} จาก ${totalSteps} ขั้น) ดาวน์โหลดชุดรวมเอกสารได้หลังปิด Workflow แล้ว`);
         const fileName = logic.WORKFLOW_PACKET_PDF_FILE_NAME;
         const { absolutePath } = await logic.getWorkflowTransactionFile({ rootDir, transactionNo: batch.transactionNo, section: 'pdf', fileName });
-        const bytes = await readFile(absolutePath).catch(e => {
-          if (e.code === 'ENOENT') return Buffer.alloc(0);
+        const file = await storedFiles.fileDigest(absolutePath).then(digest => ({ file: absolutePath, ...digest }), e => {
+          if (e.code === 'ENOENT') return { size: 0 };
           throw e;
         });
+        const part = (start, end) => file.size ? storedFiles.originalPart(absolutePath, Math.max(0, start), end) : Buffer.alloc(0);
         // A file that is still being written has no end marker yet.
-        if (bytes.subarray(0, 5).toString() !== '%PDF-' || !bytes.subarray(-32).includes('%%EOF'))
+        if ((await part(0, 5)).toString() !== '%PDF-' || !(await part(file.size - 32, file.size)).includes('%%EOF'))
           reject(409, 'Workflow ปิดแล้ว แต่ไฟล์ชุดรวมเอกสารยังไม่พร้อม รอสักครู่แล้วลองใหม่ ถ้ายังไม่ได้ให้เปิดรายการนี้บนหน้าเว็บแล้วกดรีเฟรชสถานะเพื่อสร้างไฟล์');
-        if (offset === undefined && bytes.length > PACKET_MAX_BYTES) reject(413, 'ไฟล์ชุดรวมเอกสารใหญ่เกินกว่าจะส่งผ่าน MCP ให้ดาวน์โหลดจากหน้าเว็บ');
-        return { transactionNo: batch.transactionNo, completedAt: state.tx.completedAt, ...present(state.view, ['packetProblem', 'problemFiles']), fileName, sha256: sha256(bytes), ...filePart(bytes, offset) };
+        if (offset === undefined && file.size > PACKET_MAX_BYTES) reject(413, 'ไฟล์ชุดรวมเอกสารใหญ่เกินกว่าจะส่งผ่าน MCP ให้ดาวน์โหลดจากหน้าเว็บ');
+        return { transactionNo: batch.transactionNo, completedAt: state.tx.completedAt, ...present(state.view, ['packetProblem', 'problemFiles']), fileName, sha256: file.sha256, ...(await filePart(file, offset)) };
       });
     },
     // Runs a change to the batch's files while no step is being prepared. A step
@@ -695,6 +707,7 @@ function createLineWorkflowNativeServices(options) {
         const fromSet = isSetRequest(batch, kind);
         if (fromSet && ['lines', 'documentDate', 'payeeName', 'payeeTaxId'].some(k => changes?.[k] !== undefined))
           reject(400, 'รายการ วันที่ และผู้ขายของชุดหลายบิลมาจากบิล ให้ดึงกลับด้วย expense_set_pull_back แล้วแก้ที่บิลด้วย expense_set_save_bill');
+        if (isSet(batch) && !fromSet && changes?.documentDate !== undefined) reject(400, 'วันที่เอกสารของชุดหลายบิลระบบลงให้เอง ใบรับรองใช้วันที่ส่งขออนุมัติ ใบสำคัญจ่ายใช้วันที่โอนตามสลิป');
         if (isSet(batch) && !fromSet && changes?.lines !== undefined) reject(400, 'รายการของชุดหลายบิลมาจากบิล ให้ดึงกลับด้วย expense_set_pull_back แล้วแก้ที่บิลด้วย expense_set_save_bill');
         // The voucher of a set stays a draft until the slip closes it.
         const keepDraft = isSet(batch) && kind === 'payment_voucher' && target.status === 'draft';

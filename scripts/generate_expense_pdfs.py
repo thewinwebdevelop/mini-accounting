@@ -5,7 +5,7 @@ import os
 from copy import copy
 
 from reportlab.lib.units import mm
-from reportlab.platypus import Paragraph, Spacer, TableStyle
+from reportlab.platypus import KeepTogether, Paragraph, Spacer, TableStyle
 
 from pdf_common import (
     document_header, detail_grid, totals_table, signature_table as shared_signatures, approver_role,
@@ -58,7 +58,8 @@ def build_reimbursement_story(payload):
         # Kept with a table longer than a page, the heading would leave the first page empty.
         story[-1].style = copy(story[-1].style)
         story[-1].style.keepWithNext = 0
-        return story + bill_tables(payload) + [reimbursement_summary(payload), signature_table(payload)]
+        # A signature on a page of its own would not say what was signed.
+        return story + bill_tables(payload) + [KeepTogether([reimbursement_summary(payload), signature_table(payload)])]
 
     # Not every entry channel asks for a category. Show the column only when there is one.
     has_category = any(str(line.get("category") or "").strip() for line in lines)
@@ -101,6 +102,9 @@ def build_reimbursement_story(payload):
 
 def bill_tables(payload):
     """One row per bill of a set, then the total of each category."""
+    # Files shown with another document of the set are numbered there, not here.
+    here = {item.get("attachmentNo") for item in payload["expenseSet"].get("evidence") or []
+            if item.get("showOn") == "expense_request"}
     rows = [[paragraph(label) for label in (
         "ลำดับ", "วันที่", "หมวด", "จุดประสงค์", "ผู้ขาย", "เลขบิล", "ยอดจ่าย", "หมายเหตุ", "ไฟล์แนบ")]]
     for index, line in enumerate(payload.get("expenseLines") or [], 1):
@@ -113,7 +117,7 @@ def bill_tables(payload):
             paragraph(line.get("billNo") or "-"),
             money_paragraph(line.get("paidAmount")),
             paragraph(line.get("note") or "-"),
-            paragraph(", ".join(line.get("attachmentNos") or []) or "-"),
+            paragraph(", ".join(no for no in line.get("attachmentNos") or [] if no in here) or "-"),
         ])
     totals = [[paragraph("หมวด"), paragraph("จำนวนบิล"), paragraph("ยอดจ่าย")]] + [
         [paragraph(row.get("category")), paragraph(row.get("billCount")), money_paragraph(row.get("amount"))]
@@ -141,7 +145,7 @@ def reimbursement_summary(payload):
     ])
 
 
-def build_reimbursement_outputs(payload, output_dir, raw_dir):
+def build_reimbursement_outputs(payload, output_dir, raw_dir, groups=None):
     reimbursement_path = os.path.join(output_dir, "01_ใบเบิกจ่าย.pdf")
     audit_path = os.path.join(output_dir, "02_ชุดรวมส่งตรวจ_audit-packet.pdf")
 
@@ -156,6 +160,7 @@ def build_reimbursement_outputs(payload, output_dir, raw_dir):
         payload,
         raw_dir,
         reimbursement_path,
+        groups,
     )
     return [reimbursement_path, audit_path], {audit_path: audit_metadata}
 
@@ -165,6 +170,7 @@ def main():
     parser.add_argument("--payload", required=True)
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--raw-dir", required=True)
+    parser.add_argument("--annexes", type=json.loads)
     args = parser.parse_args()
 
     with open(args.payload, "r", encoding="utf-8") as handle:
@@ -172,9 +178,9 @@ def main():
 
     os.makedirs(args.output_dir, exist_ok=True)
     if payload.get("documentKind") == "substitute_receipt":
-        output_paths, metadata_by_path = build_substitute_receipt_outputs(payload, args.output_dir, args.raw_dir)
+        output_paths, metadata_by_path = build_substitute_receipt_outputs(payload, args.output_dir, args.raw_dir, args.annexes)
     else:
-        output_paths, metadata_by_path = build_reimbursement_outputs(payload, args.output_dir, args.raw_dir)
+        output_paths, metadata_by_path = build_reimbursement_outputs(payload, args.output_dir, args.raw_dir, args.annexes)
 
     result = []
     for file_path in output_paths:

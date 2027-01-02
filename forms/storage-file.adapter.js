@@ -25,8 +25,11 @@ function objectIdentity(rootDir, absolutePath) {
   throw storageError("STORAGE_SOURCE_NOT_APPROVED", "File is outside approved Storage roots");
 }
 
+// A packet can be tens of megabytes: no second copy of the bytes.
+const asBuffer = (body) => Buffer.isBuffer(body) ? body : Buffer.from(body);
+
 function verifyObject(record, body) {
-  const bytes = Buffer.from(body);
+  const bytes = asBuffer(body);
   const hash = crypto.createHash("sha256").update(bytes).digest("hex");
   if (hash !== record.source_sha256 || bytes.length !== Number(record.byte_size)) {
     throw storageError("STORAGE_VERIFY_FAILED", "Storage object failed byte verification");
@@ -64,7 +67,7 @@ function createFileAdapter({ rootDir, env = process.env, client, storageClient, 
       }
       const body = await downloadObject(cloudStorageClient, record.object_path);
       verifyObject(record, body);
-      const result = { body: Buffer.from(body), contentType: record.content_type || "application/octet-stream", fileName: file.fileName };
+      const result = { body: asBuffer(body), contentType: record.content_type || "application/octet-stream", fileName: file.fileName };
       if (mode === "shadow") {
         const localBody = await localRead();
         const localHash = crypto.createHash("sha256").update(localBody).digest("hex");

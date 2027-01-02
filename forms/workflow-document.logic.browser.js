@@ -493,7 +493,12 @@ window.addEventListener("DOMContentLoaded", () => {
   function fillForm(payload = {}) {
     formDirty = false;
     form.elements.accountingMonth.value = payload.accountingMonth || currentMonthValue();
-    form.elements.documentDate.value = payload.documentDate || todayInputValue();
+    // The server dates the documents of a monthly set.
+    state.inExpenseSet = Boolean(payload.inExpenseSet || payload.setRef);
+    form.elements.documentDate.value = payload.documentDate || (state.inExpenseSet ? "" : todayInputValue());
+    form.elements.documentDate.readOnly = state.inExpenseSet;
+    form.elements.documentDate.required = !state.inExpenseSet;
+    document.querySelector("#setDateHint").hidden = !state.inExpenseSet;
     for (const name of ["receivedDate", "requesterRole", "receiverName", "receiverPosition"]) {
       if (form.elements[name]) form.elements[name].value = payload[name] || "";
     }
@@ -572,7 +577,7 @@ window.addEventListener("DOMContentLoaded", () => {
     state.transactionNo = payload.transactionNo || state.transactionNo;
     state.workflowTemplateId = payload.workflowTemplateId || state.workflowTemplateId;
     state.workflowStepId = payload.workflowStepId || state.workflowStepId;
-    fillForm(payload);
+    fillForm({ ...payload, inExpenseSet: record.inExpenseSet });
     savedRemovals.clear();
     state.existingEvidenceFiles = record.rawFiles || payload.rawFiles || [];
     showSlip(payload);
@@ -650,7 +655,7 @@ window.addEventListener("DOMContentLoaded", () => {
   async function saveWorkflowDocumentSubmission({ submitting = false } = {}) {
     clearStatus();
     const payload = collectPayload();
-    const errors = logic.validateWorkflowDocumentPayload(payload);
+    const errors = logic.validateWorkflowDocumentPayload({ ...payload, setRef: state.inExpenseSet ? {} : undefined });
     if (errors.length) throw new Error(errors.join("\n"));
 
     const hasUpload = evidenceInputs().some((input) => input.files?.length);

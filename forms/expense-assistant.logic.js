@@ -4,7 +4,7 @@ const {buildReviewedWorkflowContext,validateReviewedWorkflowContext,evidenceIdsF
 const {getDocumentTypeDefinition} = require("./workflow.logic.js");
 const {paysRequester} = require("./expense-step.logic.js");
 const {EVIDENCE_LABELS,getEvidenceRef} = require("./expense-request.logic.js");
-const {isSet,isCompleteDocsTemplate,cleanInfo,setSummary,LOCKED,REF_ID,slipRef} = require("./expense-set.logic.js");
+const {isSet,attachments,isCompleteDocsTemplate,setTemplate,isCashTemplate,cleanInfo,setSummary,LOCKED,REF_ID,slipRef} = require("./expense-set.logic.js");
 const {invoiceRecord,findDuplicates,describe} = require("./expense-duplicates.logic.js");
 const {expenseRound} = require("./expense-round.logic.js");
 const {ACTIONS,assertDocumentAccess} = require("./authorization.logic.js");
@@ -46,12 +46,14 @@ function matchesExpenseKey(key,expected) {
     timingSafeEqual(createHash("sha256").update(key).digest(),Buffer.from(expected,"hex"));
 }
 
-// What each step's document gets when it is created, for checking before its PDF exists.
+// What each step's document shows when it is created, for checking before its PDF exists.
 function evidenceByStep({batch:b,files}) {
+  const ofBills = isSet(b) ? attachments(b) : [];
   return b.templateSnapshot.documentSteps.map((s,i)=>({step:i+1,documentKind:s.documentKind,
     documentName:getDocumentTypeDefinition(s.documentKind)?.label || s.documentKind,
-    files:evidenceIdsForStep(b,s.stepId).map(id=>({name:files.find(f=>f.id===id)?.name,
-      heading:evidenceHeading(s.documentKind,evidenceKeyForStep(b,id,s.documentKind))}))}));
+    files:[...ofBills.filter(f=>f.showOn===s.documentKind).map(f=>({name:f.name,attachmentNo:f.attachmentNo,billId:f.billId,heading:evidenceHeading("expense_request",f.evidenceKey)})),
+      ...evidenceIdsForStep(b,s.stepId).filter(id=>!ofBills.some(f=>f.id===id)).map(id=>({name:files.find(f=>f.id===id)?.name,
+      heading:evidenceHeading(s.documentKind,evidenceKeyForStep(b,id,s.documentKind))}))]}));
 }
 
 function summary(view) {
@@ -77,7 +79,7 @@ const NEXT_MESSAGE = {
   revise_step:"เอกสารขั้นปัจจุบันไม่ได้รับอนุมัติ แก้เอกสารเดิมแล้วส่ง PDF ใหม่ให้เจ้าของตรวจ",
   ask_owner_approval:"ส่ง PDF ให้เจ้าของตรวจและรอคำอนุมัติก่อนทำต่อ",
   prepare_set:"เตรียมเอกสารทั้งชุดด้วย expense_prepare_step แล้วส่ง PDF ทุกใบให้เจ้าของตรวจพร้อมกัน",
-  close_set:"อนุมัติครบทั้งชุดแล้ว โอนเงินให้ผู้ขอเบิกโดยใส่ Ref ID ในบันทึกช่วยจำ แล้วปิดชุดด้วยสลิปผ่าน expense_set_close",
+  close_set:"อนุมัติครบทั้งชุดแล้ว ถ้าชุดนี้โอนคืนไปแล้ว ห้ามโอนอีก ให้ใช้สลิปเดิมปิดชุดผ่าน expense_set_close พร้อม batchId ถ้ายังไม่โอน ให้โอนเงินให้ผู้ขอเบิกโดยใส่ Ref ID ในบันทึกช่วยจำ แล้วปิดชุดด้วยสลิปผ่าน expense_set_close",
   ask_owner_decision:"สลิปที่บันทึกไว้มีข้อมูลไม่ตรงกับใบเบิก ยังไม่ปิดชุด แสดง slip.mismatches ให้เจ้าของตัดสิน",
   complete_workflow:"ครบทุกขั้นแล้ว ปิด Workflow ได้เลยโดยไม่ต้องถามซ้ำ",
   ask_sync:"ถามเจ้าของว่าต้องการซิงก์ Google Sheet และ Google Drive หรือไม่ แล้วเรียกเฉพาะรายการที่เจ้าของตอบว่าต้องการ",
@@ -87,7 +89,7 @@ const NEXT_MESSAGE = {
 };
 // These only prepare drafts. Accepting a possible repeat is the owner's decision, so it
 // needs the same switch as an approval.
-const SET_ACTIONS = ["set_round","set_create","set_update","set_save_bill","set_remove","set_move","set_status","set_duplicate","set_create_draft"];
+const SET_ACTIONS = ["set_round","set_create","set_update","set_save_bill","set_remove","set_move","set_arrange","set_status","set_duplicate","set_create_draft"];
 const STEP_ACTIONS = ["prepare","pdf"];
 const OWNER_ACTIONS = ["review","approve","revise","complete","sync_sheet","sync_drive"];
 // These decide about a whole monthly set. Like the owner's actions they need the switch and
@@ -330,6 +332,16 @@ async function setAction({actor,approver,body,workflow,list,canRead,signing}) {
     if (typeof billId !== "string" || fileIds !== undefined && (!Array.isArray(fileIds) || !fileIds.length || fileIds.some(f=>typeof f !== "string"))) reject(400,"ระบุบิลหรือไฟล์ที่ต้องการลบ");
     return answer(await sets.edit({id,actor,canRead,change:fileIds ? {type:"removeFiles",billId,fileIds:[...new Set(fileIds)]} : {type:"removeBill",billId}}));
   }
+  if (action === "set_arrange") {
+    const {billOrder = [],evidenceOrder = [],moves = []} = body;
+    const names = (list,empty) => Array.isArray(list) && (empty || list.length) && list.length <= 200 && list.every(x=>typeof x === "string");
+    if (!names(billOrder,true) || ![evidenceOrder,moves].every(x=>Array.isArray(x) && x.length <= 200) || !billOrder.length && !evidenceOrder.length && !moves.length)
+      reject(400,"ระบุลำดับบิล ลำดับไฟล์ หรือไฟล์ที่ต้องการย้าย");
+    if (evidenceOrder.some(x=>typeof x?.billId !== "string" || !names(x.fileIds))) reject(400,"ระบุบิลและลำดับไฟล์ของบิล");
+    if (moves.some(x=>!Number.isInteger(x?.step) || x.billId === undefined && x.fileIds === undefined ||
+      x.billId !== undefined && typeof x.billId !== "string" || x.fileIds !== undefined && !names(x.fileIds))) reject(400,"ระบุบิลหรือไฟล์ และขั้นของเอกสารที่ให้แสดงไฟล์");
+    return answer(await sets.edit({id,actor,canRead,change:{type:"arrange",billOrder,evidenceOrder,moves}}));
+  }
   if (action === "set_move") {
     const {billIds,toBatchId} = body;
     if (!ID.test(toBatchId) || !Array.isArray(billIds) || !billIds.length || billIds.some(b=>typeof b !== "string")) reject(400,"ระบุบิลและชุดปลายทาง");
@@ -382,7 +394,9 @@ async function expenseAssistant({actor,body,workflow,templates,profile,approver,
   if (action === "catalog") {
     const person = await profile();
     const all = await active();
-    return {templates:all.filter(allowed).map(describeTemplate),
+    return {templates:all.filter(allowed).map(t=>({...describeTemplate(t),
+      // The steps above are those of a single bill. A set of a cash template has fewer.
+      ...(sets && isCashTemplate(t) && {setDocumentSteps:describeTemplate(setTemplate(t)).documentSteps})})),
       // Named so the owner knows the list is not everything on the web. No id: these cannot start here.
       webOnlyTemplates:all.filter(t=>!allowed(t)).map(t=>({name:t.name,description:t.description || "",
         reason:touchesStock(t) ? "มีเอกสารเกี่ยวกับสต็อก ให้เริ่มบนหน้าเว็บ" : "MCP รายจ่ายยังไม่รองรับ ให้เริ่มบนหน้าเว็บ"})),

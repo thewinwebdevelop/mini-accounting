@@ -36,6 +36,18 @@ def pages(build):
         return [page.extract_text() for page in PdfReader(path).pages]
 
 
+def visible_pages(build):
+    """Without the search layer, which repeats the whole document at the edge of every page."""
+    def visible(page):
+        found = []
+        page.extract_text(visitor_text=lambda value, cm, tm, *_: tm[4] * cm[0] + cm[4] > 10 and found.append(value))
+        return "".join(found)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "document.pdf")
+        build(path)
+        return [visible(page) for page in PdfReader(path).pages]
+
+
 def story_text(build_story, payload):
     return "\n".join(pages(lambda path: build_doc(path, "เอกสาร", payload, build_story(payload))))
 
@@ -136,6 +148,25 @@ class SignerPdfTests(unittest.TestCase):
                 for value in ["EXP-2027-01-0001", "EXP20270101", "ค่าส่งประจำเดือน", "3,000.00", "วันที่ 2027-02-01"]:
                     self.assertIn(value, result)
                 self.assertRegex(result, r"2027-01-01\s+ถึง(วันที่)?\s*2027-01-30")
+
+    def test_signatures_and_headings_never_stand_alone_on_a_page(self):
+        for count in range(1, 40):
+            ref = set_ref(count)
+            common = {**COMMON, "signers": {}, "setRef": ref, "receiptDate": "2027-01-31", "lines": [], "totals": {}}
+            lines = [{"description": f"สินค้า {n}", "quantity": "1", "unitCost": "100", "lineTotal": "100", "amountBeforeVat": "100", "vatAmount": "0"} for n in range(count)]
+            for name, build, before in [
+                ("substitute", lambda path: build_doc(path, "ใบรับรอง", common, build_substitute_receipt_story(common)), "ขอรับรองว่า"),
+                ("cash", lambda path: build_document_pdf({**common, "documentKind": "cash_spend_declaration"}, path), "รวมทั้งสิ้น"),
+                ("voucher", lambda path: build_document_pdf(self.voucher(setRef=ref, lines=lines), path), "ยอดสุทธิ"),
+                ("request", lambda path: build_doc(path, "ใบเบิกจ่าย", common, build_reimbursement_story({**common, "expenseSet": {"refId": "EXP20270101"}, "expenseLines": [
+                    {"date": "2027-01-01", "billNo": f"BILL-{n + 1:02d}", "paidAmount": "100", "attachmentNos": ["A1-001"]} for n in range(count)]})), "ยอดจ่ายสุทธิ"),
+            ]:
+                with self.subTest(name, bills=count):
+                    shown = visible_pages(build)
+                    signed = [page for page in shown if "ลงชื่อ" in page]
+                    self.assertEqual(len(signed), 1)
+                    self.assertIn(before, signed[0])
+                    self.assertRegex(next(page for page in shown if "รายการ" in page), r"(สินค้า 0|BILL-01)")
 
 
 if __name__ == "__main__":

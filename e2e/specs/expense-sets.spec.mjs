@@ -186,7 +186,16 @@ test("a set shows its bills read-only, can be sent back, corrected and submitted
   await expect(table.locator("tbody tr")).toHaveCount(2);
   await expect(table).toContainText("2026-09-05");
   await expect(table).toContainText("SET-6");
-  await expect(table).toContainText("A1-002");
+  // No file is attached to the request itself yet.
+  await expect(table.locator("tbody tr td:last-child")).toHaveText(["-", "-"]);
+  // The approver reads here which document shows the evidence, as in the PDFs.
+  const evidence = page.locator("#expenseSetEvidence");
+  await expect(evidence).toHaveText("หลักฐานแนบกับ: ใบรับรองแทนใบเสร็จรับเงิน 2 ไฟล์");
+  const place = (billId, step) => call({ action: "set_arrange", batchId, moves: [{ billId, step }] });
+  expect((await place("6", 1)).status).toBe(200);
+  await request.reload();
+  await expect(evidence).toHaveText("หลักฐานแนบกับ: ใบรับรองแทนใบเสร็จรับเงิน 1 ไฟล์ · ใบเบิกนี้ 1 ไฟล์ (A1-002)");
+  await expect(table.locator("tbody tr td:last-child")).toHaveText(["-", "A1-002"]);
   await expect(page.locator("#saveDraft")).toBeHidden();
   await expect(page.locator("#submitRequest")).toBeHidden();
   await expect(page.locator("#addLine")).toBeHidden();
@@ -205,6 +214,9 @@ test("a set shows its bills read-only, can be sent back, corrected and submitted
   expect(detail.status).toBe("pending_approval");
   expect(detail.rejectionReason || detail.payload?.rejectionReason || "").toBe("");
   expect((await call({ action: "set_remove", batchId, billId: "6" })).status).toBe(409);
+  expect((await place("6", 2)).status).toBe(409);
+  await request.reload();
+  await expect(evidence).toContainText("ใบเบิกนี้ 1 ไฟล์ (A1-002)");
 });
 
 test("a set waits for the owner's decision after reload, and the web cannot close its voucher without the slip", async ({ ownerPage: page, localApp }) => {
@@ -227,7 +239,31 @@ test("a set waits for the owner's decision after reload, and the web cannot clos
   await request.reload();
   expect((await request.detail()).status).toBe("pending_approval");
 
+  // The server dates the certificate and the voucher: read-only on the web in both API shapes.
+  const today = new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10);
   const voucher = new WorkflowDocumentPage(page, "payment_voucher", prepared.voucherDraft.documentNo);
+  const certificateNo = prepared.documents.find(d => d.documentKind === "substitute_receipt").documentNo;
+  for (const [address, api, field, date] of [
+    [`/substitute-receipt?receiptNo=${certificateNo}`, `/api/substitute-receipts/${certificateNo}`, "#receiptDate", today],
+    [`/workflow-document?documentKind=payment_voucher&documentNo=${voucher.documentNo}`, `/api/workflow-documents/payment_voucher/${voucher.documentNo}`, "#documentDate", ""],
+  ]) for (const flat of [false, true]) {
+    if (flat) await page.route(`**${api}`, async route => {
+      const response = await route.fetch(), { payload, ...record } = await response.json();
+      await route.fulfill({ response, json: { ...payload, ...record } });
+    });
+    await page.goto(address);
+    await page.reload();
+    await expect(page.locator("#setDateHint")).toBeVisible();
+    await expect(page.locator(field)).toHaveValue(date);
+    await expect(page.locator(field)).not.toBeEditable();
+    if (flat) await page.unroute(`**${api}`);
+  }
+  // Saving the draft leaves the date to the slip.
+  await voucher.open();
+  await expect(page.locator("#setDateHint")).toBeVisible();
+  await voucher.save();
+  await voucher.reload();
+  await expect(page.locator("#documentDate")).toHaveValue("");
   await voucher.submit();
   await voucher.approve();
   const byHand = await page.request.post(`/api/workflow-documents/payment_voucher/${voucher.documentNo}/complete`, { data: {} });
