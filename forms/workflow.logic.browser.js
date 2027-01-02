@@ -650,7 +650,7 @@ function renderWorkflowPacketLink(link, transaction) {
   }
   if (!link) return;
   const packetFile = (transaction.pdfFiles || []).find((file) => file.name === WORKFLOW_PACKET_PDF_FILE_NAME);
-  if (packetFile) {
+  if (packetFile && !(transaction.templateSnapshot?.stockRef && transaction.packet?.complete !== true)) {
     link.href = packetFile.url;
     link.hidden = false;
   } else {

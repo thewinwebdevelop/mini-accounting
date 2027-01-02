@@ -87,8 +87,8 @@ function buildCloudInventoryBalances({ stockSkus = [], movements = [], reservedQ
 function matchesSearch(product, children, search = "") {
   const term = String(search || "").trim().toLowerCase();
   if (!term) return true;
-  return [product.productCode, product.name, product.category, product.description,
-    ...children.flatMap(sku => [sku.sku, sku.color, sku.size, sku.barcode])]
+  return [product.productCode, product.previousCode, product.name, product.category, product.description,
+    ...children.flatMap(sku => [sku.sku, sku.previousCode, sku.color, sku.size, sku.barcode])]
     .join(" ").toLowerCase().includes(term);
 }
 
@@ -101,6 +101,7 @@ function buildCloudInventoryStockGroups({ products = [], stockSkus = [], movemen
     grouped.set(Number(product.id), {
       id: product.id,
       productCode: product.productCode,
+      ...(product.previousCode && {previousCode:product.previousCode}),
       name: product.name,
       category: product.category,
       description: product.description,

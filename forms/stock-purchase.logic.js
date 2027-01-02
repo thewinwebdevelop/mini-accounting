@@ -20,7 +20,7 @@ const idFor=(actor,key)=>{
 };
 const voucher="payment_voucher",goods="goods_receipt";
 const SHOP="vendorPaymentSlip",PAY="reimbursementSlip";
-const actions=["stock_preview","stock_prepare","stock_status","stock_approve","stock_pay"];
+const actions=["stock_preview","stock_prepare","stock_status","stock_approve","stock_pay","stock_receive","stock_sync"];
 function checkSlips(slips,files,expected,total){
   if(!Array.isArray(slips)||!slips.length||slips.length!==files.length) fail("ตรวจสลิปและจำนวนไฟล์");
   const proofs=slips.map((s,i)=>{
@@ -33,6 +33,16 @@ function checkSlips(slips,files,expected,total){
   });
   if(proofs.reduce((sum,p)=>sum+cents(p.amount),0)!==cents(total)) fail("ยอดสลิปรวมไม่ตรงกับยอดสินค้า");
   return proofs;
+}
+function delivery(input,items,photos,orderDate){
+  if(!input || input.condition!=="complete" || !["counted","owner_confirmed"].includes(input.countedBy))
+    fail("ของไม่ครบ ชำรุด หรือนับไม่ได้ ให้หยุดถามเจ้าของ");
+  if(!photos.length || photos.some(f=>!f.contentType.startsWith("image/"))) fail("แนบรูปของที่รับจริง");
+  if(!Array.isArray(input.counts)||input.counts.length!==items.length||items.some((item,i)=>
+    item.stockSkuId!==input.counts[i]?.stockSkuId||item.quantity!==input.counts[i]?.quantity)) fail("จำนวนหรือ SKU ไม่ตรงกับใบสั่งซื้อ หยุดถามเจ้าของ");
+  const receivedDate=date(input.receivedDate);
+  if(receivedDate<orderDate) fail("วันที่รับก่อนสั่ง");
+  return {receivedDate,countedBy:input.countedBy,photos:photos.map(f=>f.hash)};
 }
 async function latest(stock,items){
   return stockLines({products:await stock.products(),stockSkus:await stock.stockSkus(),items});
@@ -57,7 +67,7 @@ async function preview({stock,actor,body,workflow,templates}){
   const evidence=files.map(f=>{
     if(!f.evidenceType||f.evidenceSteps?.length!==1) fail("เลือกเอกสารสำหรับแต่ละไฟล์");
     const kind=template.documentSteps[f.evidenceSteps[0]-1]?.documentKind;
-    if(!kind||kind===goods) fail("ตรวจขั้นเอกสาร");
+    if(!kind||kind===goods&&!o.delivery) fail("ตรวจขั้นเอกสาร");
     return {name:f.name,hash:f.hash,type:f.evidenceType,kind};
   });
   if(!evidence.some(e=>e.kind==="substitute_receipt")) fail("ต้องมีหลักฐานใบรับรองแทนใบเสร็จ");
@@ -78,12 +88,13 @@ async function preview({stock,actor,body,workflow,templates}){
   const seller=o.billName?text(o.billName):destinations.map(d=>d.holder).join(", ")+" ("+vendor.shopName+")";
   if(o.billName && seller!==vendor.name) fail("เลือกบริษัทที่ตรงกับบิล");
   const orderDate=date(o.orderDate);
-  const info={items:o.items,refId,owner,orderDate,total,merchant,paid,repayment,payee:repayment.map(a=>a.holder).join(", "),evidence};
+  const received=o.delivery?delivery(o.delivery,o.items,files.filter((f,i)=>evidence[i].kind===goods && f.evidenceType==="businessEvidence"),orderDate):null;
+  const info={received,items:o.items,refId,owner,orderDate,total,merchant,paid,repayment,payee:repayment.map(a=>a.holder).join(", "),evidence};
   const title=refId+" "+text(o.title);
   const context={invoice:{accountingMonth:orderDate.slice(0,7),expenseDate:orderDate,documentNo:refId,paymentChannel:"โอนเงิน",paymentReference:refId},
     payee:{name:seller,taxId:vendor.taxId||"",vendorSnapshot:{name:seller,taxId:vendor.taxId||"",address:vendor.address||""}},
     purpose:{title,businessPurpose:text(o.purpose)},parties:{requesterName:requester,requesterRole:o.requesterRole||""},lines};
-  const table={refId,title,orderDate,shop:vendor.shopName,seller,payee:info.payee,lines,total,evidence,merchant,paid,
+  const table={received,refId,title,orderDate,shop:vendor.shopName,seller,payee:info.payee,lines,total,evidence,merchant,paid,
     accounts:repayment.map(a=>({bank:a.bank,last4:a.number.slice(-4),holder:a.holder}))};
   return {requestId,template,info,context,table,token:hash([template,context,info,table])};
 }
@@ -110,9 +121,35 @@ async function purchase({actor,approver,body,workflow,stock,templates}){
   }else batch=await store.stockByRef({actor,refId:body.refId});
   if(!batch.stock||batch.state!=="manual") fail("ตรวจสถานะงานซื้อและลองเตรียมชุดเดิมอีกครั้ง");
   const s=batch.stock;
-  const status=async()=>({batchId:batch.id,refId:s.refId,total:s.total,...await native.workflowStatus({batch}),
-    nextAction:!batch.stockApproval?"review":!batch.stockPayment&&!s.paid.length?"wait_for_transfer":"wait_for_delivery"});
+  const status=async()=>{
+    const flow=await native.workflowStatus({batch});
+    const pv=flow.steps.find(d=>d.documentKind===voucher);
+    const nextAction=flow.workflowStatus==="cancelled"?"cancelled":flow.completedAt?flow.packetProblem?"repair_files":"ask_before_sync":
+      !batch.stockApproval?"review":pv.completed?batch.stock.received?"resume_receipt":"wait_for_delivery":
+        pv.status==="approved"&&!s.paid.length?"wait_for_transfer":"resume_approval";
+    return {batchId:batch.id,refId:s.refId,total:s.total,...flow,nextAction};
+  };
   if(action==="stock_status") return status();
+  if(action==="stock_sync"){
+    if(body.confirmed!==true||!["sheet","drive"].includes(body.target)) fail("ถามเจ้าของก่อนซิงก์");
+    await native.checkPurchasePacket(batch);
+    return native.syncWorkflow({batch,target:body.target});
+  }
+  if(action==="stock_receive"){
+    if(!batch.stockApproval) fail("รออนุมัติชุดซื้อ");
+    const files=await workflow.readStockFiles(body.files);
+    const received=delivery(body.delivery,s.items,files,s.orderDate);
+    if(s.received && hash(s.received)!==hash(received)) fail("ข้อมูลรับสินค้าไม่ตรงกับครั้งก่อน");
+    if(!s.received){
+      if(new Set([...batch.evidenceHashes,...received.photos]).size!==batch.evidenceHashes.length+files.length) fail("รูปซ้ำ");
+      batch=await store.stockPatch({actor,id:batch.id,revision:batch.revision,patch:{stock:{...s,received}}});
+    }
+    if(!received.photos.every(h=>batch.evidenceHashes.includes(h))){
+      const step=batch.templateSnapshot.documentSteps.length;
+      batch=(await workflow.addEvidence({actor,id:batch.id,files:body.files.map(f=>({...f,evidenceType:"businessEvidence",evidenceSteps:[step]}))})).batch;
+    }
+  }
+  if((await status()).completedAt) return status();
   if(hash((await latest(stock,s.items)).lines)!==hash(batch.confirmedContext.lines)) fail("สินค้าเปลี่ยนหรือปิดใช้งาน");
   if(s.owner && !batch.stockPayment){
     const account=await stock.accountOf(actor.userId);
@@ -148,9 +185,23 @@ async function purchase({actor,approver,body,workflow,stock,templates}){
     if(batch.stockPayment&&batch.stockPayment!==token) fail("สลิปไม่ตรงกับครั้งก่อน");
     const step=(await native.workflowStatus({batch})).steps.find(d=>d.documentKind===voucher);
     if(!["approved","completed"].includes(step.status)) fail("ต้องอนุมัติชุดก่อน");
-    if(!batch.stockPayment) batch=await store.stockPatch({id:batch.id,actor,revision:batch.revision,keys,patch:{stockPayment:token}});
+    if(!batch.stockPayment) batch=await store.stockPatch({id:batch.id,actor,revision:batch.revision,keys,patch:{stockPayment:token,stockPaymentHashes:files.map(f=>f.hash)}});
     if(!step.completed) await native.payPurchase(batch,step,proofs,files);
-  }else fail("ตรวจคำสั่ง");
+  }else if(action!=="stock_receive") fail("ตรวจคำสั่ง");
+  const flow=await status();
+  if(batch.stock.received && batch.stockApproval && flow.steps.find(x=>x.documentKind===voucher).completed){
+    if(!batch.stock.received.photos.every(h=>batch.evidenceHashes.includes(h))) fail("ส่งรูปเดิมอีกครั้งเพื่อรับให้ครบ");
+    if(hash((await latest(stock,s.items)).lines)!==hash(batch.confirmedContext.lines)) fail("ตรวจ SKU ก่อนรับ");
+    const reviewed=batch.stockApproval.documents.find(d=>d.kind===goods)||batch.stockReceiptReview;
+    if(!reviewed){
+      const [doc]=await native.preparePurchase(batch,true);
+      await native.preflightPurchase([doc]);
+      batch=await store.stockPatch({actor,id:batch.id,revision:batch.revision,patch:{stockReceiptReview:{documentNo:doc.documentNo,token:doc.reviewToken}}});
+    }
+    const receipt=reviewed||batch.stockReceiptReview;
+    await native.approveStep({batch,documentNo:receipt.documentNo,reviewToken:receipt.token,netPayment:s.total,purchase:true});
+    await native.completeWorkflow({batch});
+  }
   return status();
 }
 module.exports={scope,actions,purchase,hash,date,latest};

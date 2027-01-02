@@ -657,6 +657,17 @@ function createLineWorkflowNativeServices(options) {
       return perBatch(batch, async () => {
         const target = await approvalTarget(batch, no);
         const { tx, kind, payload } = target;
+        if(batch.stock && kind==="goods_receipt"){
+          auth(ACTIONS.STOCK_RECEIVE);
+          const pv=tx.childDocuments.find(c=>c.documentKind==="payment_voucher");
+          const paid=pv && (await get("payment_voucher",pv.documentNo))?.payload;
+          if(paid?.status!=="completed"||!paid.transferProof?.transfers?.length||paid.transferProof.amount!==batch.stock.total)
+            reject(409,"ใบสำคัญจ่ายยังไม่ปิดด้วยสลิป");
+          const lines=batch.confirmedContext.lines;
+          if(payload.receivedDate!==batch.stock.received?.receivedDate || payload.lines.length!==lines.length ||
+             lines.some((l,i)=>["stockSkuId","quantity","unitCost","description","lineTotal"].some(k=>String(l[k])!==String(payload.lines[i][k]))))
+            reject(409,"ใบรับสินค้าไม่ตรงกับรายการที่ยืนยัน");
+        }
         if(batch.stock && (!purchase||!batch.stockApproval)) reject(409,"ต้องอนุมัติทั้งชุด");
         if (isSet(batch) && setMoves(batch, await progress(batch)))
           reject(409, 'ชุดหลายบิลอนุมัติทีละใบผ่านคำสั่งนี้ไม่ได้ ให้เจ้าของอนุมัติทั้งชุดด้วย expense_set_approve แล้วปิดใบสำคัญจ่ายด้วยสลิปผ่าน expense_set_close');

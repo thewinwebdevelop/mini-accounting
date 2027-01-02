@@ -5402,10 +5402,14 @@ async function generatePacketPdfSafely(packetGenerator, { rootDir, transaction, 
         company,
       })),
       // The packet of a monthly set starts with its first document.
-      summaryPage: !childDocuments.some((doc) => doc.expenseSet || doc.setRef),
+      summaryPage: !transaction.templateSnapshot?.stockRef && !childDocuments.some((doc) => doc.expenseSet || doc.setRef),
       outputPath,
     });
     const problemFiles = Array.isArray(made?.problemFiles) ? made.problemFiles : [];
+    if(transaction.templateSnapshot?.stockRef && !problemFiles.length){
+      const {sha256}=await storedFiles.fileDigest(outputPath);
+      return {ok:true,problemFiles,sha256};
+    }
     return { ok: true, problemFiles };
   } catch (error) {
     console.error(
@@ -5417,12 +5421,12 @@ async function generatePacketPdfSafely(packetGenerator, { rootDir, transaction, 
 
 // Kept with the transaction, so whoever reads it later is told that the packet
 // is not complete and which file is the reason, not only the one who made it.
-function recordPacketState(rootDir, transactionNo, childDocuments, { ok, problemFiles }, now) {
+function recordPacketState(rootDir, transactionNo, childDocuments, { ok, problemFiles, sha256 }, now) {
   return withWorkflowMutationGate(rootDir, transactionNo, async () => {
     const latest = await getWorkflowTransaction(rootDir, transactionNo);
     if (!latest) throw new Error("ไม่พบธุรกรรม");
     await assertWorkflowCancellationBarrier(rootDir, latest);
-    const packet = { complete: ok && !problemFiles.length, generated: ok, problemFiles, checkedAt: now() };
+    const packet = { ...(sha256 && {sha256}), complete: ok && !problemFiles.length, generated: ok, problemFiles, checkedAt: now() };
     await persistWorkflowTransaction(rootDir, { ...latest, packet }, childDocuments);
     return packet;
   });

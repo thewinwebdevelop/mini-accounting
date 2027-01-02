@@ -534,7 +534,7 @@ if (cloudRun) useStorage({
 // Files of earlier documents leave the memory of a Cloud Run server while nobody else is using it.
 const CLOUD_FILES_KEPT = 60 * 1024 * 1024; // of the 512 MiB that the server has for everything
 // Drawing the PDFs of a large set takes most of that memory, so one set is worked on at a time.
-const SET_ACTIONS = ["stock_prepare","stock_approve","stock_pay","set_create_draft", "prepare", "set_approve", "set_close", "packet"];
+const SET_ACTIONS = ["stock_receive","stock_sync","stock_prepare","stock_approve","stock_pay","set_create_draft", "prepare", "set_approve", "set_close", "packet"];
 let lastSetAction = Promise.resolve();
 const oneSetAtATime = (work) => {
   const run = lastSetAction.then(work);

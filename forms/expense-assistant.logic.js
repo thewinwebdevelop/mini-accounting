@@ -488,6 +488,11 @@ async function expenseAssistant({actor,body,workflow,templates,profile,approver,
       if (![403,404].includes(error.statusCode)) throw error;
     }
     // A 403 would make the client blame its key.
+    if(batch?.stock && stock && team!=="docs" && batch.ownerUserId===actor.userId){
+      const native=workflow.native(actor);
+      await native.checkPurchasePacket(batch);
+      return {batchId:batch.id,refId:batch.stock.refId,...await native.readPacketPdf({batch,offset:body.offset})};
+    }
     if (!batch || !owned(batch)) reject(404,"ไม่พบรายการนี้ในรายการที่สร้างผ่านบัญชี MCP รายจ่าย จึงดาวน์โหลดชุดรวมเอกสารผ่าน MCP ไม่ได้");
     return {batchId:batch.id,...(await workflow.native(actor).readPacketPdf({batch,offset:body.offset}))};
   }
